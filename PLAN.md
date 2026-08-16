@@ -4,6 +4,45 @@
 > 版本：v8（v7 + 设置入口 / 客户端加载机制改官方 dsh.client / 连接 UI 与 DSH 风格一致 / 默认内网场景）
 > 目标 DSH 版本：0.1.0-rc.6（本机已装于 `D:\npm-global\node_modules\@deepseek-ai\dsh`，2026-08 复核版本一致）
 > 包名：`@name/remote-my-dsh`（占位个人 scope，发布前可改）
+> 实施状态：v9 已批准待实施（波1 引擎层 → 波2 消费方 → 波3 审查文档）；实施期间本 PLAN 其余章节为 v8 现状
+
+## v9 修订要点（2026-08，加密后端统一方案——已批准待实施）
+
+> **状态**：本方案已于 2026-08 会话末尾与用户确认并**批准**，尚未实施（实施波次见下）。
+> 实施期间本 PLAN 其余章节（v1–v8）为当前实现基线（v8 现状）；本节点级实施完成后回填实施结果。
+
+### 1. 背景
+
+- **真机验证结论（P0，fcc1cd0）**：非回环 IP 明文 HTTP（`http://<LAN IP>:3443`）下浏览器按 Secure Contexts 规范禁用 WebCrypto（`crypto.subtle` 不可用），登录握手与数据面均无法工作——默认内网明文场景浏览器无法执行登录，只能本机回环或开 TLS。
+- **浏览器 WebCrypto 另缺 ChaCha20-Poly1305 原语**：v6 曾因此否决该算法可配（§11 有行，本方案反转该否决，见 D25）。
+- **方案走向**：既有形态为「WebCrypto + 自研薄协议层」；本方案改「已验证第三方库（noble 家族）作为浏览器统一加密引擎」+「服务端 node:crypto 原生」两条轨道（语义一致），并顺带解除 P0 平台限制。
+
+### 2. 方案内容（实施契约）
+
+1. **浏览器统一加密引擎 = noble 家族**：`@noble/hashes`（PBKDF2 / HKDF / SHA-256）+ `@noble/ciphers`（ChaCha20-Poly1305）+ `@noble/curves`（P-256 ECDH）作为浏览器侧唯一加密实现；登录与数据面全部改走 noble，**移除对 WebCrypto 的运行依赖**。
+2. **服务端保持 node:crypto 原生**：协议原语（PBKDF2 / ChaCha20-Poly1305 / HKDF / ECDH）由 Node 原生实现提供，不引入 noble（原生实现性能更好、无浏览器限制）。
+3. **数据面 AEAD：AES-256-GCM → ChaCha20-Poly1305（RFC 8439）**：**帧格式同构**——帧头 sessionId + 方向标识、seq 单调序号、nonce 由 seq 计数器派生、方向子密钥 Ks_c2s / Ks_s2c、padding 语义、明文头白名单全部不变，仅算法切换；**PROTOCOL_VERSION 1 → 2**（版本号隔离算法差异，杜绝新老帧混解）。
+4. **KDF 分模式降档**：随机 token 模式默认迭代 600k → **100k**（32B 随机值无字典攻击面，noble 纯 JS PBKDF2 下降档明显省时）；自定义口令模式**保持 600k**（离线暴力面不变，强度不降）；口令模式配置硬校验下限 100k → **300k**（防纯 JS 实现下过度降档把口令模式裸奔）。
+5. **删除 P0 fail-loud 探测**：noble 不依赖平台 WebCrypto、任何上下文可用——删除 login.js 模块加载探测、transport.ts 安装前探测与提示条、login.html `#crypto-block` 引导区块；局域网明文 HTTP 可直接登录与使用数据面。
+6. **「非导出 CryptoKey」降级（文档明示）**：WebCrypto 的不可导出是平台强制；noble 密钥为 JS 字节（Uint8Array），无平台级非导出约束——威胁模型 §5.3 XSS 行措辞由「可用不可偷」改为「可用且可偷（JS 字节）」；缓解手段保持：严格 CSP + 密钥最小作用域 + sessionStorage 默认存储（D19）+ 引导脚本与数据面分离。
+7. **登录 KDF 放 Web Worker**：PBKDF2 长迭代不阻塞主线程 UI（口令 600k 场景尤为重要）。
+8. **构建双 bundle**：客户端模块 bundle（数据面包装 + 设置面板）与登录页 bundle（登录握手逻辑）均经 esbuild 构建（`__ModuleLoader__.load` 格式、外部化 seed 词）；登录页逻辑不再以手写浏览器 JS 分发。
+9. **性能预期**（不设硬指标，以 benchmarks/BENCHMARK.md 本机为基线）：ChaCha20-Poly1305 无 AES-NI 硬件加速，帧往返 / 大文件分帧吞吐预期与 AES-GCM 同一数量级（参考基线：1KB 单并发 104.61µs/往返、64MB 分帧 759.10ms / 84.31MB/s）；PBKDF2 纯 JS 实现按迭代档位近似线性估算（随机 token 100k ≈ 600k 的 1/6；口令 600k 与现状相当或略慢）；实施后以 `scripts/bench.mjs` 复测并更新基准。
+10. **验收标准**：
+    - 帧编解码结构逐字段同构：协议测试夹具中 v2 与 v1 仅算法与 PROTOCOL_VERSION 不同，其余（头字段/方向子密钥/seq/nonce/padding）一致；
+    - 版本隔离：PROTOCOL_VERSION 1 帧以 v2 实现解密必失败（反向同理）；
+    - 真机复测：局域网明文 HTTP（`http://<LAN IP>`）端到端登录 + 数据面全流程可用（替换原 fail-loud 验收项）；
+    - 档位生效：随机 token 模式默认 100k 登录完成；自定义口令模式 600k 不变；口令模式 `iterations: 250000` 配置被拒（网关启动 + CLI `enable` 双路径）；
+    - Web Worker：600k 口令登录不冻结主线程（UI 保持可交互）；
+    - 双 bundle 经官方加载器（dsh.client 与登录页两条入口）均正常加载执行；
+    - 无残留：P0 探测相关代码与文档全部移除，无引用；
+    - 全量测试（107 + 新增 noble / 协议版本 / 迭代档位用例）全绿。
+
+### 3. 实施波次（已批准待实施）
+
+- **波1 引擎层**：引入 noble 依赖；protocol/core.js 算法切换 + PROTOCOL_VERSION 2；KDF 档位实现与硬校验（300k）；登录页 / 客户端 esbuild 双 bundle 构建改造（含登录页 bundle 与 Web Worker）。
+- **波2 消费方**：login.js / transport.ts / proxy.ts 等消费方切换新引擎；删除 P0 探测与 fail-loud 引导；真机复测局域网明文 HTTP；威胁模型 §5.3 XSS 行与 §10 风险清单更新。
+- **波3 审查与文档**：双审查闭环（定向集成审查 + 全项目总审查）；测试补齐；性能基准复测；README P0 平台限制节修订、CHANGELOG 与本 v9 节点级回填实施结果。
 
 ## v2 修订要点（2026-08）
 
@@ -89,7 +128,7 @@
 2. **加密至少一层、避免无意义叠加**：自加密是内置一等公民，默认开启；仅当**可验证的** TLS（真证书 `tls: path`）在网关自身终结时让位；`tls: auto` 自签（未装根证书 = 只加密不认证）与 relay 拓扑（TLS 在中转终结）不视为可验证层，自加密保持开启（v7）。
 3. **token 认证永远在**：无论哪一层加密，token 挑战-应答认证、限流、会话、审计固定开启。
 4. **内层 dsh web 永远绑 127.0.0.1**：网关是唯一对外入口。
-5. **零自定义密码学原语**：只用审计过的原语（PBKDF2 / AES-GCM / HKDF），自研的只是"薄协议层"，且必须有完整测试。
+5. **零自定义密码学原语**：只用审计过的原语（PBKDF2 / AES-GCM / HKDF），自研的只是"薄协议层"，且必须有完整测试。（v9 修订：引擎实现可用已验证第三方库（WebCrypto 或 noble 家族），自研仍只做薄协议层；算法清单改为 PBKDF2 / ChaCha20-Poly1305 / HKDF（v9 待实施））
 
 **插件的定位**：穿透工具（FRP 等）只解决"通"，本插件解决"安全 + 认证 + 会话 + 审计 + 移动端适配"这最后一公里。
 
@@ -122,6 +161,9 @@
 | D21 | 设置面板数据通道 = **自建 API**（webServer 注册 `/api/remote-gateway/*`）+ gateway.yml 存储（与 CLI 共用）；不借用官方设置读写，不依赖第三方 Typert Remote（v8） | rc.6 官方设置数据 API 有 namespace 白名单（`settings-not-exposed`，第三方不可用）；第三方 Typert Remote 自动挂载未经实测；自建 API 安全边界清晰：本机直连=回环可信，远程=数据面 AEAD 保护 |
 | D22 | 连接 UI（登录页/设置面板）= **DSH 设计系统**：复制官方设计令牌为自有 tokens.css + BootScreen 骨架 + 明暗主题跟随系统 + zh/en 文案（v8） | 用户要求连接 UI 与 DSH 风格一致；不引用官方构建产物 css（哈希文件名升级失效）；登录页品牌元素用中性字标（不用官方 HARNESS/鲸鱼，v8 用户确认） |
 | D23 | 配置生效语义：端口 / TLS / crypto / padding 等支持**热重载**（重建网关监听器、失败回滚、crypto/TLS 切换杀全部会话）；token 轮换/禁用立即杀会话（v8 用户确认"尽量热生效"） | 设置面板改动不必重启 DSH；热重载风险列入 §10（risk 20） |
+| D24 | 浏览器加密引擎统一为 **noble 家族**（@noble/hashes + @noble/ciphers + @noble/curves），服务端保持 node:crypto 原生（v9 新增，已批准待实施） | 真机验证：非回环明文 HTTP 下浏览器 WebCrypto 不可用（P0）；noble 家族经独立审计、纯 JS 无原生依赖、任何上下文可用，且补齐 PBKDF2 / ChaCha20-Poly1305 / HKDF / P-256 ECDH 全部所需原语；统一引擎消除"WebCrypto + 第三方库"双轨与两套实现不一致风险；原则 5 修订为"引擎实现可用已验证第三方库"，自研仍只做薄协议层 |
+| D25 | 数据面 AEAD **AES-256-GCM → ChaCha20-Poly1305**（RFC 8439），帧格式同构，PROTOCOL_VERSION 1→2（v9 新增，已批准待实施） | v6 否决 ChaCha 的前提 = 浏览器 WebCrypto 无此原语、实现只能引入 JS/WASM 库（违反原则 5）；noble 引入后该前提消失——RFC 8439 标准原语 + 经审计实现 + 服务端 node:crypto 原生支持；帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法与版本号切换，实施成本低 |
+| D26 | KDF 分模式迭代档位：**随机 token 默认 100k、自定义口令保持 600k、口令模式配置硬校验下限 300k**（v9 新增，已批准待实施） | 随机 32B token 无字典攻击面、不依赖拉伸，noble 纯 JS PBKDF2 下降档明显省时（600k→100k）；自定义口令模式离线暴力面不变、保持 600k 高强度；硬线 100k→300k 防止纯 JS 实现下用户过度降档把口令模式裸奔 |
 
 ---
 
@@ -305,7 +347,7 @@ gateway:
 
 - 首次启动生成 token（默认 32B 随机；可配置为自定义口令）。
 - 服务端存储：`{ salt, V }`，其中 V = AES-GCM-Encrypt(pepper, k)，k = KDF(token, salt)。
-- KDF 默认 PBKDF2-SHA256，600_000 次迭代（可配）。随机 token 模式可调低迭代数（无字典攻击面）；**自定义口令模式必须保持高强度拉伸，且配置加载时硬校验迭代数下限（≥100_000，低于即拒绝启动，v7）**——防误配把口令模式裸奔。
+- KDF 默认 PBKDF2-SHA256，600_000 次迭代（可配）。随机 token 模式可调低迭代数（无字典攻击面）；**自定义口令模式必须保持高强度拉伸，且配置加载时硬校验迭代数下限（≥100_000，低于即拒绝启动，v7）**——防误配把口令模式裸奔。（v9 修订注：迭代档位将分模式调整——随机 token 默认 100k、口令模式保持 600k、口令模式硬校验下限提升至 300k；浏览器侧 PBKDF2 改由 noble 实现并在 Web Worker 中执行，见 v9 节）
 - pepper 为服务器侧秘密：独立文件（0600 / Windows NTFS ACL）或系统钥匙串，与验证器**分开存放**。pepper 丢失时现有验证器全部失效，重置 token 即可恢复。
 - **不做页面级完整性检测（v5 曾引入 TOFU，v6 曾改签名清单，v7 移除）**：不生成服务器身份密钥，不做资产清单签名、客户端验签、SRI 强校验、指纹短码比对。理由：明文 HTTP 下验签代码自身经同通道加载、可被在路攻击者连同整页一起替换（明文源无 Service Worker、无证书锚点），静态指纹与签名清单对真正在路攻击者均无证明力；数据面安全由 k+ECDHE 绑定自护（全程中继亦不可读），不依赖页面完整性。页面级 MITM 边界 = TLS（见 D15、§5.3）。
 
@@ -358,7 +400,7 @@ gateway:
 - 范围（v5，D12）：本节仅覆盖**数据面**（/api/* 请求与响应、events.mux|host 事件流）；静态资产（应用代码）经 cookie 授权反代（公开代码，泄露无损，v6 更正语义），见文末。
 - **请求行入密文体（v6，D18，默认开启）**：客户端包装层把所有数据面请求统一打到**通用路径**（如 POST /api/rpc），真实 method + path + 语义头放进 AEAD 体内，网关解密后还原原始请求转发内层；WS 事件流同理走通用路径。线上只见通用路径与密文长度，DPI/监控看不到 /api/settings/credentials 这类动作路径（动作名比内容更易被策略引擎识别）；包装层本就全量接管请求重建，实现极廉价。**WS upgrade 时序（v7 补）**：D18 下 WS 升级同样打通用路径，网关先完成帧解密（帧头 sessionId 可解 + 首帧解出真实目标路径）**再**对内层发起 upgrade——未认证/不可解的升级请求不触碰内层，直接 403/destroy。
 - 每个数据面请求/响应：明文仅保留必需元数据。**明文头白名单**（仅数据面适用；登录流程本身为明文，不适用）：content-type、content-length、transfer-encoding、connection 等 HTTP 框架必需项；其余语义头（content-disposition、etag、cache-control、set-cookie、authorization、自定义头）一律进 AEAD 密文体，客户端包装层解密后重建 Response。
-- body 整体为 AES-GCM 帧（v6：算法固定 AES-GCM，**不提供 ChaCha20-Poly1305 选项**--浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5 “零自定义密码学”）；帧头含 **sessionId + 方向标识**（客户端→服务器、服务器→客户端独立 seq 空间）+ 单调序号 seq + nonce。
+- body 整体为 AES-GCM 帧（v6：算法固定 AES-GCM，**不提供 ChaCha20-Poly1305 选项**--浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5 “零自定义密码学”）；帧头含 **sessionId + 方向标识**（客户端→服务器、服务器→客户端独立 seq 空间）+ 单调序号 seq + nonce。（v9 修订注：AEAD 算法将切换为 ChaCha20-Poly1305（RFC 8439）——帧格式同构，帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法切换 + PROTOCOL_VERSION 1→2；浏览器 noble 实现、服务端 node:crypto 原生，见 v9 节）
 - **方向子密钥（v7 关键修正）**：`Ks_c2s / Ks_s2c = HKDF(Ks, info="dsh-remote-c2s|s2c")`——两方向**各自独立密钥**，nonce 由本方向计数器派生。若两方向共用 Ks 且 nonce=seq 计数器，双方各从 0 计数，(key, nonce) 对跨方向重复 = GCM 复用灾难；方向子密钥从根上消除该面（轮换 Ks′ 同样再分方向派生）。子会话密钥 Ks_tab 按同一推导式分方向。
 - **会话绑定 = Ks 持有即认证（v5，D13）**：网关按帧头 sessionId 查 Ks 解密，任何数据面请求（含 WS upgrade）解不开即 401/断开；cookie 不承载身份——被动嗅探者录下 cookie 无法使用数据面；多标签页各自独立会话（各自登录、各自 Ks，或经恢复握手派生子会话，D19）互不干扰。
 - **`crypto: off` 模式认证规格（v7 补全，消除 D8×D13 悬空）**：显式 `crypto: off`（内网可信场景减负）下无 Ks，数据面退化为**会话 cookie 认证**：登录成功签发 HttpOnly + SameSite=Strict + Secure（TLS 时）随机 256-bit cookie，/api 与 WS upgrade 均校验该 cookie，不符合即 401/destroy；cookie 生命周期与会话策略一致（登出/超时/token 轮换全部失效）。该模式明文可被嗅探/冒用，属用户显式降级，文档明示剩余风险（与 D8 语义一致）。
@@ -565,7 +607,7 @@ gateway:
 | cookie 作为数据面身份 | 明文 cookie 可被被动嗅探者劫持已认证通道；"一 cookie 一会话"导致多标签页互顶（v5 审查否决，改 Ks 持有即认证 D13） |
 | 登录失败硬锁（5 次/15 分钟） | 共享出口 IP（relay）下攻击者打错几次即锁死全体用户（v5 审查否决，改指数退避 D14） |
 | 静态指纹比对作为 TOFU 机制 | F 是公开值，可被嗅探并原样嵌入假登录页，比对通过即骗得 token，无证明力（v6 审查否决，改签名清单 D15） |
-| ChaCha20-Poly1305 算法可配 | 浏览器 WebCrypto 无此原语，实现只能引入 JS/WASM 库，违反原则 5 “零自定义密码学”（v6 删除；AES-GCM 硬件加速已足够） |
+| ChaCha20-Poly1305 算法可配 | 浏览器 WebCrypto 无此原语，实现只能引入 JS/WASM 库，违反原则 5 “零自定义密码学”（v6 删除；AES-GCM 硬件加速已足够）（**v9 反转：noble 引入后该否决前提消失，AEAD 全面切 ChaCha，见 D25**） |
 | 会话密钥仅由 token 派生（无 ECDHE） | 录流量 + 日后窃取 token 即可回解全部历史会话，无前向保密（v6 审查否决，改 D17） |
 | TOFU 签名清单（v6 方案整体） | 明文 HTTP 下页面内验签代码自身经同通道加载，可被在路攻击者连同整页一起替换（明文源无 Service Worker、无证书锚点），"第二次起可检测"不可兑现；签名可被原样转发；数据面安全由 k+ECDHE 自护不依赖它（v7 审查否决，D15 改判：不做页面级完整性检测，要防 = TLS） |
 | Ks 默认存 IndexedDB | IndexedDB 属"源"级存储，在路攻击者冒充同源页面可直接调用非导出 Ks（非导出只防"偷"不防"用"），已登录用户刷新一次页面即被静默冒用会话且无警告；改默认 sessionStorage + 显式 opt-in 的"记住此设备"（v7 审查否决，D19） |

@@ -55,6 +55,8 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
   - 或 `tls: <证书路径>` 使用真证书（如 Let's Encrypt）。
 - **真机验证结论（P0）**：非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`）下，浏览器按 Secure Contexts 规范禁用 WebCrypto（`window.crypto.subtle` 不可用），登录握手与数据面均无法工作。登录页已做 fail-loud 引导：显示"当前页面环境无法执行加密登录"并给出两条解决路径（本机回环 / 开 TLS）。**这是平台限制，不是 bug**；且即使配置 `crypto: off`（数据面明文），登录握手本身仍依赖 WebCrypto，该地址下同样无法登录。
 
+**加密后端（规划中）**：已批准统一引入 noble 家族（`@noble/hashes` + `@noble/ciphers` + `@noble/curves`）作为浏览器加密引擎、数据面 AEAD 切换 ChaCha20-Poly1305、KDF 分模式降档（随机 token 100k / 口令 600k / 硬线 300k）的方案，实施后局域网明文 HTTP 场景将可直接登录（届时本节的平台限制说明会随之修订）；当前版本仍按本节的引导方式使用。
+
 ## 访问流程
 
 1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。

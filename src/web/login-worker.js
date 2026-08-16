@@ -15,7 +15,7 @@
 // so the caller keeps its copies intact and does not need to restore them.
 //
 // CRITICAL — engine import: this module must import pbkdf2 DIRECTLY from
-// './engines/browser-engine.js' and must NEVER route through protocol
+// '../protocol/engines/browser-engine.js' and must NEVER route through protocol
 // core.js's engine() selector. A worker has no `window`, so core.js's
 // `typeof window !== 'undefined'` check would pick node-engine.js, whose
 // import('node:crypto') explodes in a browser worker. browser-engine.js is

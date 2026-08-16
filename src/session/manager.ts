@@ -15,6 +15,15 @@ import type { SessionPolicy } from '../config.js';
 const ROTATE_INTERVAL_MS = 24 * 60 * 60 * 1000; // server-initiated rotation every 24h
 const KEY_GRACE_MS = 5 * 60 * 1000; // in-flight frames tolerated after rotation
 const SWEEP_INTERVAL_MS = 30_000;
+/**
+ * Session-table cap (M3). Resume flooding (a valid sessionId holder creating
+ * tab sessions at will) must never grow the table — and with it the cookie
+ * index — unboundedly. At the cap the oldest session is evicted immediately
+ * (evictOldest), which complements the TTL sweeper (expiry still handles idle
+ * sessions). 1024 covers the realistic multi-device/multi-tab usage without
+ * an operator-visible failure mode.
+ */
+const MAX_SESSIONS = 1024;
 
 export interface Session {
   id: Uint8Array;
@@ -99,9 +108,30 @@ export class SessionManager {
       parentId: opts2.parentId ?? null,
       oldC2s: null,
     };
+    // Capacity bound (M3): evict the oldest session first so a resume/tab
+    // flood can never grow the in-memory table (and cookie index) unboundedly.
+    if (this.sessions.size >= MAX_SESSIONS) this.evictOldest();
     this.sessions.set(idB64, session);
     if (session.cookieValue) this.cookieIndex.set(session.cookieValue, idB64);
     return session;
+  }
+
+  /** Evict the session with the earliest createdAt (kill cascades to its
+   * resume children). Complements the TTL sweeper: eviction is immediate at
+   * the cap, the sweeper handles idle expiry. */
+  private evictOldest(): void {
+    let oldestId: string | null = null;
+    let oldestAt = Infinity;
+    for (const [id, s] of this.sessions) {
+      if (s.createdAt < oldestAt) {
+        oldestAt = s.createdAt;
+        oldestId = id;
+      }
+    }
+    if (oldestId !== null) {
+      this.kill(oldestId);
+      this.opts.audit.audit('warn', 'session-close', { sessionId: oldestId, reason: 'evicted' });
+    }
   }
 
   /** Lookup by session id, also resolving old ids inside the rotation grace. */
@@ -143,9 +173,20 @@ export class SessionManager {
     for (const [id, child] of this.sessions) {
       if (child.parentId === idB64) this.kill(id);
     }
+    // m2: rotation aliases resolve by object reference — an old id inside its
+    // 5-minute grace would otherwise still return this (now dead) session via
+    // get(), and its frames would keep being processed. Drop every alias entry
+    // pointing at it, and null its keys so even a racing lookup cannot decrypt.
+    for (const [aliasId, a] of this.aliases) {
+      if (a.session === s) this.aliases.delete(aliasId);
+    }
     this.sessions.delete(idB64);
     this.aliases.delete(idB64);
     if (s.cookieValue) this.cookieIndex.delete(s.cookieValue);
+    s.dirKeys = null;
+    s.oldC2s = null;
+    s.ksBytes = null;
+    s.cookieValue = null;
     return true;
   }
 

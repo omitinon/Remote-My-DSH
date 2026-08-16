@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import * as core from '../protocol/core.js';
-import { cryptoEnabled, effectiveIterations, parseSessionPolicy, type GatewayConfig } from '../config.js';
+import { cryptoEnabled, effectiveIterations, isRandomToken, parseSessionPolicy, type GatewayConfig } from '../config.js';
 import {
   ensureProfileDir,
   loadConfigOrDefaults,
@@ -59,14 +59,16 @@ async function cmdEnable(): Promise<void> {
   // auto-generate a fresh token and re-open the gateway (index.ts bootstrap).
   cfg.enabled = true;
 
-  // Effective KDF tier (v9 D25): cfg.token still reads 'auto' in random-token
-  // mode → TOKEN tier (100k); custom passphrase → configured cfg.iterations.
-  // Must be taken before cfg.token is replaced by the generated random string
-  // (effectiveIterations keys on token === 'auto').
+  // Effective KDF tier (v9 D25): random-token mode — token 'auto', or an
+  // already-materialised 32B base64 random token (isRandomToken) — uses the
+  // TOKEN tier (100k); custom passphrase → the configured cfg.iterations.
+  // A panel disable (PUT /config) keeps the materialised random token in
+  // gateway.yml, so the shape check — not `token === 'auto'` — determines the
+  // mode here.
   const iterations = effectiveIterations(cfg);
 
   let token: string;
-  if (cfg.token !== 'auto') {
+  if (!isRandomToken(cfg.token)) {
     // Custom passphrase mode (D9): keep the configured phrase. It must stay
     // strongly stretched — the server refuses to start below the hard floor
     // (v7), and the CLI mirrors that check here.
@@ -82,11 +84,20 @@ async function cmdEnable(): Promise<void> {
     await saveGatewayConfigFile(cfg);
     console.log(`检测到自定义口令模式，沿用已配置口令（迭代数 ${cfg.iterations}）。`);
     console.log('  口令强度请自行保持；服务端启动时也会硬校验迭代数下限。');
-  } else {
-    // Random 32B token mode (D9 default) — no dictionary-attack surface.
+  } else if (cfg.token === 'auto') {
+    // Random 32B token mode (D9 default) — not yet materialised: generate one.
     token = core.b64(core.randomBytes(32));
     cfg.token = token;
     await saveGatewayConfigFile(cfg);
+  } else {
+    // Random-token mode with an already-materialised token on disk (a previous
+    // enable, or a panel disable that retained it): re-enable with the SAME
+    // token — no rotation, and the verifier is written at the TOKEN tier
+    // regardless of cfg.iterations.
+    token = cfg.token;
+    await saveGatewayConfigFile(cfg);
+    console.log('检测到已物化的随机 token，沿用现有令牌（TOKEN 档 100k 迭代）。');
+    console.log('  如需新令牌，请运行 `dsh-remote token --rotate`。');
   }
 
   await generateVerifier(token, iterations);

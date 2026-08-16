@@ -28,9 +28,12 @@ import { p256 } from '@noble/curves/nist.js';
 const KEY_LEN = 32;
 const TAG_LEN = 16;
 
-/** PBKDF2-SHA256 (32B), noble is synchronous — wrap in a Promise. */
-export function pbkdf2(password, salt, iterations) {
-  return Promise.resolve(noblePbkdf2(sha256, password, salt, { c: iterations, dkLen: KEY_LEN }));
+/** PBKDF2-SHA256 (32B). noble is synchronous — wrap in an async function so a
+ * synchronous throw (e.g. invalid arguments) surfaces as a rejected promise,
+ * keeping the "errors always travel via Promise rejection" contract (same
+ * shape as the node engine and core.js's async wrapper). */
+export async function pbkdf2(password, salt, iterations) {
+  return noblePbkdf2(sha256, password, salt, { c: iterations, dkLen: KEY_LEN });
 }
 
 /** HKDF-SHA256. ikm is raw bytes only (the v9 CryptoKey branch was removed). */

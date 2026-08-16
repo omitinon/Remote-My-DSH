@@ -20,3 +20,4 @@ import './challenge.test.js';
 import './ratelimit.test.js';
 import './tls.test.js';
 import './integration.test.js';
+import './security.test.js';

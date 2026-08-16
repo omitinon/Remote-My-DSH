@@ -107,7 +107,12 @@ export function validateConfig(cfg: GatewayConfig): void {
   if (!/^browser\+(\d+[hdms])$/.test(cfg.session) && !/^fixed:(\d+[hdms])$/.test(cfg.session)) {
     throw new Error('gateway: session must be "browser+<dur>" or "fixed:<dur>" (e.g. browser+12h, fixed:8h)');
   }
-  if (cfg.token !== 'auto' && cfg.iterations < PBKDF2_ITERATIONS_MIN) {
+  // Iteration floor applies to genuine custom-passphrase mode only. A random
+  // token — 'auto' placeholder or its materialised b64-32B form — has no
+  // dictionary attack surface, so a low cfg.iterations that fell out of a
+  // hand-written `token: auto` config stays legal after materialisation
+  // (otherwise the gateway would refuse to re-start on a poison config).
+  if (!isRandomToken(cfg.token) && cfg.iterations < PBKDF2_ITERATIONS_MIN) {
     throw new Error(
       `gateway: custom passphrase mode requires PBKDF2 iterations >= ${PBKDF2_ITERATIONS_MIN} ` +
         `(got ${cfg.iterations}); refusing to start with a weak stretch`,
@@ -138,18 +143,37 @@ export function validateConfig(cfg: GatewayConfig): void {
 }
 
 /**
+ * A random-token-mode base64 token: b64(randomBytes(32)) is always 43 base64
+ * chars + one '=' padding (32 bytes = 10×3 + 2). This is the shape the gateway
+ * materialises into gateway.yml on startup/enable/rotate, so once a random
+ * token is written the config no longer literally reads 'auto'.
+ *
+ * Trade-off: a user passphrase that happens to be a 44-char string with exactly
+ * 43 base64 chars followed by '=' is misclassified as random-token mode. The
+ * collision probability is negligible (64^43 possible strings), and even a
+ * misclassification only picks the TOKEN tier (100k) for the verifier rather
+ * than cfg.iterations — every login still completes with the stretch the
+ * verifier was actually written with, so safety is preserved.
+ */
+export function isRandomToken(token: string): boolean {
+  // 'auto' is the pre-materialisation placeholder (also emits a 32B random
+  // token); a b64-32B-shaped string is the materialised random form.
+  return token === 'auto' || /^[A-Za-z0-9+/]{43}=$/.test(token);
+}
+
+/**
  * Effective PBKDF2 iteration count for a given config (v9, D25).
- * - Random-token mode (token === 'auto', a 32B random token has no dictionary
- *   attack surface): TOKEN tier (100k) — a sufficient stretch that keeps the
- *   pure-JS PBKDF2 fast.
+ * - Random-token mode (token is 'auto' or already materialised as a b64-32B
+ *   random token; the 32B random secret has no dictionary attack surface):
+ *   TOKEN tier (100k) — a sufficient stretch that keeps the pure-JS PBKDF2
+ *   fast. Recognising the materialised shape keeps disable→enable cycles and
+ *   CLI enable on the correct tier (the token survives on disk after a panel
+ *   disable, so `token === 'auto'` alone would mis-fire).
  * - Custom-passphrase mode: the configured cfg.iterations (default 600k; the
- *   >= 300k floor is guaranteed by validateConfig).
- * Callers that have already materialised a fresh random token into cfg.token
- * must evaluate this helper *before* the swap (or use PBKDF2_ITERATIONS_TOKEN
- * directly for unconditional random-token generation like token/rotate).
+ *   >= 300k floor is guaranteed by validateConfig for non-random shapes).
  */
 export function effectiveIterations(cfg: GatewayConfig): number {
-  return cfg.token === 'auto' ? PBKDF2_ITERATIONS_TOKEN : cfg.iterations;
+  return isRandomToken(cfg.token) ? PBKDF2_ITERATIONS_TOKEN : cfg.iterations;
 }
 
 /** Effective crypto decision for the data plane (v7, D1). */

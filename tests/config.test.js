@@ -20,6 +20,7 @@ import {
   loadGatewayConfigFile,
   saveGatewayConfigFile,
   effectiveIterations,
+  isRandomToken,
 } from '../src/config.ts';
 import {
   PBKDF2_ITERATIONS_DEFAULT,
@@ -125,6 +126,52 @@ test('effectiveIterations: custom passphrase -> configured cfg.iterations', () =
     PBKDF2_ITERATIONS_MIN,
   );
   assert.equal(effectiveIterations(parseConfig({ token: 'mypass', iterations: 1_000_000 })), 1_000_000);
+});
+
+test('isRandomToken: auto and materialised b64-32B shapes are random-token mode; passphrases are not', () => {
+  const b64Token = 'A'.repeat(43) + '='; // the exact shape b64(randomBytes(32)) produces on disk
+  assert.equal(isRandomToken('auto'), true);
+  assert.equal(isRandomToken(b64Token), true);
+  // genuine custom passphrases stay custom-passphrase mode
+  assert.equal(isRandomToken('mypass'), false);
+  assert.equal(isRandomToken(''), false);
+  assert.equal(isRandomToken('123456'), false);
+  // near-misses of the materialised shape: content length, padding, tail char
+  assert.equal(isRandomToken('A'.repeat(43)), false, 'missing trailing = padding');
+  assert.equal(isRandomToken('A'.repeat(44) + '='), false, '44 content chars is not a b64-32B token');
+  assert.equal(isRandomToken('A'.repeat(42) + '=='), false, '== padding is not the b64-32B form');
+  assert.equal(isRandomToken('A'.repeat(43) + '/'), false, 'padding must be the = char');
+});
+
+test('effectiveIterations: materialised b64-32B token -> TOKEN tier, ignoring cfg.iterations (M1)', () => {
+  const b64Token = 'A'.repeat(43) + '=';
+  assert.equal(
+    effectiveIterations({ ...defaultConfig(), token: b64Token, iterations: PBKDF2_ITERATIONS_DEFAULT }),
+    PBKDF2_ITERATIONS_TOKEN,
+  );
+  assert.equal(
+    effectiveIterations({ ...defaultConfig(), token: b64Token, iterations: 100_000 }),
+    PBKDF2_ITERATIONS_TOKEN,
+  );
+  assert.equal(
+    effectiveIterations({ ...defaultConfig(), token: b64Token, iterations: 0 }),
+    PBKDF2_ITERATIONS_TOKEN,
+  );
+});
+
+test('validateConfig: poison config (materialised token + low iterations) is legal; passphrase floor intact (M2)', () => {
+  const b64Token = 'A'.repeat(43) + '='; // gates the toxic restart path
+  // a hand-written token:auto config that bootstrap materialised keeps its low
+  // iterations value next to the b64 token — a restart must not refuse it
+  assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), token: b64Token, iterations: 100_000 }));
+  assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), token: b64Token, iterations: 1 }));
+  assert.doesNotThrow(() => parseConfig({ token: b64Token, iterations: 100_000 }));
+  assert.doesNotThrow(() => parseConfig({ token: b64Token, iterations: 1 }));
+  // genuine custom passphrases below PBKDF2_ITERATIONS_MIN are still refused
+  assert.throws(() => parseConfig({ token: 'mypass', iterations: 100_000 }), /iterations/);
+  assert.throws(() => validateConfig({ ...defaultConfig(), token: 'mypass', iterations: 0 }), /iterations/);
+  assert.throws(() => parseConfig({ token: 'mypass', iterations: PBKDF2_ITERATIONS_MIN - 1 }), /iterations/);
+  assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: PBKDF2_ITERATIONS_MIN }));
 });
 
 // ---------------------------------------------------------------------------

@@ -1,10 +1,11 @@
 // LoginHandler (PLAN.md §5.1): challenge-response with one-shot challenge +
-// one-shot server ECDH (D17). proof = AES-GCM(kp = HKDF(k,'proof'), plaintext =
-// challenge ‖ client ECDH pub). The client ECDH public key inside the proof is
-// the only authoritative copy (v7). On success: Ks = HKDF(k ‖ ECDH, salt) with
-// a fresh server-random salt, a fresh >=128-bit sessionId (anti fixation), and
-// the response carries the first Ks_s2c confirmation frame (v7). crypto:off
-// mode authenticates the data plane with the dsh_remote_session cookie.
+// one-shot server ECDH (D17). proof = AEAD (ChaCha20-Poly1305, v9) under
+// kp = HKDF(k,'proof'), plaintext = challenge ‖ client ECDH pub. The client
+// ECDH public key inside the proof is the only authoritative copy (v7). On
+// success: Ks = HKDF(k ‖ ECDH, salt) with a fresh server-random salt, a fresh
+// >=128-bit sessionId (anti fixation), and the response carries the first
+// Ks_s2c confirmation frame (v7). crypto:off mode authenticates the data plane
+// with the dsh_remote_session cookie.
 import type { IncomingMessage } from 'node:http';
 import * as core from '../protocol/core.js';
 import { DIR_S2C, NONCE_LEN } from '../protocol/core.js';
@@ -46,7 +47,6 @@ export class LoginHandler {
   private audit: Audit;
   private cfg: GatewayConfig;
   private crypto: boolean;
-  private secureCookie: boolean;
   private inFlight = 0;
 
   constructor(opts: LoginHandlerOptions) {
@@ -57,7 +57,6 @@ export class LoginHandler {
     this.audit = opts.audit;
     this.cfg = opts.cfg;
     this.crypto = opts.crypto;
-    this.secureCookie = opts.cfg.tls !== 'off' && opts.cfg.tls !== 'auto';
   }
 
   /** GET /remote/login-params — salt + one-time challenge + server ECDH pub. */
@@ -177,7 +176,7 @@ export class LoginHandler {
       this.limiter.reset(key);
       this.audit.audit('info', 'login-ok', { ip });
       this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
-      const setCookie = this.cookieHeader(cookieValue);
+      const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
 
       if (!this.crypto) {
         // crypto:off — the cookie is the data-plane identity.
@@ -208,8 +207,13 @@ export class LoginHandler {
     }
   }
 
-  /** POST /remote/resume — derive a child session from a persistent main session. */
-  async handleResume(body: string): Promise<LoginResponse> {
+  /** POST /remote/resume — derive a child session from a persistent main session.
+   * Rate-limited (M3) like login, but keyed on the sessionId only rather than
+   * the peer IP: a resume flood is bound to one session secret, and a
+   * peer-IP key would let a stolen id fan out from many addresses. Failures
+   * back off via the shared limiter (exp. doubling); a success resets the key,
+   * so legitimate multi-tab opens are never throttled. */
+  async handleResume(req: IncomingMessage, body: string): Promise<LoginResponse> {
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(body) as Record<string, unknown>;
@@ -221,17 +225,29 @@ export class LoginHandler {
     if (!sessionId || !tabNonce) {
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
+    const key = `resume:${sessionId}`;
+    const backoff = this.limiter.check(key);
+    if (backoff > 0) {
+      this.audit.audit('warn', 'ratelimit', { reason: 'resume', ip: clientIp(req), retryAfterMs: backoff });
+      return { status: 429, json: { ok: false, error: 'rate-limited', retryAfterMs: backoff } };
+    }
     const main = this.sessions.get(sessionId);
     if (!main || !main.ksBytes) {
+      // Unknown session: throttle (the client's only "clear the session"
+      // signal is a 401 body; the backoff keeps guessing/enumeration cheap).
+      this.limiter.recordFailure(key);
+      this.audit.audit('warn', 'resume', { reason: 'no-session', ip: clientIp(req) });
       return { status: 401, json: { ok: false, error: 'no-session' } };
     }
     let tabNonceBytes: Uint8Array;
     try {
       tabNonceBytes = core.unb64(tabNonce);
     } catch {
+      this.limiter.recordFailure(key);
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
     if (tabNonceBytes.length !== 32) {
+      this.limiter.recordFailure(key);
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
     const serverRandom = core.randomBytes(32);
@@ -247,6 +263,7 @@ export class LoginHandler {
       v: 1,
       sessionId: core.b64(tabId),
     });
+    this.limiter.reset(key);
     this.audit.audit('info', 'resume', { sessionId: main.idB64, tabSessionId: core.b64(tabId) });
     return {
       status: 200,
@@ -259,7 +276,7 @@ export class LoginHandler {
       // Same dsh_remote_session cookie as a normal login: in crypto:off it
       // carries the data-plane identity, in crypto:on it gates static assets —
       // without it the resumed tab's asset requests get 302'd back to /login.
-      setCookie: this.cookieHeader(tabCookie),
+      setCookie: this.cookieHeader(tabCookie, this.cookieSecure(req)),
     };
   }
 
@@ -288,10 +305,19 @@ export class LoginHandler {
     if (this.inFlight > 0) this.inFlight--;
   }
 
-  private cookieHeader(value: string): string {
+  private cookieHeader(value: string, secure: boolean): string {
     const parts = [`dsh_remote_session=${value}`, 'HttpOnly', 'SameSite=Strict', 'Path=/'];
-    if (this.secureCookie) parts.push('Secure');
+    if (secure) parts.push('Secure');
     return parts.join('; ');
+  }
+
+  /** Secure flag for the session cookie (m4). tls:'auto' serves a real HTTPS
+   * listener (self-signed) — the browser otherwise refuses to store Secure
+   * cookies on http origins — so the decision is made per request from the
+   * actual transport (req.socket.encrypted), not from the config alone. */
+  private cookieSecure(req: IncomingMessage): boolean {
+    if (this.cfg.tls === 'off') return false;
+    return (req.socket as { encrypted?: boolean }).encrypted === true;
   }
 }
 

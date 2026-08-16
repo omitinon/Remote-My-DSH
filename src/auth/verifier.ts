@@ -1,6 +1,7 @@
-// VerifierStore (PLAN.md §5.1, D2/D7): V = AES-GCM-Encrypt(pepper, k) with
-// k = PBKDF2(token, salt). The pepper and the verifier live in separate files so
-// that leaking the verifier alone (no pepper) yields no login capability.
+// VerifierStore (PLAN.md §5.1, D2/D7): V = AEAD-Encrypt(pepper, k) under the
+// v9 ChaCha20-Poly1305 engine with k = PBKDF2(token, salt). The pepper and the
+// verifier live in separate files so that leaking the verifier alone (no
+// pepper) yields no login capability.
 // All protocol crypto goes through src/protocol/core.js.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,9 +20,10 @@ export interface VerifierRecord {
 }
 
 /**
- * Deterministic AES-GCM nonce derived from the salt. The nonce is not stored in
- * the verifier file; deriving it from the (per-token random) salt keeps the
- * (pepper, nonce) pair unique across re-encryptions after token rotation.
+ * Deterministic AEAD nonce derived from the salt (v9 ChaCha20-Poly1305). The
+ * nonce is not stored in the verifier file; deriving it from the (per-token
+ * random) salt keeps the (pepper, nonce) pair unique across re-encryptions
+ * after token rotation.
  */
 export async function verifierNonce(salt: Uint8Array): Promise<Uint8Array> {
   const h = await core.hkdf(salt, new TextEncoder().encode(VERIFIER_NONCE_INFO));

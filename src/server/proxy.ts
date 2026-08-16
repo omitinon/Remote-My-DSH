@@ -16,10 +16,11 @@
 // Host/Origin, and streams the response back as u32 BE len ‖ AEAD 'res' frames
 // (single frame with done:true for small responses, chunked 'res' frames + a
 // 'close' frame for SSE/large bodies). WS upgrades land on the generic /api/rpc
-// path (the client's WS_ENDPOINT; the v7 /api/ws alias still passes, cf.
-// transport.ts CARRIER_PATHS): the first (connect) frame is decrypted to learn
-// the real inner path BEFORE the inner upgrade is attempted (v7 WS timing); the
-// event stream is re-emitted as u32 BE len ‖ AEAD 'evt' frames.
+// path (the client's WS_ENDPOINT; the v7 /api/ws alias is no longer accepted —
+// it was a plaintext forward and is denied, M2): the first (connect) frame is
+// decrypted to learn the real inner path BEFORE the inner upgrade is attempted
+// (v7 WS timing); the event stream is re-emitted as u32 BE len ‖ AEAD 'evt'
+// frames.
 import http from 'node:http';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
@@ -107,18 +108,26 @@ export function getCookie(req: IncomingMessage, name: string): string | undefine
 
 /**
  * Cookie authorization for proxied (non-AEAD) requests (v8):
- *  - exemption table (/login, /remote/*, /api/rpc prefix) never participates in
+ *  - exemption table (/login, /remote/*, exact /api/rpc) never participates in
  *    the cookie gate;
  *  - crypto:on: static assets (public code) need only the bootstrap cookie
  *    (else 302 /login); a raw /api/* path is always denied — real /api paths
  *    only exist inside AEAD frames (D18);
  *  - crypto:off: /api/* and static assets both authenticate with the session
  *    cookie (identity), missing/mismatched -> deny/redirect.
+ *
+ * The data-plane exemption is EXACTLY `/api/rpc` (M2): the AEAD frame path is
+ * dispatched on that precise path in proxyRequest, so a `/api/rpc/<suffix>`
+ * request has no business being plaintext-proxied to the inner server — it is
+ * denied in both modes (never leave the raw-/api hole open for unauthenticated
+ * forwards).
  */
 export function decideAuth(req: IncomingMessage, ctx: ProxyContext, pathname: string): AuthDecision {
   const cookie = getCookie(req, SESSION_COOKIE);
   const isApi = pathname === '/api' || pathname.startsWith('/api/');
-  const isRpc = pathname === core.RPC_PATH || pathname.startsWith(core.RPC_PATH + '/');
+  // Exact carrier only; every /api/rpc/<suffix> is denied below.
+  const isRpc = pathname === core.RPC_PATH;
+  if (pathname.startsWith(core.RPC_PATH + '/')) return 'deny';
   if (pathname === '/login' || pathname.startsWith('/remote/') || isRpc) return 'ok';
   if (ctx.crypto) {
     if (isApi) return 'deny';
@@ -164,7 +173,7 @@ export async function proxyRequest(
  *  - crypto:off: session cookie is the data-plane identity; valid -> raw tunnel
  *    to the inner targetPath, anything else destroys the socket (v7 §5.2).
  *  - crypto:on: the upgrade lands on the generic /api/rpc path (v8 carrier; the
- *    v7 /api/ws alias is still accepted, see transport.ts CARRIER_PATHS); the
+ *    v7 /api/ws alias is no longer accepted — decideAuth denies it, M2); the
  *    first WS message is the AEAD connect frame. The gateway decrypts it
  *    (header sessionId must resolve to a live session) and only then opens the
  *    inner upgrade to the real decrypted path (v7 WS timing: unauthenticated or
@@ -315,21 +324,43 @@ async function startEventPump(
  * frame with done:true).
  */
 async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  let body: Buffer;
+  // M1: authorise on the 21-byte frame header (sessionId‖dir‖seq) BEFORE
+  // reading the ciphertext. `sessionForFrame` only needs the sessionId, so an
+  // unknown/missing session is rejected with 401 without buffering the (up to
+  // ~223MB) body — a handful of anonymous connections can no longer pin the
+  // gateway's memory waiting for authorisation.
+  let head: Buffer;
+  let overflow: Buffer;
   try {
-    body = await readBodyLimited(req, MAX_FRAME_BODY_BYTES);
+    const p = await readPrefix(req, HEADER_LEN);
+    head = p.head;
+    overflow = p.overflow;
+  } catch {
+    rejectRpc(res, 400, 'bad frame');
+    return;
+  }
+  const session = innerCtx.sessions.sessionForFrame(head);
+  if (!session) {
+    // Unknown session — the client's only "clear the session" signal (PLAN §5.2).
+    rejectRpc(res, 401, 'unauthorized');
+    return;
+  }
+
+  // Session known: consume the remaining ciphertext, still capped. The cap
+  // covers the base64-expanded inner body (160MB) + framing overhead + padding.
+  // `overflow` is whatever arrived together with the header in the first chunk
+  // — it was already pulled out of the stream by readPrefix and must be counted
+  // as part of the ciphertext.
+  let rest: Buffer;
+  try {
+    rest = await readBodyLimited(req, MAX_FRAME_BODY_BYTES - HEADER_LEN, overflow);
   } catch {
     rejectRpc(res, 413, 'request body too large');
     return;
   }
+  const body = Buffer.concat([head, rest]);
   if (body.length <= HEADER_LEN) {
     rejectRpc(res, 400, 'bad frame');
-    return;
-  }
-  const session = innerCtx.sessions.sessionForFrame(body);
-  if (!session) {
-    // Unknown session — the client's only "clear the session" signal (PLAN §5.2).
-    rejectRpc(res, 401, 'unauthorized');
     return;
   }
   const decoded = await innerCtx.sessions.tryDecryptC2s(session, body);
@@ -573,12 +604,20 @@ function rpcOuterHeaders(): Record<string, string | string[]> {
 }
 
 /** Semantic response headers that travel inside the AEAD frame (§5.2). */
-function semanticHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {};
+function semanticHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(headers)) {
     if (v === undefined) continue;
     const lk = k.toLowerCase();
     if (HOP_BY_HOP.has(lk)) continue;
+    if (lk === 'set-cookie' && Array.isArray(v)) {
+      // M4: multiple Set-Cookie must stay a list in the frame payload — the
+      // client reconstructs a Headers object from it (array values are kept as
+      // separate cookie entries). Joining them would collapse everything but
+      // the first cookie for the browser.
+      out[k] = v;
+      continue;
+    }
     out[k] = Array.isArray(v) ? v.join(', ') : v;
   }
   return out;
@@ -702,12 +741,19 @@ function passthroughSecurityHeaders(headers: IncomingHttpHeaders): Record<string
 }
 
 /** Forward response headers minus hop-by-hop fields node manages itself. */
-function passthroughHeaders(headers: IncomingHttpHeaders): Record<string, string> {
-  const out: Record<string, string> = {};
+function passthroughHeaders(headers: IncomingHttpHeaders): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
   for (const [k, v] of Object.entries(headers)) {
     if (v === undefined) continue;
     const lk = k.toLowerCase();
     if (lk === 'transfer-encoding' || lk === 'connection') continue;
+    if (lk === 'set-cookie' && Array.isArray(v)) {
+      // M4: node writeHead flushes an array value as one Set-Cookie header per
+      // entry; a ", "-joined single header would make browsers drop all but
+      // the first cookie.
+      out[k] = v;
+      continue;
+    }
     out[k] = Array.isArray(v) ? v.join(', ') : v;
   }
   return out;
@@ -734,10 +780,47 @@ function pipeBody(req: IncomingMessage, out: http.ClientRequest, limit: number):
   });
 }
 
-function readBodyLimited(req: IncomingMessage, limit: number): Promise<Buffer> {
+/**
+ * Read the first `n` bytes of a request body. Bytes already delivered together
+ * with the prefix in the same chunk are returned as `overflow` — they were
+ * pulled out of the stream by this data handler and must be passed into the
+ * next reader or they would be lost. Rejects when the request ends (or is
+ * aborted) before n bytes arrive.
+ */
+function readPrefix(req: IncomingMessage, n: number): Promise<{ head: Buffer; overflow: Buffer }> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let done = false;
+    const fail = (err: Error): void => {
+      if (done) return;
+      done = true;
+      req.removeListener('data', onData);
+      reject(err);
+    };
+    const onData = (c: Buffer): void => {
+      if (done) return;
+      if (size + c.length < n) {
+        chunks.push(c);
+        size += c.length;
+        return;
+      }
+      done = true;
+      req.removeListener('data', onData);
+      const all = Buffer.concat([...chunks, c]);
+      resolve({ head: Buffer.from(all.subarray(0, n)), overflow: Buffer.from(all.subarray(n)) });
+    };
+    req.on('data', onData);
+    req.on('end', () => fail(new Error('truncated request body')));
+    req.on('error', fail);
+    req.on('aborted', () => fail(new Error('request aborted')));
+  });
+}
+
+function readBodyLimited(req: IncomingMessage, limit: number, initial: Buffer | null = null): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = initial && initial.length > 0 ? [initial] : [];
+    let size = initial ? initial.length : 0;
     let done = false;
     const fail = (err: Error): void => {
       if (done) return;

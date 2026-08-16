@@ -34,6 +34,7 @@ import {
   cryptoEnabled,
   defaultConfig,
   effectiveIterations,
+  isRandomToken,
   loadGatewayConfigFile,
   paddingBytes,
   parseConfig,
@@ -62,6 +63,13 @@ export const name = '@dsh1/dsh-remote-gateway';
 export const inject = ['webServer'];
 
 const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
+// m1: light per-IP quota for GET /remote/login-params — an anonymous client
+// can otherwise burn CPU (one disposable P-256 key pair + HKDF per pull) and
+// churn the challenge table at will. Deliberately separate from the login
+// backoff limiter and from the challenge-table-full 429: this is a fixed
+// sliding window with its own retry-after, not the exponential login backoff.
+const PARAMS_QUOTA_WINDOW_MS = 60_000;
+const PARAMS_QUOTA_MAX = 60;
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'web');
 
 // Whitelisted browser assets served from lib/web (paths follow login.html's
@@ -204,6 +212,22 @@ function prefixMatch(net: Uint8Array, prefix: number, ip: Uint8Array): boolean {
   return (net[full] & mask) === (ip[full] & mask);
 }
 
+/**
+ * Compiled allowIps cache (m3): compileAllowIps is pure for a given entries
+ * array, and every request/hot-reload path builds the config object anew —
+ * compile once per config object instead of per request. The cache is keyed on
+ * the array reference; any applyConfig/PUT replaces it with a fresh array, so
+ * the cache can never serve a stale decision set after a config change.
+ */
+let allowCompileCache: { source: string[]; compiled: AllowEntry[] } | null = null;
+
+function compiledAllowIps(entries: string[]): AllowEntry[] {
+  if (!allowCompileCache || allowCompileCache.source !== entries) {
+    allowCompileCache = { source: entries, compiled: compileAllowIps(entries) };
+  }
+  return allowCompileCache.compiled;
+}
+
 /** Does the (already raw-socket) IP satisfy the allowIps list? Empty list = allow all. */
 function allowIpAllowed(entries: string[], ip: string): boolean {
   if (entries.length === 0) return true;
@@ -211,7 +235,7 @@ function allowIpAllowed(entries: string[], ip: string): boolean {
   // direct callers (tests / future reuse) safe against the mapped form.
   const bytes = ipBytes(normalizeIp(ip));
   if (!bytes) return false; // unparseable peer (e.g. 'unknown') -> deny
-  const compiled = compileAllowIps(entries); // fail-loud on broken config
+  const compiled = compiledAllowIps(entries); // fail-loud on broken config
   for (const e of compiled) {
     if (prefixMatch(e.bytes, e.prefix, bytes)) return true;
   }
@@ -261,6 +285,35 @@ export async function apply(ctx: Context): Promise<void> {
   const stopChallengeSweeper = challenges.startSweeper();
   const limiter = new RateLimiter({ maxBackoffMs: cfg.maxBackoffMs });
 
+  // --- m1: per-IP fixed window for /remote/login-params (anonymous pulls) ----
+  const paramsPulls = new Map<string, number[]>(); // peer IP -> pull timestamps
+
+  /** Record a params pull; returns a retry-after seconds value (>=1) when the
+   * IP is over quota and the pull must be rejected with 429. Stale buckets are
+   * pruned on read; the map is bounded (an L4-reflection flood of many source
+   * IPs still cannot grow it unboundedly). */
+  function paramsPullAllowed(ip: string): number | null {
+    const now = Date.now();
+    const wall = PARAMS_QUOTA_WINDOW_MS;
+    const recent = (paramsPulls.get(ip) ?? []).filter((t) => now - t < wall);
+    if (recent.length >= PARAMS_QUOTA_MAX) {
+      paramsPulls.set(ip, recent);
+      return Math.max(1, Math.ceil((recent[0] + wall - now) / 1000));
+    }
+    recent.push(now);
+    paramsPulls.set(ip, recent);
+    if (paramsPulls.size > 8192) {
+      // Prune expired buckets; if still over, drop the oldest-inserted ones.
+      for (const [k, v] of paramsPulls) {
+        if (v.length === 0 || now - v[v.length - 1] >= wall) paramsPulls.delete(k);
+      }
+      if (paramsPulls.size > 8192) {
+        for (const k of [...paramsPulls.keys()].slice(0, paramsPulls.size - 8192)) paramsPulls.delete(k);
+      }
+    }
+    return null;
+  }
+
   const makeLogin = (c: GatewayConfig): LoginHandler =>
     new LoginHandler({
       verifier,
@@ -276,8 +329,8 @@ export async function apply(ctx: Context): Promise<void> {
   let state: RuntimeState = { cfg, enabled: cfg.enabled, login: makeLogin(cfg) };
   // Fail-loud: invalid allowIps entries (bad IP or CIDR) must not silently
   // allow/deny everything at runtime — refuse to start (config validation
-  // style matches validateConfig).
-  compileAllowIps(cfg.allowIps);
+  // style matches validateConfig). Also primes the compiled cache (m3).
+  compiledAllowIps(cfg.allowIps);
   let gatewayServer: http.Server | null = null;
   let controlServer: http.Server | null = null;
   let lastControlPort: number | null = null;
@@ -334,6 +387,11 @@ export async function apply(ctx: Context): Promise<void> {
     out: { status: number; json: Record<string, unknown>; setCookie?: string },
   ): void {
     if (out.setCookie) res.setHeader('set-cookie', out.setCookie);
+    if (out.status === 429 && typeof out.json?.retryAfterMs === 'number') {
+      // M3: rate-limited login/resume responses carry an HTTP Retry-After so a
+      // well-behaved client can pause instead of hammering the backoff key.
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil(out.json.retryAfterMs / 1000))));
+    }
     writeJson(res, out.status, out.json);
   }
 
@@ -689,13 +747,32 @@ export async function apply(ctx: Context): Promise<void> {
           return;
         }
         if (pathname === '/remote/login-params') {
+          const retryAfter = paramsPullAllowed(clientIp(req));
+          if (retryAfter !== null) {
+            // m1: per-IP quota hit — distinct 429 from the challenge-table-full
+            // one (same status code, different reason/audit/retry-after).
+            audit.audit('warn', 'ratelimit', { reason: 'login-params-quota', ip: clientIp(req), retryAfterSec: retryAfter });
+            try {
+              res.writeHead(
+                429,
+                secureResponseHeaders({
+                  'content-type': 'application/json; charset=utf-8',
+                  'retry-after': String(retryAfter),
+                }),
+              );
+              res.end(JSON.stringify({ ok: false, error: 'rate-limited' }));
+            } catch {
+              // response already torn down
+            }
+            return;
+          }
           const data = await st.login.handleLoginParams();
           writeJson(res, 200, data);
           return;
         }
         if (pathname === '/remote/resume' && req.method === 'POST') {
           const body = await readBody(req, BODY_LIMIT);
-          writeLoginResponse(res, await st.login.handleResume(body));
+          writeLoginResponse(res, await st.login.handleResume(req, body));
           return;
         }
         if (pathname === '/remote/logout' && req.method === 'POST') {
@@ -909,10 +986,12 @@ export async function apply(ctx: Context): Promise<void> {
   async function handleEnable(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const prev = state;
     const next = { ...prev.cfg };
-    // Effective KDF tier (v9 D25): token still reads 'auto' here, so a random
-    // 32B token mode picks the TOKEN tier (100k); a custom passphrase keeps the
-    // configured cfg.iterations. Must be evaluated before next.token is swapped
-    // to the generated random string (effectiveIterations keys on token === 'auto').
+    // Effective KDF tier (v9 D25): random-token mode — 'auto' placeholder or an
+    // already-materialised 32B base64 random token (isRandomToken) — picks the
+    // TOKEN tier (100k); a custom passphrase keeps the configured cfg.iterations.
+    // Evaluating against the materialised shape keeps a re-enable after a panel
+    // disable (which retains the random token on disk) on the TOKEN tier instead
+    // of silently falling back to cfg.iterations (600k).
     const iterations = effectiveIterations(next);
     let token: string;
     if (next.token === 'auto') {
@@ -920,7 +999,9 @@ export async function apply(ctx: Context): Promise<void> {
       next.token = token;
     } else {
       token = next.token;
-      if (next.iterations < core.PBKDF2_ITERATIONS_MIN) {
+      // The iterations-floor guard applies to genuine custom passphrases only;
+      // a retained random token keeps the TOKEN tier regardless of cfg.iterations.
+      if (!isRandomToken(next.token) && next.iterations < core.PBKDF2_ITERATIONS_MIN) {
         writeJson(res, 400, {
           ok: false,
           error: `custom passphrase mode requires PBKDF2 iterations >= ${core.PBKDF2_ITERATIONS_MIN} (got ${next.iterations})`,
@@ -929,14 +1010,23 @@ export async function apply(ctx: Context): Promise<void> {
       }
     }
     const freshToken = token !== prev.cfg.token;
+    let wroteVerifier = false;
+    let prevRecord: Awaited<ReturnType<typeof verifier.load>> = null;
     try {
       // Rewriting the verifier with a random salt changes the file fingerprint,
       // which the SessionManager watchdog would treat as a rotation and kill all
       // sessions 30s later. Skip the rewrite when nothing about the token or the
-      // iterations changed and a verifier already exists.
+      // EFFECTIVE iteration tier changed and a verifier already exists. The
+      // comparison must be against the tier that will actually be written
+      // (iterations — the abbreviated form random-token mode lands on), not the
+      // raw cfg.iterations, which never equals the TOKEN-档 stored in the
+      // existing record (that mismatch used to defeat the guard on every
+      // disable→enable cycle).
       const existing = await verifier.load();
-      if (freshToken || !existing || next.iterations !== existing.iterations) {
+      prevRecord = existing;
+      if (freshToken || !existing || iterations !== existing.iterations) {
         await writeVerifier(verifier, token, iterations);
+        wroteVerifier = true;
       }
       next.enabled = true;
       const r = await applyConfig(next);
@@ -954,17 +1044,25 @@ export async function apply(ctx: Context): Promise<void> {
         qrcodeData: token,
       });
     } catch (err) {
-      // Roll back the persisted config and restore the verifier to the
-      // previous token so disk and runtime stay consistent.
+      // Roll back the persisted config and restore the verifier to the previous
+      // state — but only when this attempt actually rewrote it (a skipped
+      // rewrite means the on-disk verifier already matches prev, and touching
+      // it would change the salt and kill sessions for no reason). Restoring
+      // uses the exact iteration tier the previous record was written with
+      // (prevRecord.iterations), never a fresh effectiveIterations(!) on the
+      // materialised random token, which would silently rewrite a 100k-TOKEN
+      // verifier at cfg.iterations (600k).
       saveGatewayConfigFile(prev.cfg);
-      if (prev.cfg.token !== 'auto') {
-        try {
-          await writeVerifier(verifier, prev.cfg.token, effectiveIterations(prev.cfg));
-        } catch {
-          // ignore restore failure; the config rollback is authoritative
+      if (wroteVerifier) {
+        if (prevRecord) {
+          try {
+            await writeVerifier(verifier, prev.cfg.token, prevRecord.iterations);
+          } catch {
+            // ignore restore failure; the config rollback is authoritative
+          }
+        } else {
+          removeVerifierFiles();
         }
-      } else {
-        removeVerifierFiles();
       }
       writeJson(res, 409, { ok: false, error: (err as Error).message });
     }
@@ -975,9 +1073,9 @@ export async function apply(ctx: Context): Promise<void> {
     const next = { ...prev.cfg, token: core.b64(core.randomBytes(32)) };
     try {
       // Rotation always issues a fresh random 32B token — no dictionary attack
-      // surface, so it uses the TOKEN tier (100k) regardless of cfg.iterations
-      // (effectiveIterations cannot express this: cfg.token is already a random
-      // string here, not 'auto').
+      // surface, so it uses the TOKEN tier (100k) regardless of cfg.iterations.
+      // effectiveIterations now recognises the materialised b64-32B shape, so
+      // this equals effectiveIterations(next).
       await writeVerifier(verifier, next.token, core.PBKDF2_ITERATIONS_TOKEN);
       saveGatewayConfigFile(next);
       syncManagerOpts(next);
@@ -1026,6 +1124,7 @@ export async function apply(ctx: Context): Promise<void> {
       if (controlServer) void closeServer(controlServer);
       sessions.dispose();
       stopChallengeSweeper();
+      paramsPulls.clear();
     };
   });
 
@@ -1033,7 +1132,7 @@ export async function apply(ctx: Context): Promise<void> {
     if (cfg.token === 'auto') {
       // Enabled without a real token (e.g. hand-written gateway.yml): bootstrap
       // a fresh one so the gateway never runs without credentials.
-      const iterations = effectiveIterations(cfg); // token still 'auto' → TOKEN tier (100k)
+      const iterations = effectiveIterations(cfg); // token 'auto' → TOKEN tier (100k)
       const fresh = { ...cfg, token: core.b64(core.randomBytes(32)) };
       cfg = fresh;
       saveGatewayConfigFile(fresh);
@@ -1044,7 +1143,9 @@ export async function apply(ctx: Context): Promise<void> {
       const rec = await verifier.load();
       if (!rec) {
         // Verifier/pepper missing (e.g. user deleted the files): regenerate
-        // from the configured token so the gateway stays usable.
+        // from the configured token so the gateway stays usable. effectiveIterations
+        // recognises a materialised random b64 token, so the regenerated verifier
+        // stays on the TOKEN tier for random-token configs.
         logger.warn('verifier file missing — regenerating from the configured token');
         await writeVerifier(verifier, cfg.token, effectiveIterations(cfg));
       }

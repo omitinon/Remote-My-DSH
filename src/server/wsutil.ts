@@ -17,6 +17,17 @@ const OP_BINARY = 0x2;
  * destroyed — GET /login is anonymous, this bounds the memory/conn DoS face. */
 export const PENDING_UPGRADE_TIMEOUT_MS = 10_000;
 
+/**
+ * Cap for a single accepted WS frame body — and for the accumulated body of a
+ * fragmented message (B1). The gateway's own largest wire frame is the AEAD
+ * RPC carrier (proxy.ts MAX_FRAME_BODY_BYTES = inner webServer 160MB body
+ * base64-expanded + frame overhead); anything bigger in a raw outer WS frame
+ * is hostile or broken, so the connection is closed instead of buffering
+ * until an attacker-sized payload arrives. Kept as an independent constant
+ * here to avoid an import cycle (proxy.ts imports this module).
+ */
+const MAX_WS_FRAME_BODY_BYTES = Math.ceil((160 * 1024 * 1024 * 4) / 3) + 8192;
+
 /** Message opcodes (exported for the data-plane evt framing in proxy.ts). */
 export const WS_OP_TEXT = OP_TEXT;
 export const WS_OP_BINARY = OP_BINARY;
@@ -96,7 +107,7 @@ export class WsEndpoint {
   private maskOutgoing: boolean;
   private buffer: Buffer;
   private closed = false;
-  private fragmented: { opcode: number; chunks: Buffer[] } | null = null;
+  private fragmented: { opcode: number; chunks: Buffer[]; total: number } | null = null;
   private onMessageCbs: ((msg: WsMessage) => void)[] = [];
   private onCloseCbs: (() => void)[] = [];
 
@@ -171,10 +182,26 @@ export class WsEndpoint {
   private onData(d: Buffer): void {
     this.buffer = this.buffer.length > 0 ? Buffer.concat([this.buffer, d]) : Buffer.from(d);
     for (;;) {
-      const f = tryParseWsFrame(this.buffer);
+      // B1: a hostile frame header (e.g. a 64-bit length field far beyond the
+      // cap, or a malformed stream) must never let an exception escape the
+      // socket 'data' event — that would crash the whole gateway process.
+      // Every parse/parse-follow-up error tears the connection down with a
+      // protocol-error close instead.
+      let f: ParsedFrame | null;
+      try {
+        f = tryParseWsFrame(this.buffer);
+      } catch {
+        this.close(1009);
+        return;
+      }
       if (!f) break;
       this.buffer = Buffer.from(this.buffer.subarray(f.consumed));
-      this.handleFrame(f.fin, f.opcode, f.payload);
+      try {
+        this.handleFrame(f.fin, f.opcode, f.payload);
+      } catch {
+        this.close(1009);
+        return;
+      }
       if (this.closed) break;
     }
   }
@@ -197,6 +224,13 @@ export class WsEndpoint {
         this.destroy();
         return;
       }
+      // B1: bound the accumulated body of a fragmented message — a peer that
+      // declares a huge continuation is trying to force unbounded buffering.
+      if (this.fragmented.total + payload.length > MAX_WS_FRAME_BODY_BYTES) {
+        this.close(1009);
+        return;
+      }
+      this.fragmented.total += payload.length;
       this.fragmented.chunks.push(payload);
       if (fin) {
         const msg = Buffer.concat(this.fragmented.chunks);
@@ -210,7 +244,7 @@ export class WsEndpoint {
       if (fin) {
         this.emitMessage(payload, opcode);
       } else {
-        this.fragmented = { opcode, chunks: [payload] };
+        this.fragmented = { opcode, chunks: [payload], total: payload.length };
       }
       return;
     }
@@ -314,8 +348,13 @@ function tryParseWsFrame(buf: Buffer): ParsedFrame | null {
   } else if (len === 127) {
     if (buf.length < 10) return null;
     const big = buf.readBigUInt64BE(2);
-    if (big > 0x7fffffff) {
-      throw new Error('gateway: WS frame too large');
+    // The old hard bound was 0x7fffffff (fitting len into a signed 32-bit int);
+    // the real bound is the frame-size cap (B1). Anything above it is thrown
+    // and the caller (onData / proxyUpgrade) closes the connection — a remote
+    // anonymous client declaring a multi-GB frame must not make the gateway
+    // buffer for it nor crash the data handler.
+    if (big > MAX_WS_FRAME_BODY_BYTES) {
+      throw new Error('gateway: WS frame exceeds the size cap');
     }
     len = Number(big);
     offset = 10;

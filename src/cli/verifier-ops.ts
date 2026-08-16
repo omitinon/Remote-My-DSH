@@ -3,7 +3,7 @@
 // mirrors its record layout exactly:
 //   k     = PBKDF2-SHA256(token, salt, iterations)            (32B)
 //   nonce = HKDF(salt, info="dsh-remote-verifier")[0:12]      (deterministic, NOT stored)
-//   V     = AES-GCM(pepper, k)                                (48B = 32B + tag)
+//   V     = AEAD(pepper, k) — v9 ChaCha20-Poly1305    (48B = 32B + tag)
 //   salt  = random 16B
 // The pepper is kept in a separate file so that a leaked verifier record alone
 // is NOT usable as a login credential (D7).

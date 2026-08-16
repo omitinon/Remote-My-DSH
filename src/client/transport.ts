@@ -54,8 +54,10 @@ const MAX_BODY_BYTES = 160 * 1024 * 1024; // aligns with the inner webServer cap
 // registers the upgrade handler on the same generic path as the fetch frames.
 const RPC_ENDPOINT = '/api/rpc';
 const WS_ENDPOINT = '/api/rpc';
-// Transition safety: if a v7 gateway is still serving, '/api/ws' is also a
-// carrier — never wrap it.
+// CARRIER_PATHS keeps the legacy '/api/ws' only so this wrapper never re-wraps
+// a hypothetical v7 gateway still serving it — the current v8/v9 gateway
+// DENIES '/api/ws' outright (M2: it was a plaintext forward), so the entry is
+// belt-and-braces, not an active carrier.
 const CARRIER_PATHS = new Set([RPC_ENDPOINT, '/api/ws']);
 // Rotation grace for s2c frames already in flight (PLAN §5.2, mirrors the
 // server's KEY_GRACE_MS).

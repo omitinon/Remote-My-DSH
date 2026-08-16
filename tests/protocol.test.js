@@ -53,7 +53,8 @@ async function assertProtocolError(promise, code) {
   await assert.rejects(promise, (e) => e instanceof ProtocolError && e.code === code);
 }
 
-/** Build an AES-GCM key from a fresh random 32-byte Ks. */
+/** Build an AEAD key (v9: plain 32-byte Uint8Array, no CryptoKey) from a fresh
+ * random Ks. */
 async function freshKey() {
   return aeadKeyFromBytes(randomBytes(KEY_LEN));
 }
@@ -331,7 +332,7 @@ test('rotation: a frame under the old key no longer opens under the new Ks direc
 // 8. padding alignment
 // ---------------------------------------------------------------------------
 
-test('padding: 4k/16k align ciphertext (incl. GCM tag) to the fixed block; off adds no rounding', async () => {
+test('padding: 4k/16k align ciphertext (incl. AEAD tag) to the fixed block; off adds no rounding', async () => {
   const key = await freshKey();
   const sid = randomSessionId();
   for (const [block, plen] of [[4096, 100], [4096, 5000], [16384, 100], [16384, 20000]]) {

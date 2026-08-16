@@ -13,6 +13,7 @@
 // independently runnable, e.g. `node --test tests/protocol.test.js`.
 
 import './protocol.test.js';
+import './engine.test.js';
 import './config.test.js';
 import './verifier.test.js';
 import './challenge.test.js';

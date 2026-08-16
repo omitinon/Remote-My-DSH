@@ -2,12 +2,13 @@
 // Plaintext page: it never touches the encrypted data plane. Flow (PLAN §5.1):
 //   GET /remote/login-params -> { salt, challenge, preSessionId, serverPub, cryptoOff, iterations }
 //   k = PBKDF2(token, salt) ; kp = HKDF(k, 'proof')
-//   proof = AES-GCM(kp, nonce, challenge || clientPub)   // clientPub only inside the proof (v7)
+//   proof = AEAD(kp, nonce, challenge || clientPub)   // clientPub only inside the proof (v7)
 //   POST /login { preSessionId, nonce, proof }
 //   crypto-on: Ks = HKDF(k || ss, 'session', server-salt) ; verify the server's
 //              conf frame (v7) before the session exists.
 // Session key storage (D19): sessionStorage by default; optional IndexedDB
-// persistent Ks (non-extractable CryptoKey) when "remember this device".
+// persistent Ks bytes (v9: plain Uint8Array, b64 in the record) when "remember
+// this device".
 //
 // Visual layer (PLAN §5.4 / D22): DSH design tokens + BootScreen skeleton,
 // system-following light/dark theme (body[data-ds-dark-theme] + colorScheme,
@@ -25,8 +26,8 @@ import {
   ecdhSecret,
   deriveSessionKey,
   deriveDirectionKeys,
-  aesKeyFromBytes,
-  aesGcmEncrypt,
+  aeadKeyFromBytes,
+  aeadEncrypt,
   decodeFrame,
   parsePayload,
   unb64,
@@ -204,7 +205,8 @@ function openIdb() {
   });
 }
 
-/** Persist the non-extractable HKDF CryptoKey so a later tab can resume. */
+/** Persist the Ks bytes record so a later tab can resume (v9: plain bytes,
+ * b64-encoded — no CryptoKey involved; the record carries a version field). */
 async function idbPut(record) {
   const db = await openIdb();
   try {
@@ -217,11 +219,6 @@ async function idbPut(record) {
   } finally {
     db.close();
   }
-}
-
-/** Import raw Ks bytes as a non-extractable HKDF CryptoKey (usable as HKDF ikm). */
-function importHkdfKey(bytes) {
-  return globalThis.crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits']);
 }
 
 // --- tiny UI helpers --------------------------------------------------------
@@ -300,18 +297,18 @@ async function doLogin(token, remember) {
   // 1. Proof-of-token: k + kp; k itself never participates in AEAD.
   const k = await pbkdf2(new TextEncoder().encode(token), salt, iterations);
   const kp = await deriveProofKey(k);
-  const kpKey = await aesKeyFromBytes(kp);
+  const kpKey = await aeadKeyFromBytes(kp);
 
   // 2. One-shot client ECDH pair (private key destroyed right after use, D17).
   const pair = await generateEcdhKeyPair();
 
-  // 3. proof = AES-GCM(kp, nonce, challenge || clientPub). The public key lives
+  // 3. proof = AEAD(kp, nonce, challenge || clientPub). The public key lives
   //    only inside the proof — the outer envelope carries no client key (v7).
   const proofNonce = randomBytes(12);
   const proofPlain = new Uint8Array(challenge.length + pair.publicKey.length);
   proofPlain.set(challenge, 0);
   proofPlain.set(pair.publicKey, challenge.length);
-  const proof = await aesGcmEncrypt(kpKey, proofNonce, proofPlain);
+  const proof = await aeadEncrypt(kpKey, proofNonce, proofPlain);
 
   let res;
   try {
@@ -361,14 +358,13 @@ async function doLogin(token, remember) {
   // verifier salt used by PBKDF2 above (PLAN §5.1).
   const ksBytes = await deriveSessionKey(k, ss, unb64(data.salt));
 
-  // D19 storage fix: all in-memory crypto runs on a non-extractable CryptoKey.
-  // The raw Ks bytes below exist only long enough to build the sessionStorage
-  // restore material (same record shape bootstrap.js reads back). Residual
-  // risk (documented): while the tab lives, that material is readable by any
-  // same-origin XSS — non-extractable keys prevent "theft", not "use".
-  const ksKey = await importHkdfKey(ksBytes);
+  // v9: Ks is plain bytes (noble engine) — no CryptoKey import. The raw bytes
+  // below exist to build the sessionStorage restore material (same record
+  // shape transport.ts reads back). Residual risk (documented, PLAN §5.3):
+  // while the tab lives, that material is readable by any same-origin XSS.
+  const ksKey = ksBytes;
   const { c2s, s2c } = await deriveDirectionKeys(ksKey);
-  const s2cKey = await aesKeyFromBytes(s2c);
+  const s2cKey = await aeadKeyFromBytes(s2c);
 
   let decoded;
   try {
@@ -385,8 +381,10 @@ async function doLogin(token, remember) {
   const seqS2cNext = decoded.seq + 1;
 
   // 4. Store the session (D19). Default: sessionStorage, gone with the tab.
+  //    v9: record version 2 stores Ks bytes (b64), same shape transport.ts
+  //    reads back (v1 b64-byte sessionStorage records still restore cleanly).
   const record = {
-    v: 1,
+    v: 2,
     sessionId: data.sessionId,
     ks: b64(ksBytes),
     seqC2s: 0,
@@ -399,14 +397,15 @@ async function doLogin(token, remember) {
     console.error('[dsh-remote] sessionStorage write failed:', err);
   }
 
-  // Remember-this-device: persist the non-extractable Ks CryptoKey itself so a
-  // fresh tab can run the resume handshake (D19, v7). Best-effort. IndexedDB
-  // structured clone keeps the CryptoKey non-extractable — untouched.
+  // Remember-this-device: persist the Ks bytes (b64) so a fresh tab can run
+  // the resume handshake (D19, v7). Best-effort. v9: plain bytes, no
+  // CryptoKey structured clone involved.
   if (remember) {
     try {
       await idbPut({
+        v: 2,
         sessionId: data.sessionId,
-        ks: ksKey,
+        ks: b64(ksBytes),
         seqC2s: 0,
         seqS2cNext,
         remember: true,

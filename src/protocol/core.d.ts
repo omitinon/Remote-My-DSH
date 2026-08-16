@@ -7,6 +7,7 @@ export const NONCE_LEN: number;
 export const CHALLENGE_TTL_MS: number;
 export const PBKDF2_ITERATIONS_DEFAULT: number;
 export const PBKDF2_ITERATIONS_MIN: number;
+export const PBKDF2_ITERATIONS_TOKEN: number;
 export const RPC_PATH: string;
 export const SEQ_WINDOW_DEFAULT: number;
 export const HEADER_LEN: number;
@@ -37,34 +38,37 @@ export function pbkdf2(
   iterations: number,
 ): Promise<Uint8Array>;
 export function hkdf(
-  ikm: Uint8Array | CryptoKey,
+  ikm: Uint8Array,
   info: Uint8Array,
   salt?: Uint8Array | null,
   len?: number,
 ): Promise<Uint8Array>;
-export function aesKeyFromBytes(bytes: Uint8Array): Promise<CryptoKey>;
-export function aesGcmEncrypt(key: CryptoKey, nonce: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
-export function aesGcmDecrypt(key: CryptoKey, nonce: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
+/** AEAD key material is plain 32-byte bytes in the v9 engine model; "import"
+ * is a no-op that returns the same bytes (former aesKeyFromBytes). */
+export function aeadKeyFromBytes(bytes: Uint8Array): Promise<Uint8Array>;
+export function aeadEncrypt(key: Uint8Array, nonce: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
+export function aeadDecrypt(key: Uint8Array, nonce: Uint8Array, data: Uint8Array): Promise<Uint8Array>;
 export function generateEcdhKeyPair(): Promise<{
   publicKey: Uint8Array;
-  privateKey: CryptoKey;
+  privateKey: Uint8Array;
 }>;
-export function importEcdhPublicKey(raw: Uint8Array): Promise<CryptoKey>;
-export function ecdhSecret(privateKey: CryptoKey, peerRaw: Uint8Array): Promise<Uint8Array>;
+/** No-op passthrough (engines consume the raw 65B public key directly). */
+export function importEcdhPublicKey(raw: Uint8Array): Promise<Uint8Array>;
+export function ecdhSecret(privateKey: Uint8Array, peerRaw: Uint8Array): Promise<Uint8Array>;
 
 export function deriveProofKey(k: Uint8Array): Promise<Uint8Array>;
 export function deriveSessionKey(k: Uint8Array, ss: Uint8Array, salt: Uint8Array): Promise<Uint8Array>;
 export function deriveDirectionKeys(ks: Uint8Array): Promise<{ c2s: Uint8Array; s2c: Uint8Array }>;
 export function deriveRotatedKey(ks: Uint8Array, serverRandom: Uint8Array): Promise<Uint8Array>;
 export function deriveTabKey(
-  ks: Uint8Array | CryptoKey,
+  ks: Uint8Array,
   tabNonce: Uint8Array,
   serverRandom: Uint8Array,
 ): Promise<Uint8Array>;
 
 export function seqNonce(seq: number): Uint8Array;
 export function encodeFrame(
-  key: CryptoKey,
+  key: Uint8Array,
   sessionId: Uint8Array,
   dir: number,
   seq: number,
@@ -72,7 +76,7 @@ export function encodeFrame(
   paddingBytes?: number,
 ): Promise<Uint8Array>;
 export function decodeFrame(
-  key: CryptoKey,
+  key: Uint8Array,
   frame: Uint8Array,
 ): Promise<{ seq: number; dir: number; sessionId: Uint8Array; payload: Uint8Array }>;
 export function jsonPayload(obj: unknown): Uint8Array;
@@ -87,7 +91,7 @@ export class SeqState {
   accept(seq: number): void;
 }
 
-/** Frame payload types (v1). */
+/** Frame payload types. */
 export type Payload =
   | { t: 'req'; v: 1; rpcId: string; method: string; path: string; headers: Record<string, string>; body?: string }
   | { t: 'res'; v: 1; rpcId: string; status: number; headers: Record<string, string>; body?: string }

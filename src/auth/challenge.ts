@@ -5,7 +5,6 @@
 // destroyed together with the entry).
 import * as core from '../protocol/core.js';
 import { CHALLENGE_TTL_MS } from '../protocol/core.js';
-import type { webcrypto } from 'node:crypto';
 
 const MAX_CHALLENGES = 256;
 const PRE_SESSION_LEN = 16;
@@ -21,7 +20,9 @@ export class RateLimitedError extends Error {
 export interface ChallengeEntry {
   challenge: Uint8Array;
   serverPub: Uint8Array;
-  privateKey: webcrypto.CryptoKey;
+  /** One-shot ECDH private key (Uint8Array, engine format — discarded with
+   * the consumed challenge, v7). */
+  privateKey: Uint8Array;
 }
 
 export class ChallengeTable {

@@ -24,8 +24,10 @@ test('challenge is one-shot: consumed on verify, replay is rejected', async () =
   assert.deepEqual(entry.challenge, challenge);
   assert.deepEqual(entry.serverPub, serverPub);
   assert.ok(entry.privateKey, 'one-shot server ECDH private key is attached');
-  assert.equal(entry.privateKey.algorithm.name, 'ECDH');
-  assert.equal(entry.privateKey.extractable, false, 'private key must be non-extractable (D17)');
+  // v9: the private key is plain bytes (Uint8Array) — the WebCrypto CryptoKey
+  // with .algorithm/.extractable is gone; engines consume it directly.
+  assert.ok(entry.privateKey instanceof Uint8Array, 'private key is byte material');
+  assert.ok(entry.privateKey.length > 0);
 
   // replay with the same preSessionId must fail
   assert.equal(t.size, 0, 'entry consumed');

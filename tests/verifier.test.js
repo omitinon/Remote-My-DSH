@@ -28,8 +28,8 @@ async function createVerifier(iterations = 100_000) {
   const token = 'super-secret-demo-token';
   const k = await core.pbkdf2(new TextEncoder().encode(token), salt, iterations);
   const nonce = await verifierNonce(salt);
-  const key = await core.aesKeyFromBytes(pepper);
-  const V = await core.aesGcmEncrypt(key, nonce, k);
+  const key = await core.aeadKeyFromBytes(pepper);
+  const V = await core.aeadEncrypt(key, nonce, k);
   await store.save(salt, V, iterations);
   const rec = await store.load();
   assert.ok(rec !== null);
@@ -85,13 +85,13 @@ test('verifier irreversibility: V yields neither k nor token without pepper', as
     const doc = JSON.parse(raw);
     assert.equal(doc.salt, core.b64(salt));
     // decrypting with a random/unknown key fails (offline brute-force barrier)
-    const rndKey = await core.aesKeyFromBytes(core.randomBytes(32));
+    const rndKey = await core.aeadKeyFromBytes(core.randomBytes(32));
     const nonce = await verifierNonce(rec.salt);
-    await assert.rejects(core.aesGcmDecrypt(rndKey, nonce, rec.V));
+    await assert.rejects(core.aeadDecrypt(rndKey, nonce, rec.V));
     // iterating over many random keys never yields k (sampled)
     for (let i = 0; i < 4; i++) {
-      const rk = await core.aesKeyFromBytes(core.randomBytes(32));
-      await assert.rejects(core.aesGcmDecrypt(rk, nonce, rec.V));
+      const rk = await core.aeadKeyFromBytes(core.randomBytes(32));
+      await assert.rejects(core.aeadDecrypt(rk, nonce, rec.V));
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -191,9 +191,9 @@ test('fingerprint: verifier write from a different store on the same dir is dete
     // token rotation through a second store re-encrypts V -> fingerprint changes
     const pepper = await b.getPepper();
     const salt = core.randomBytes(16);
-    const key = await core.aesKeyFromBytes(pepper);
+    const key = await core.aeadKeyFromBytes(pepper);
     const nonce = await verifierNonce(salt);
-    const V = await core.aesGcmEncrypt(key, nonce, core.randomBytes(32));
+    const V = await core.aeadEncrypt(key, nonce, core.randomBytes(32));
     await b.save(salt, V, 100_000);
     const fpAfter = await a.verifyFileFingerprint();
     assert.notEqual(fpAfter, fpBefore);

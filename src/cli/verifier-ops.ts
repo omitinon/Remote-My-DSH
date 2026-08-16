@@ -35,9 +35,9 @@ export async function generateVerifier(token: string, iterations: number): Promi
   const salt = core.randomBytes(SALT_LEN);
   const k = await core.pbkdf2(te.encode(token), salt, iterations);
   const pepper = await store.getPepper();
-  const key = await core.aesKeyFromBytes(pepper);
+  const key = await core.aeadKeyFromBytes(pepper);
   const nonce = await verifierNonce(salt); // deterministic; matches the server
-  const v = await core.aesGcmEncrypt(key, nonce, k);
+  const v = await core.aeadEncrypt(key, nonce, k);
   await store.save(salt, v, iterations);
 }
 

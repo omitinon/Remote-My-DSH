@@ -13,10 +13,11 @@
 //     POST /api/rpc; the real method/path/headers live inside the frame body.
 //     WS upgrades rewire /api/events.mux|host to the same generic endpoint
 //     (v8 decision — WS carries the real target path in its first frame).
-//  3. Ks material is held in memory only as non-extractable CryptoKeys (D19):
-//     the raw bytes from the sessionStorage record are imported with
-//     extractable:false and discarded. The storage record itself is the
-//     documented tab-lifetime residual risk, unchanged from login.js.
+//  3. v9 engine model: key material is plain Uint8Array bytes (noble crypto in
+//     the browser, node:crypto on the gateway) — the WebCrypto CryptoKey
+//     concept was removed project-wide. Ks bytes are held per-session in this
+//     module's closure scope; the storage record is the documented
+//     tab-lifetime residual risk (PLAN §5.3), unchanged from login.js.
 //  4. Server-initiated key rotation (`rot` frame, PLAN §5.2) is handled:
 //     Ks' = HKDF(Ks, server_random) chained derivation + fresh sessionId; the
 //     old s2c key stays in a 5-minute grace window for in-flight frames.
@@ -31,7 +32,7 @@ import {
   deriveDirectionKeys,
   deriveTabKey,
   deriveRotatedKey,
-  aesKeyFromBytes,
+  aeadKeyFromBytes,
   encodeFrame,
   decodeFrame,
   jsonPayload,
@@ -232,11 +233,6 @@ async function idbClear() {
   }
 }
 
-/** Import raw bytes as a non-extractable HKDF CryptoKey (D19). */
-function importHkdfKey(bytes) {
-  return globalThis.crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveBits']);
-}
-
 // ---------------------------------------------------------------------------
 // Session state (seq counters + storage back-write + rotation)
 // ---------------------------------------------------------------------------
@@ -244,9 +240,9 @@ class SessionState {
   constructor({ sessionId, sessionIdB64, ksKey, c2sKey, s2cKey, c2sNext, s2cNext, remember }) {
     this.sessionId = sessionId; // Uint8Array(16)
     this.sessionIdB64 = sessionIdB64; // string — used for the storage record
-    this.ksKey = ksKey; // HKDF CryptoKey, extractable:false (D19)
-    this.c2sKey = c2sKey; // AES-GCM CryptoKey (non-extractable)
-    this.s2cKey = s2cKey; // AES-GCM CryptoKey (non-extractable)
+    this.ksKey = ksKey; // Uint8Array(32) Ks bytes (v9: plain bytes, no CryptoKey)
+    this.c2sKey = c2sKey; // Uint8Array(32) direction subkey bytes
+    this.s2cKey = s2cKey; // Uint8Array(32) direction subkey bytes
     this.oldS2cKey = null; // { key, until } — s2c frames already in flight at rotation
     this.c2sSeq = new SeqState();
     this.c2sSeq.next = c2sNext;
@@ -279,7 +275,7 @@ class SessionState {
    */
   persist(rotated) {
     try {
-      const rec = readSession() || { v: 1, remember: this.remember === true };
+      const rec = readSession() || { v: 2, remember: this.remember === true };
       if (rotated) {
         if (rotated.sessionIdB64) rec.sessionId = rotated.sessionIdB64;
         if (rotated.ksB64) rec.ks = rotated.ksB64;
@@ -317,13 +313,12 @@ class SessionState {
 // Session restore: a) sessionStorage  b) IndexedDB resume handshake
 // ---------------------------------------------------------------------------
 async function restoreFromRecord(rec) {
-  // D19: import the stored raw bytes as a non-extractable HKDF key; the raw
-  // bytes are no longer referenced afterwards.
+  // v9: the stored record carries Ks bytes (b64); hkdf/aead take plain bytes.
   const ksBytes = unb64(rec.ks);
-  const ksKey = await importHkdfKey(ksBytes);
+  const ksKey = ksBytes;
   const dirs = await deriveDirectionKeys(ksKey);
-  const c2sKey = await aesKeyFromBytes(dirs.c2s);
-  const s2cKey = await aesKeyFromBytes(dirs.s2c);
+  const c2sKey = await aeadKeyFromBytes(dirs.c2s);
+  const s2cKey = await aeadKeyFromBytes(dirs.s2c);
   return new SessionState({
     sessionId: unb64(rec.sessionId),
     sessionIdB64: rec.sessionId,
@@ -358,10 +353,10 @@ async function resumeHandshake(origFetch, idb) {
     throw new Error('resume response incomplete');
   }
   // Ks_tab = HKDF(Ks, info='tab' ‖ tab_nonce ‖ server_random); the IndexedDB
-  // ikm is the non-extractable HKDF CryptoKey itself (core.hkdf handles it).
-  const ksTab = await deriveTabKey(idb.ks, tabNonce, unb64(data.serverRandom));
+  // ikm is the persisted Ks bytes (v9: idb stores b64 bytes, no CryptoKey).
+  const ksTab = await deriveTabKey(unb64(idb.ks), tabNonce, unb64(data.serverRandom));
   const dirs = await deriveDirectionKeys(ksTab);
-  const s2cKey = await aesKeyFromBytes(dirs.s2c);
+  const s2cKey = await aeadKeyFromBytes(dirs.s2c);
   let decoded;
   try {
     decoded = await decodeFrame(s2cKey, unb64(data.frame));
@@ -372,11 +367,11 @@ async function resumeHandshake(origFetch, idb) {
   if (decoded.dir !== DIR_S2C || conf.t !== 'conf' || conf.v !== 1 || conf.sessionId !== data.tabSessionId) {
     throw new Error('resume conf mismatch');
   }
-  const c2sKey = await aesKeyFromBytes(dirs.c2s);
+  const c2sKey = await aeadKeyFromBytes(dirs.c2s);
   return new SessionState({
     sessionId: unb64(data.tabSessionId),
     sessionIdB64: data.tabSessionId,
-    ksKey: await importHkdfKey(ksTab),
+    ksKey: ksTab,
     c2sKey,
     s2cKey,
     c2sNext: 0,
@@ -387,7 +382,10 @@ async function resumeHandshake(origFetch, idb) {
 
 async function restoreSession(origFetch) {
   const rec = readSession();
-  if (rec && rec.v === 1 && typeof rec.sessionId === 'string' && typeof rec.ks === 'string') {
+  // v9: sessionStorage records v1 (b64 Ks bytes) and v2 both restore cleanly —
+  // the record shape never carried a CryptoKey. Only IndexedDB v1 records do
+  // (handled below).
+  if (rec && (rec.v === 1 || rec.v === 2) && typeof rec.sessionId === 'string' && typeof rec.ks === 'string') {
     try {
       return await restoreFromRecord(rec);
     } catch (err) {
@@ -407,7 +405,7 @@ async function restoreSession(origFetch) {
   } catch (err) {
     console.error('[dsh-remote] IndexedDB read failed:', err);
   }
-  if (idb && idb.remember === true && idb.ks instanceof CryptoKey) {
+  if (idb && idb.v === 2 && idb.remember === true && typeof idb.ks === 'string') {
     try {
       return await resumeHandshake(origFetch, idb);
     } catch (err) {
@@ -416,6 +414,15 @@ async function restoreSession(origFetch) {
         idbClear().catch(() => {});
       }
       return null;
+    }
+  }
+  // v1 IndexedDB records (CryptoKey-shaped) are unusable in the v9 engine
+  // model — clear them so a stale record never blocks a fresh login.
+  if (idb && (idb.v !== 2 || !(typeof idb.ks === 'string'))) {
+    try {
+      await idbClear();
+    } catch {
+      // ignore
     }
   }
   return null;
@@ -435,12 +442,12 @@ async function handleRot(state, p) {
   if (serverRandom.length !== 32 || newId.length !== 16) {
     throw new Error('dsh-remote: rot frame carries the wrong payload sizes');
   }
-  // Chained derivation (v6): never returns to k.
-  const newKsBytes = await deriveRotatedKey(state.ksKey, serverRandom);
-  const newKsKey = await importHkdfKey(newKsBytes);
+  // Chained derivation (v6): never returns to k. v9: bytes in, bytes out —
+  // the derived Ks' is held directly (no CryptoKey import).
+  const newKsKey = await deriveRotatedKey(state.ksKey, serverRandom);
   const dirs = await deriveDirectionKeys(newKsKey);
-  const newC2s = await aesKeyFromBytes(dirs.c2s);
-  const newS2c = await aesKeyFromBytes(dirs.s2c);
+  const newC2s = await aeadKeyFromBytes(dirs.c2s);
+  const newS2c = await aeadKeyFromBytes(dirs.s2c);
   const newIdB64 = b64(newId);
   state.oldS2cKey = { key: state.s2cKey, until: Date.now() + KEY_GRACE_MS };
   state.sessionId = newId;
@@ -448,8 +455,7 @@ async function handleRot(state, p) {
   state.ksKey = newKsKey;
   state.c2sKey = newC2s;
   state.s2cKey = newS2c;
-  state.persist({ sessionIdB64: newIdB64, ksB64: b64(newKsBytes) });
-  newKsBytes.fill(0); // do not keep transient raw material around
+  state.persist({ sessionIdB64: newIdB64, ksB64: b64(newKsKey) });
 }
 
 /**
@@ -1151,8 +1157,14 @@ export function installDataPlaneWrapper() {
 
   // Session probe (v8): sessionStorage Ks record = gateway session present.
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.
+  // v9: records v1 (b64 bytes) and v2 both qualify — same record shape.
   const rec = readSession();
-  const hasPotentialSession = !!(rec && rec.v === 1 && typeof rec.sessionId === 'string' && typeof rec.ks === 'string');
+  const hasPotentialSession = !!(
+    rec &&
+    (rec.v === 1 || rec.v === 2) &&
+    typeof rec.sessionId === 'string' &&
+    typeof rec.ks === 'string'
+  );
 
   const origFetch = globalThis.fetch.bind(globalThis);
   const OrigWebSocket = globalThis.WebSocket;

@@ -29,7 +29,7 @@ import * as core from '../lib/protocol/core.js';
 const te = new TextEncoder();
 const td = new TextDecoder();
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
-const TEST_ITERATIONS = 100_000; // fast enough for CI, still a real PBKDF2 stretch
+const TEST_ITERATIONS = 300_000; // >= PBKDF2_ITERATIONS_MIN (v9 floor), fast enough for CI
 
 // Test process hygiene: every socket this suite opens is tracked and force-
 // destroyed once all tests ran, so `node --test` exits instead of hanging on
@@ -365,14 +365,14 @@ async function login(gwBase, token) {
   assert.equal(paramsRes.status, 200, 'login-params reachable');
   const params = paramsRes.json;
   const k = await core.pbkdf2(te.encode(token), core.unb64(params.salt), params.iterations);
-  const kp = await core.aesKeyFromBytes(await core.deriveProofKey(k));
+  const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
   const { publicKey: clientPub, privateKey: clientPriv } = await core.generateEcdhKeyPair();
   const challenge = core.unb64(params.challenge);
   const plain = new Uint8Array(challenge.length + clientPub.length);
   plain.set(challenge, 0);
   plain.set(clientPub, challenge.length);
   const nonce = core.randomBytes(core.NONCE_LEN);
-  const proof = await core.aesGcmEncrypt(kp, nonce, plain);
+  const proof = await core.aeadEncrypt(kp, nonce, plain);
   const res = await httpJson(gwBase, '/login', {
     method: 'POST',
     headers: { 'x-forwarded-for': '1.2.3.4' },
@@ -403,8 +403,8 @@ async function sessionFromLogin(lg) {
   const ss = await core.ecdhSecret(lg.clientPriv, core.unb64(lg.params.serverPub));
   const ks = await core.deriveSessionKey(lg.k, ss, core.unb64(res.json.salt));
   const dirs = await core.deriveDirectionKeys(ks);
-  const c2sKey = await core.aesKeyFromBytes(dirs.c2s);
-  const s2cKey = await core.aesKeyFromBytes(dirs.s2c);
+  const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
+  const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
   // The first s2c frame is encrypted under the fresh Ks — verify it.
   const conf = await core.decodeFrame(s2cKey, core.unb64(res.json.frame));
   assert.equal(conf.dir, core.DIR_S2C, 'conf frame is s2c');

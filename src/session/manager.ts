@@ -6,7 +6,6 @@
 // (chained, never back to k — v6) and keeps the old id + old c2s key for a
 // 5-minute grace for in-flight frames. A 30s sweeper expires sessions and a
 // 30s verifier-fingerprint watcher kills everything on token rotation.
-import type { webcrypto } from 'node:crypto';
 import * as core from '../protocol/core.js';
 import { DIR_C2S, DIR_S2C, SeqState } from '../protocol/core.js';
 import type { Audit } from '../auth/audit.js';
@@ -22,7 +21,7 @@ export interface Session {
   idB64: string;
   /** Ks bytes; null in crypto:off sessions. */
   ksBytes: Uint8Array | null;
-  dirKeys: { c2s: webcrypto.CryptoKey; s2c: webcrypto.CryptoKey } | null;
+  dirKeys: { c2s: Uint8Array; s2c: Uint8Array } | null;
   c2sSeq: SeqState;
   s2cSeq: SeqState;
   /** dsh_remote_session cookie value; guidance marker in crypto:on, identity in crypto:off. */
@@ -32,7 +31,7 @@ export interface Session {
   rotateAt: number;
   parentId: string | null;
   /** Old c2s key kept within the grace window after rotation. */
-  oldC2s: { key: webcrypto.CryptoKey; until: number } | null;
+  oldC2s: { key: Uint8Array; until: number } | null;
 }
 
 export interface SessionManagerOptions {
@@ -81,8 +80,8 @@ export class SessionManager {
     if (ksBytes) {
       const d = await core.deriveDirectionKeys(ksBytes);
       dirKeys = {
-        c2s: await core.aesKeyFromBytes(d.c2s),
-        s2c: await core.aesKeyFromBytes(d.s2c),
+        c2s: await core.aeadKeyFromBytes(d.c2s),
+        s2c: await core.aeadKeyFromBytes(d.s2c),
       };
     }
     const now = Date.now();
@@ -256,8 +255,8 @@ export class SessionManager {
     session.idB64 = newIdB64;
     session.ksBytes = newKs;
     session.dirKeys = {
-      c2s: await core.aesKeyFromBytes(dirs.c2s),
-      s2c: await core.aesKeyFromBytes(dirs.s2c),
+      c2s: await core.aeadKeyFromBytes(dirs.c2s),
+      s2c: await core.aeadKeyFromBytes(dirs.s2c),
     };
     session.oldC2s = { key: oldC2sKey, until: Date.now() + KEY_GRACE_MS };
     session.rotateAt = Date.now() + ROTATE_INTERVAL_MS;

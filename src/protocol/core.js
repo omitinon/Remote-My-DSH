@@ -1,12 +1,15 @@
 // DSH remote gateway — protocol core.
 // Single source of the wire protocol, shared verbatim by the node gateway
-// (import), the browser bootstrap/login scripts (`<script type="module">`),
-// and the test suite. Uses only the Web Crypto API (available in node >= 20
-// and every modern browser) plus TextEncoder/DataView — no platform-specific
-// imports.
+// (import), the browser bootstrap/login scripts, and the test suite.
+//
+// v9 engine contract (PLAN.md v9, implemented wave 1): the browser runs the
+// noble engine (browser-engine.js) and the node gateway runs node:crypto
+// (node-engine.js) — two engines, one byte-identical wire contract. Keys are
+// plain Uint8Array(32) everywhere (the WebCrypto CryptoKey concept was
+// removed); AEAD is ChaCha20-Poly1305 (RFC 8439) on both sides.
 //
 // Wire format (data plane, PLAN.md §5.2):
-//   frame      = header(21B) ‖ AES-GCM ciphertext
+//   frame      = header(21B) ‖ ChaCha20-Poly1305 ciphertext (ct ‖ 16B tag)
 //   header     = sessionId(16B) ‖ dir(1B: 0x63='c' c2s | 0x73='s' s2c) ‖ seq(u32 BE)
 //   nonce      = 96-bit big-endian integer equal to seq (per-direction keys
 //                make (key, nonce) pairs unique; see direction subkeys below)
@@ -16,16 +19,31 @@
 // Direction subkeys (PLAN.md §5.2 / v7): Ks_c2s / Ks_s2c = HKDF(Ks, info).
 // Both peers count seq from 0 in their own direction; sharing one key across
 // directions would repeat (key, nonce) pairs — this is the v7 spec fix.
+//
+// 纪律 (non-exported semantics): key material (Ks, direction subkeys, ECDH
+// secrets) only ever lives as local variables / call arguments inside this
+// module and its callers. No key is ever attached to the module scope or
+// exported to the global object; the browser bundles keep every cipher key in
+// a closure scoped to the session state object.
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
 
 // --- constants -----------------------------------------------------------
 export const KEY_LEN = 32; // 256-bit
 export const SESSION_ID_LEN = 16; // 128-bit session id
-export const NONCE_LEN = 12; // AES-GCM nonce
+export const NONCE_LEN = 12; // ChaCha20-Poly1305 nonce (RFC 8439, 96-bit)
 export const CHALLENGE_TTL_MS = 60_000;
+// PBKDF2 iteration tiers (v9, D26):
+//  - MIN is the hard-config floor for custom-passphrase mode (was 100k, v9
+//    raised to 300k so a pure-JS PBKDF2 cannot be configured down to a
+//    dictionary-unsafe stretch).
+//  - TOKEN is the default tier for random-token mode (32B random has no
+//    dictionary attack surface; 600k -> 100k keeps pure-JS PBKDF2 fast).
+//  - DEFAULT stays 600_000 (passphrase-mode default). config.ts keeps
+//    reading DEFAULT; the token-mode wiring to TOKEN lands in wave 2.
 export const PBKDF2_ITERATIONS_DEFAULT = 600_000;
-export const PBKDF2_ITERATIONS_MIN = 100_000;
+export const PBKDF2_ITERATIONS_MIN = 300_000;
+export const PBKDF2_ITERATIONS_TOKEN = 100_000;
 export const RPC_PATH = '/api/rpc'; // D18 generic path
 export const SEQ_WINDOW_DEFAULT = 128; // max(2 × concurrency, 128)
 export const HEADER_LEN = 21;
@@ -43,6 +61,23 @@ export const INFO = {
 
 const te = new TextEncoder();
 const td = new TextDecoder();
+
+// --- engine selection (v9): browser -> noble, node -> node:crypto ----------
+// The engine module is loaded lazily once and cached. In a browser bundle the
+// `typeof window !== 'undefined'` branch picks browser-engine.js (noble, no
+// node:crypto reference ever runs); under node it picks node-engine.js (which
+// itself dynamic-imports node:crypto and is esbuild-external).
+let enginePromise = null;
+
+function engine() {
+  if (!enginePromise) {
+    enginePromise =
+      typeof window !== 'undefined'
+        ? import('./engines/browser-engine.js')
+        : import('./engines/node-engine.js');
+  }
+  return enginePromise;
+}
 
 // --- small helpers -------------------------------------------------------
 export function randomBytes(n) {
@@ -89,79 +124,49 @@ export class ProtocolError extends Error {
   }
 }
 
-// --- crypto primitives (Web Crypto) --------------------------------------
-export async function pbkdf2(password, salt, iterations) {
-  const key = await globalThis.crypto.subtle.importKey('raw', password, 'PBKDF2', false, ['deriveBits']);
-  const bits = await globalThis.crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations },
-    key,
-    KEY_LEN * 8,
-  );
-  return new Uint8Array(bits);
+// --- crypto primitives (engine-backed, v9) --------------------------------
+export function pbkdf2(password, salt, iterations) {
+  return engine().then((m) => m.pbkdf2(password, salt, iterations));
 }
 
-/** HKDF-SHA256. ikm may be raw bytes or an existing CryptoKey (non-extractable). */
-export async function hkdf(ikm, info, salt = null, len = KEY_LEN) {
-  const key = ikm instanceof Uint8Array
-    ? await globalThis.crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits'])
-    : ikm;
-  const bits = await globalThis.crypto.subtle.deriveBits(
-    { name: 'HKDF', hash: 'SHA-256', salt: salt ?? new Uint8Array(0), info },
-    key,
-    len * 8,
-  );
-  return new Uint8Array(bits);
+/** HKDF-SHA256. ikm is raw bytes only (Uint8Array) — the v9 CryptoKey branch
+ * was removed together with the CryptoKey key representation. */
+export function hkdf(ikm, info, salt = null, len = KEY_LEN) {
+  return engine().then((m) => m.hkdf(ikm, info, salt, len));
 }
 
-/** Import raw key bytes as a non-extractable AES-GCM CryptoKey. */
-export async function aesKeyFromBytes(bytes) {
-  return globalThis.crypto.subtle.importKey('raw', bytes, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+/** AEAD key material is plain 32-byte Uint8Array in the v9 engine model —
+ * "importing" is a no-op kept so callers read clearly; returns the same bytes.
+ * (Formerly aesKeyFromBytes -> WebCrypto AES-GCM CryptoKey import.) */
+export async function aeadKeyFromBytes(bytes) {
+  return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
 }
 
-export async function aesGcmEncrypt(key, nonce, data) {
-  return new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, data));
+export function aeadEncrypt(key, nonce, data) {
+  return engine().then((m) => m.aeadEncrypt(key, nonce, data));
 }
 
-/** Throws OperationError on MAC failure. */
-export async function aesGcmDecrypt(key, nonce, data) {
-  return new Uint8Array(await globalThis.crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, data));
+/** Throws on MAC failure (error message contains 'MAC'; decoded by callers). */
+export function aeadDecrypt(key, nonce, data) {
+  return engine().then((m) => m.aeadDecrypt(key, nonce, data));
 }
 
-/** One-shot P-256 ECDH pair. Public key exported as raw 65B; private key kept
- * non-extractable and meant to be destroyed right after use (D17). */
-export async function generateEcdhKeyPair() {
-  const pair = await globalThis.crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveBits'],
-  );
-  const publicKey = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', pair.publicKey));
-  // Re-import the private key non-extractable so nothing can ever extract it.
-  const jwk = await globalThis.crypto.subtle.exportKey('jwk', pair.privateKey);
-  const privateKey = await globalThis.crypto.subtle.importKey(
-    'jwk',
-    jwk,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveBits'],
-  );
-  return { publicKey, privateKey };
+/** One-shot P-256 ECDH pair. Public key raw 65B uncompressed; private key
+ * 32B (noble) / PKCS#8 (node webcrypto) Uint8Array — discarded right after
+ * use (D17). */
+export function generateEcdhKeyPair() {
+  return engine().then((m) => m.generateEcdhKeyPair());
 }
 
+/** No-op passthrough kept for caller compatibility: engines consume the raw
+ * 65B public key directly (noble getSharedSecret / node importKey inside
+ * node-engine). Returns the same bytes. */
 export async function importEcdhPublicKey(raw) {
-  return globalThis.crypto.subtle.importKey(
-    'raw',
-    raw,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    [],
-  );
+  return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
 }
 
-export async function ecdhSecret(privateKey, peerRaw) {
-  const peer = await importEcdhPublicKey(peerRaw);
-  const bits = await globalThis.crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, privateKey, 256);
-  return new Uint8Array(bits);
+export function ecdhSecret(privateKey, peerRaw) {
+  return engine().then((m) => m.ecdhSecret(privateKey, peerRaw));
 }
 
 // --- key derivation (PLAN.md §5.1/§5.2, v6/v7) ----------------------------
@@ -172,7 +177,7 @@ export function deriveProofKey(k) {
 
 /** Ks = HKDF(k ‖ ss, info=session, salt=server-salt).
  * k and ss are both fixed 256-bit, concatenation is unambiguous (v7 note).
- * salt is server-random per login (v6: prevents GCM nonce reuse across
+ * salt is server-random per login (v6: prevents nonce reuse across
  * sessions of the same token). */
 export function deriveSessionKey(k, ss, salt) {
   const ikm = new Uint8Array(k.length + ss.length);
@@ -195,7 +200,7 @@ export function deriveRotatedKey(ks, serverRandom) {
 }
 
 /** Remember-this-device resume (v7, D19): Ks_tab = HKDF(Ks, info=tab ‖ tab_nonce ‖ server_random).
- * ikm may be the non-extractable Ks CryptoKey from IndexedDB. */
+ * ikm is the raw Ks bytes (Uint8Array) in the v9 engine model. */
 export function deriveTabKey(ks, tabNonce, serverRandom) {
   const info = new Uint8Array(te.encode(INFO.tab).length + tabNonce.length + serverRandom.length);
   info.set(te.encode(INFO.tab), 0);
@@ -213,7 +218,7 @@ export function seqNonce(seq) {
 
 /**
  * Encode one AEAD frame.
- * @param key AES-GCM CryptoKey for this direction
+ * @param key 32-byte direction subkey (Uint8Array) for this direction
  * @param sessionId 16B
  * @param dir DIR_C2S | DIR_S2C
  * @param seq monotonically increasing per direction per session
@@ -234,7 +239,7 @@ export async function encodeFrame(key, sessionId, dir, seq, payload, paddingByte
   new DataView(plain.buffer).setUint32(0, payload.length, false);
   plain.set(payload, 4);
   if (plainLen > 4 + payload.length) globalThis.crypto.getRandomValues(plain.subarray(4 + payload.length));
-  const ct = await aesGcmEncrypt(key, seqNonce(seq), plain);
+  const ct = await aeadEncrypt(key, seqNonce(seq), plain);
   const out = new Uint8Array(HEADER_LEN + ct.length);
   out.set(header, 0);
   out.set(ct, HEADER_LEN);
@@ -252,7 +257,7 @@ export async function decodeFrame(key, frame) {
   const seq = new DataView(frame.buffer, frame.byteOffset + 17, 4).getUint32(0, false);
   let plain;
   try {
-    plain = await aesGcmDecrypt(key, seqNonce(seq), frame.slice(HEADER_LEN));
+    plain = await aeadDecrypt(key, seqNonce(seq), frame.slice(HEADER_LEN));
   } catch {
     throw new ProtocolError('MAC failure', 'mac');
   }

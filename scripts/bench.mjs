@@ -82,7 +82,7 @@ async function roundTripOnce(key, sessionId, payload, concurrency, perWorker) {
 }
 
 async function benchConcurrency() {
-  const key = await core.aesKeyFromBytes(core.randomBytes(32));
+  const key = await core.aeadKeyFromBytes(core.randomBytes(32));
   const sessionId = core.randomSessionId();
   // (payloadBytes, [{concurrency, perWorker}]) — perWorker tuned so every cell
   // lands in roughly the same wall-clock band while total work grows with C.
@@ -133,7 +133,7 @@ async function chunkFileOnce(key, sessionId, data) {
 }
 
 async function benchLargeFile() {
-  const key = await core.aesKeyFromBytes(core.randomBytes(32));
+  const key = await core.aeadKeyFromBytes(core.randomBytes(32));
   const sessionId = core.randomSessionId();
   const data = randomBytesLoose(64 * 1024 * 1024); // shared random prefix
   const sizes = [1 * 1024 * 1024, 16 * 1024 * 1024, 64 * 1024 * 1024];

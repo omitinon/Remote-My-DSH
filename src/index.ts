@@ -296,14 +296,14 @@ export async function apply(ctx: Context): Promise<void> {
     audit.configure(c.audit);
   }
 
-  /** Persist a token: V = AES-GCM(pepper, k), k = PBKDF2(token, salt). */
+  /** Persist a token: V = AEAD(pepper, k), k = PBKDF2(token, salt). */
   async function writeVerifier(store: VerifierStore, token: string, iterations: number): Promise<void> {
     const salt = core.randomBytes(16);
     const k = await core.pbkdf2(new TextEncoder().encode(token), salt, iterations);
     const pepper = await store.getPepper();
-    const key = await core.aesKeyFromBytes(pepper);
+    const key = await core.aeadKeyFromBytes(pepper);
     const nonce = await verifierNonce(salt); // deterministic (same as CLI)
-    const v = await core.aesGcmEncrypt(key, nonce, k);
+    const v = await core.aeadEncrypt(key, nonce, k);
     await store.save(salt, v, iterations);
   }
 

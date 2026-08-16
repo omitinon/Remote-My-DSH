@@ -15,6 +15,8 @@ import {
   SESSION_ID_LEN,
   NONCE_LEN,
   PBKDF2_ITERATIONS_DEFAULT,
+  PBKDF2_ITERATIONS_MIN,
+  PBKDF2_ITERATIONS_TOKEN,
   HEADER_LEN,
   DIR_C2S,
   DIR_S2C,
@@ -24,9 +26,9 @@ import {
   ProtocolError,
   pbkdf2,
   hkdf,
-  aesKeyFromBytes,
-  aesGcmEncrypt,
-  aesGcmDecrypt,
+  aeadKeyFromBytes,
+  aeadEncrypt,
+  aeadDecrypt,
   generateEcdhKeyPair,
   importEcdhPublicKey,
   ecdhSecret,
@@ -53,7 +55,7 @@ async function assertProtocolError(promise, code) {
 
 /** Build an AES-GCM key from a fresh random 32-byte Ks. */
 async function freshKey() {
-  return aesKeyFromBytes(randomBytes(KEY_LEN));
+  return aeadKeyFromBytes(randomBytes(KEY_LEN));
 }
 
 // ---------------------------------------------------------------------------
@@ -127,8 +129,8 @@ test('decodeFrame rejects truncated frames', async () => {
 test('v7: a frame encrypted with Ks_c2s cannot be opened with Ks_s2c (and vice versa)', async () => {
   const ks = randomBytes(KEY_LEN);
   const { c2s, s2c } = await deriveDirectionKeys(ks);
-  const keyC2s = await aesKeyFromBytes(c2s);
-  const keyS2c = await aesKeyFromBytes(s2c);
+  const keyC2s = await aeadKeyFromBytes(c2s);
+  const keyS2c = await aeadKeyFromBytes(s2c);
   const sid = randomSessionId();
 
   const frameC2s = await encodeFrame(keyC2s, sid, DIR_C2S, 5, randomBytes(24));
@@ -312,7 +314,7 @@ test('rotation: a frame under the old key no longer opens under the new Ks direc
   const sid = randomSessionId();
   const sr = randomBytes(32);
   const { c2s } = await deriveDirectionKeys(ks);
-  const oldKey = await aesKeyFromBytes(c2s);
+  const oldKey = await aeadKeyFromBytes(c2s);
   const frame = await encodeFrame(oldKey, sid, DIR_C2S, 0, randomBytes(24));
 
   // grace period: the old key still decodes it
@@ -321,7 +323,7 @@ test('rotation: a frame under the old key no longer opens under the new Ks direc
   // after rotation the frame must fail under the new direction key
   const newKs = await deriveRotatedKey(ks, sr);
   const { c2s: c2sNew } = await deriveDirectionKeys(newKs);
-  const newKey = await aesKeyFromBytes(c2sNew);
+  const newKey = await aeadKeyFromBytes(c2sNew);
   await assertProtocolError(decodeFrame(newKey, frame), 'mac');
 });
 
@@ -411,11 +413,21 @@ test('ECDH: both sides derive the same shared secret; raw pubkey is 65 bytes', a
   assert.deepEqual(a, b);
 });
 
-test('ECDH: importing a malformed peer public key fails', async () => {
-  await assert.rejects(importEcdhPublicKey(randomBytes(32))); // not a 65B P-256 point
-  await assert.rejects(importEcdhPublicKey(new Uint8Array(65).fill(0x00)));
+test('ECDH: importEcdhPublicKey is a no-op passthrough (v9 raw-key model)', async () => {
+  // v9: engines consume the raw 65B public key directly, so the import helper
+  // returns the same bytes instead of building a WebCrypto CryptoKey.
+  const raw = randomBytes(65);
+  assert.deepEqual(await importEcdhPublicKey(raw), raw);
+  const short = randomBytes(32);
+  assert.deepEqual(await importEcdhPublicKey(short), short);
+});
+
+test('ECDH: a malformed peer public key fails at the secret derivation', async () => {
   const alice = await generateEcdhKeyPair();
+  // Not a valid P-256 point (node engine's webcrypto importKey rejects it;
+  // noble's getSharedSecret rejects an out-of-bounds point too).
   await assert.rejects(ecdhSecret(alice.privateKey, randomBytes(32)));
+  await assert.rejects(ecdhSecret(alice.privateKey, new Uint8Array(65).fill(0x00)));
 });
 
 // ---------------------------------------------------------------------------
@@ -448,14 +460,13 @@ test('deriveTabKey: recorded handshake params without Ks cannot reproduce the ke
   assert.ok(!bytesEqual(real, guess2));
 });
 
-test('deriveTabKey: accepts a non-extractable HKDF CryptoKey as ikm', async () => {
+test('deriveTabKey: byte-ikm only (v9: the CryptoKey branch was removed)', async () => {
   const ks = randomBytes(KEY_LEN);
   const tabNonce = randomBytes(16);
   const sr = randomBytes(32);
-  const bytesResult = await deriveTabKey(ks, tabNonce, sr);
-  const cryptoKey = await globalThis.crypto.subtle.importKey('raw', ks, 'HKDF', false, ['deriveBits']);
-  const keyResult = await deriveTabKey(cryptoKey, tabNonce, sr);
-  assert.deepEqual(keyResult, bytesResult);
+  // raw bytes are the only ikm form — stability and sensitivity hold.
+  assert.deepEqual(await deriveTabKey(ks, tabNonce, sr), await deriveTabKey(ks, tabNonce, sr));
+  assert.ok(!bytesEqual(await deriveTabKey(ks, tabNonce, sr), await deriveTabKey(randomBytes(KEY_LEN), tabNonce, sr)));
 });
 
 // ---------------------------------------------------------------------------
@@ -510,9 +521,9 @@ test('integration: k -> Ks -> direction keys -> AEAD frame, then rotated key rej
   const { c2s, s2c } = await deriveDirectionKeys(Ks);
   // both peers hold the same direction subkeys; a c2s frame is encrypted by
   // the client and decrypted by the server with the c2s subkey.
-  const clientKey = await aesKeyFromBytes(c2s);
-  const serverRecvKey = await aesKeyFromBytes(c2s);
-  const serverSendKey = await aesKeyFromBytes(s2c);
+  const clientKey = await aeadKeyFromBytes(c2s);
+  const serverRecvKey = await aeadKeyFromBytes(c2s);
+  const serverSendKey = await aeadKeyFromBytes(s2c);
   assert.ok(!bytesEqual(c2s, s2c));
 
   const sid = randomSessionId();
@@ -531,7 +542,7 @@ test('integration: k -> Ks -> direction keys -> AEAD frame, then rotated key rej
   const sr = randomBytes(32);
   const Ks2 = await deriveRotatedKey(Ks, sr);
   const { c2s: c2s2 } = await deriveDirectionKeys(Ks2);
-  const rotatedKey = await aesKeyFromBytes(c2s2);
+  const rotatedKey = await aeadKeyFromBytes(c2s2);
   await assertProtocolError(decodeFrame(rotatedKey, frame), 'mac');
   // grace: the pre-rotation subkey still opens it
   assert.equal((await decodeFrame(serverRecvKey, frame)).payload.length > 0, true);
@@ -541,11 +552,39 @@ test('integration: k -> Ks -> direction keys -> AEAD frame, then rotated key rej
   assert.ok(!bytesEqual(KsSecond, Ks));
 });
 
-test('constants sanity: PBKDF2 default/min align with config expectations', () => {
+test('constants sanity: v9 iteration tiers + PROTOCOL_VERSION 2', () => {
   assert.equal(PBKDF2_ITERATIONS_DEFAULT, 600_000);
-  assert.ok(PBKDF2_ITERATIONS_DEFAULT >= 100_000);
-  assert.equal(PROTOCOL_VERSION, 1);
+  assert.equal(PBKDF2_ITERATIONS_MIN, 300_000);
+  assert.equal(PBKDF2_ITERATIONS_TOKEN, 100_000);
+  assert.ok(PBKDF2_ITERATIONS_DEFAULT >= PBKDF2_ITERATIONS_MIN);
+  assert.equal(PROTOCOL_VERSION, 2);
   assert.equal(HEADER_LEN, 21);
   assert.equal(SESSION_ID_LEN, 16);
   assert.equal(NONCE_LEN, 12);
+});
+
+test('v9 version isolation: a v1 (AES-GCM) frame cannot be decoded by the v2 (ChaCha) engine', async () => {
+  // Construct a hand-made v1 frame exactly per the old wire spec: header(21B) ‖
+  // AES-256-GCM(ct ‖ 16B tag). The v2 engine must reject it with a MAC error.
+  const { createCipheriv } = await import('node:crypto');
+  const key = randomBytes(KEY_LEN);
+  const sid = randomSessionId();
+  const seq = 7;
+  const payload = randomBytes(24);
+  const header = new Uint8Array(HEADER_LEN);
+  header.set(sid, 0);
+  header[SESSION_ID_LEN] = DIR_C2S;
+  new DataView(header.buffer).setUint32(17, seq, false);
+  const plain = new Uint8Array(4 + payload.length);
+  new DataView(plain.buffer).setUint32(0, payload.length, false);
+  plain.set(payload, 4);
+  const cipher = createCipheriv('aes-256-gcm', key, seqNonce(seq));
+  const ct = Buffer.concat([cipher.update(plain), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const v1Frame = new Uint8Array(HEADER_LEN + ct.length + tag.length);
+  v1Frame.set(header, 0);
+  v1Frame.set(new Uint8Array(ct), HEADER_LEN);
+  v1Frame.set(new Uint8Array(tag), HEADER_LEN + ct.length);
+  // The v2 ChaCha20-Poly1305 engine cannot authenticate this AES-GCM frame.
+  await assertProtocolError(decodeFrame(key, v1Frame), 'mac');
 });

@@ -81,19 +81,19 @@ test('session policy: malformed strings throw', () => {
 // 3. weak-iteration rejection (v7 acceptance)
 // ---------------------------------------------------------------------------
 
-test('weak iterations: custom passphrase below 100_000 is refused', () => {
+test('weak iterations: custom passphrase below PBKDF2_ITERATIONS_MIN is refused', () => {
   assert.throws(() => parseConfig({ token: 'mypass', iterations: 99_999 }), /iterations/);
   assert.throws(() => validateConfig({ ...defaultConfig(), token: 'mypass', iterations: 99_999 }), /iterations/);
   assert.throws(() => parseConfig({ token: 'mypass', iterations: 0 }), /iterations/);
 });
 
-test('weak iterations: token:"auto" may use low iterations; boundary 100_000 is legal', () => {
+test('weak iterations: token:"auto" may use low iterations; boundary PBKDF2_ITERATIONS_MIN is legal', () => {
   assert.doesNotThrow(() => parseConfig({ token: 'auto', iterations: 1000 }));
   assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), token: 'auto', iterations: 1 }));
   assert.doesNotThrow(() => parseConfig({ token: 'auto', iterations: 0 }));
-  // >= PBKDF2_ITERATIONS_MIN with a custom token is legal
+  // >= PBKDF2_ITERATIONS_MIN with a custom token is legal (v9: MIN raised to 300k)
   assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: PBKDF2_ITERATIONS_MIN }));
-  assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: 100_000 }));
+  assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: 300_000 }));
   assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: 1_000_000 }));
   // default token 'auto' always passes regardless of provided iterations
   assert.doesNotThrow(() => parseConfig({ token: 'auto', iterations: 500 }));

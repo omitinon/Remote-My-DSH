@@ -148,10 +148,10 @@ export class LoginHandler {
 
       // kp never participates in AEAD; k stays out of the data plane (D17/v5).
       const kpRaw = await core.deriveProofKey(k);
-      const kp = await core.aesKeyFromBytes(kpRaw);
+      const kp = await core.aeadKeyFromBytes(kpRaw);
       let plain: Uint8Array;
       try {
-        plain = await core.aesGcmDecrypt(kp, nonceBytes, proofBytes);
+        plain = await core.aeadDecrypt(kp, nonceBytes, proofBytes);
       } catch {
         this.limiter.recordFailure(key);
         this.audit.audit('warn', 'login-fail', { reason: 'bad-proof', ip });

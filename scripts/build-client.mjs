@@ -46,8 +46,12 @@ await build({
   format: 'cjs',
   platform: 'browser',
   target: ['es2020'],
-  // Only the seed words below stay external; everything else is bundled.
-  external: ['react', 'react/jsx-runtime'],
+  // Externals: only the platform seed words below stay external; everything
+  // else is bundled. 'node:crypto' is external so the bundled core.js can keep
+  // its node-engine dynamic import without esbuild trying to resolve it — the
+  // browser bundle's `typeof window !== 'undefined'` branch picks
+  // browser-engine.js (noble), so that require never executes.
+  external: ['react', 'react/jsx-runtime', 'node:crypto'],
   loader: {
     '.css': 'text',
   },

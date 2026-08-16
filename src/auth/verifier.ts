@@ -35,8 +35,8 @@ export async function recoverK(
 ): Promise<Uint8Array> {
   const pepper = await verifier.getPepper();
   const nonce = await verifierNonce(rec.salt);
-  const key = await core.aesKeyFromBytes(pepper);
-  return core.aesGcmDecrypt(key, nonce, rec.V);
+  const key = await core.aeadKeyFromBytes(pepper);
+  return core.aeadDecrypt(key, nonce, rec.V);
 }
 
 export class VerifierStore {

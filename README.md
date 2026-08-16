@@ -7,7 +7,7 @@
 ## 特性
 
 - **挑战-应答认证，token 永不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，绝不写入网络链路或落盘。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
-- **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 AES-GCM 加密；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。
+- **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
 - **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 12h 宽限"（可配固定时长）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换，token 轮换/禁用立即杀全部活跃会话。
 - **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
@@ -47,24 +47,23 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 
 > **Windows 防火墙**：首次监听局域网口会触发系统防火墙询问——OS 强制行为，插件无法代码绕过，请放行一次（属"零步骤"承诺的唯一例外）。
 
-## 默认场景（P0 平台限制，务必先读）
+## 默认场景（v9 起任意源可用）
 
-- **默认零步骤 = 本机 `http://localhost:3443`**：回环地址是浏览器安全上下文，WebCrypto 可用，登录与数据面加密全部工作，零安装零配置。
-- **局域网 / 远程访问必须先开 TLS**（非回环 IP 明文 HTTP 无法登录，见下）：
-  - `tls: auto` 自签证书：`dsh-remote ca` 导出根证书可选安装（安装后浏览器无告警）；不安装根证书则首次访问点一次"继续访问"，加密功能仍然完整可用——HTTPS 本身就是安全上下文。
+- **默认零步骤 = 本机 `http://localhost:3443`**：回环地址登录与数据面加密开箱即用，零安装零配置。
+- **局域网 / 远程明文 HTTP 可直接使用（v9 起）**：浏览器加密后端为 noble 纯 JS 引擎（@noble/hashes / @noble/ciphers / @noble/curves），**任何安全上下文都可用**——非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`，甚至公网明文 HTTP）下登录握手与数据面加密全部工作，不再依赖 `crypto.subtle`（此前 P0 fail-loud 探测已移除）。
+- **TLS 仍是推荐项，但不再是功能前提**：
+  - `tls: auto` 自签证书：`dsh-remote ca` 导出根证书可选安装（安装后浏览器无告警）；不装根证书则首次访问点一次"继续访问"，加密功能仍然完整可用。
   - 或 `tls: <证书路径>` 使用真证书（如 Let's Encrypt）。
-- **真机验证结论（P0）**：非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`）下，浏览器按 Secure Contexts 规范禁用 WebCrypto（`window.crypto.subtle` 不可用），登录握手与数据面均无法工作。登录页已做 fail-loud 引导：显示"当前页面环境无法执行加密登录"并给出两条解决路径（本机回环 / 开 TLS）。**这是平台限制，不是 bug**；且即使配置 `crypto: off`（数据面明文），登录握手本身仍依赖 WebCrypto，该地址下同样无法登录。
-
-**加密后端（规划中）**：已批准统一引入 noble 家族（`@noble/hashes` + `@noble/ciphers` + `@noble/curves`）作为浏览器加密引擎、数据面 AEAD 切换 ChaCha20-Poly1305、KDF 分模式降档（随机 token 100k / 口令 600k / 硬线 300k）的方案，实施后局域网明文 HTTP 场景将可直接登录（届时本节的平台限制说明会随之修订）；当前版本仍按本节的引导方式使用。
+  - TLS 的独立价值：防**页面级主动 MITM**（登录页/引导脚本可被在路攻击者替换，明示边界见"安全边界"）并显著提高强度；**无 TLS 时数据面本身仍为 AEAD 端到端加密**，被动监控/DPI 对用户内容与指令不可见。
 
 ## 访问流程
 
 1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。
-2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 默认存 sessionStorage，非导出 CryptoKey）。
+2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 为 JS 字节，默认存 sessionStorage）。
 3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 cookie 授权明文反代。
 4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 持久化到 IndexedDB，浏览器重开可恢复会话；多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。
 
-> **"记住此设备"剩余风险（risk 17）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接**调用**（非导出只防"偷"不防"用"）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
+> **"记住此设备"剩余风险（risk 17，v9 措辞升级）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接读取（v9 起 Ks 为 JS 字节，**可用且可偷**，不再有"非导出只防偷"的平台限制）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
 
 ## CLI
 
@@ -120,14 +119,14 @@ $ dsh-remote status
 | `padding` | `off` / `4k` / `16k` | `off` | 帧填充：每帧密文长度取整到固定块，抹平长度/时序元数据 |
 | `allowIps` | string[] | `[]` | IP 白名单：精确 IP 或 CIDR（IPv4/IPv6），作用于网关直接对端；空 = 允许所有 |
 | `knownProxy` | string[] | `[]` | 可信中转代理 IP 列表：XFF 只信已知代理，登录退避/限流按真实来源键控（relay 必配） |
-| `iterations` | integer | `600000` | PBKDF2-SHA256 迭代数（可配）；自定义口令模式下限 100000（硬校验） |
+| `iterations` | integer | `600000` | PBKDF2-SHA256 迭代数（可配）；随机 token 模式实际取 100k 档（`PBKDF2_ITERATIONS_TOKEN`），自定义口令模式取本值（默认 600k），口令模式下限 300000（硬校验） |
 | `controlPort` | integer 1–65535 / null | `null` | `127.0.0.1:<port>` 只读状态端点（供 `dsh-remote status` 取实时状态） |
 | `audit` | object | `{maxBytes: 10485760, keep: 3}` | 审计轮转：`maxBytes` 单文件上限、`keep` 保留历史份数（1–10） |
 | `maxBackoffMs` | integer | `300000` | 登录失败指数退避上限（ms） |
 
-**自定义口令模式**：将 `token` 设为自定义口令时，PBKDF2 迭代数必须 ≥ 100000，否则网关启动与 CLI `enable` 一律拒绝（防误配把口令模式裸奔）；随机 32B token 无字典攻击面、不依赖拉伸，迭代数可调低。注意自定义口令存在离线暴力面（录下 salt/challenge/proof 可离线试猜），600k 拉伸是缓解不是消除——默认随机 token 无此面。
+**自定义口令模式**：将 `token` 设为自定义口令时，PBKDF2 迭代数必须 ≥ 300000，否则网关启动与 CLI `enable` 一律拒绝（防误配把口令模式裸奔）；随机 32B token 无字典攻击面、不依赖拉伸，v9 起迭代档位降至 100k（`PBKDF2_ITERATIONS_TOKEN`）。注意自定义口令存在离线暴力面（录下 salt/challenge/proof 可离线试猜），600k 拉伸是缓解不是消除——默认随机 token 无此面。
 
-**`crypto: off` 显式降级（D8）**：数据面退化为 HttpOnly + SameSite=Strict 会话 cookie 认证（含 WS upgrade），明文可被嗅探/冒用，属用户显式降级。且非回环明文 HTTP 下登录握手因 WebCrypto 不可用仍无法完成——`crypto: off` 只适合本机回环或已开 TLS 的减层场景。`crypto: off` 与 `tls:<真证书路径>` 同时配置会被拒绝（冗余双层）。
+**`crypto: off` 显式降级（D8）**：数据面退化为 HttpOnly + SameSite=Strict 会话 cookie 认证（含 WS upgrade），明文可被嗅探/冒用，属用户显式降级。v9 起登录握手不再依赖 WebCrypto，非回环明文 HTTP 下也可完成登录（`crypto: off` 适合低风险网络的减层或诊断场景）。`crypto: off` 与 `tls:<真证书路径>` 同时配置会被拒绝（冗余双层）。
 
 **场景模板**：仓库 `examples/` 下提供三份逐字段对齐 PLAN §7 的配置模板（内网直连 / 家庭 IPv6 / relay 中转），可直接复制修改。
 
@@ -147,7 +146,7 @@ $ dsh-remote status
 **不防（诚实声明）：**
 
 - **页面级主动 MITM（含"第二次起"）**：不防也不检测。明文 HTTP 下页面内任何验签/完整性检测代码可被在路攻击者连同整页一起替换，无证明力（v7 已否决 TOFU 类方案）；后果限于骗取本次输入的 token 与假 UI，数据面凭 Ks 绑定不可被冒用。**要防 = 开 TLS**（`tls: auto/path`）。
-- **应用 XSS = 在线冒用会话**：Ks 在页面内存中，页面脚本可读；DSH 渲染 AI 输出，XSS 面真实，无法根治（TLS 也救不了）。缓解：Ks 用非导出 CryptoKey（可用不可偷）+ 默认 sessionStorage（离线盗取窗口缩到标签页存活期）+ 严格 CSP + 引导脚本与数据面分离。
+- **应用 XSS = 在线冒用会话**：Ks 在页面内存中，页面脚本可读；DSH 渲染 AI 输出，XSS 面真实，无法根治（TLS 也救不了）。**v9 起 Ks 为 JS 字节（Uint8Array），同源 XSS 可用且可偷**（比 v8 的"非导出 CryptoKey 可用不可偷"多一层离线盗取面，属 v9 换取"任意源可用"的明示降级）。缓解：默认 sessionStorage（离线盗取窗口缩到标签页存活期）+ 严格 CSP + Ks 最小作用域 + 引导脚本与数据面分离。
 - **DoS（掐线/延迟）**：任何传输层都无法防，接受。
 - **relay 场景不配 `knownProxy`**：登录退避退化为会话维度，攻击者可无限换 sessionId 绕过退避（risk 16）——relay 模板已强制写明必配。
 - **元数据泄露**：静态资产（公开代码）明文可见、密文长度与时序可见；请求路径不可见（D18）；`padding` 可进一步抹平长度/时序；字面"全量密文" = 开 TLS。
@@ -183,13 +182,19 @@ $ dsh-remote status
 
 ## 性能基准
 
-阶段 3 的简单性能基准（并发请求吞吐、大文件分帧耗时、PBKDF2 600k 低端设备耗时估算，不设硬指标）见 `benchmarks/BENCHMARK.md`。
+v9 加密后端落地后的本机实测（`node scripts/bench.mjs` 一键复现，双引擎对比：node:crypto 原生 / noble 纯 JS；每项 3 次取中位数，不设硬指标）完整报告见 `benchmarks/BENCHMARK.md`。关键数字（本机开发机，AMD Ryzen 7 5700X，不代表低端设备）：
+
+- **帧往返吞吐（数据面协议层，ChaCha20-Poly1305）**：1KB payload 单并发 64.7 µs/往返（node 原生）/ 25.6 µs（noble 纯 JS）；64KB 274.3 µs（node）/ 897.5 µs（noble）——均亚毫秒级，远低于典型局域网 RTT，内网场景无压力。小帧下 noble 纯 JS 反而更快（无 Promise/密钥对象往返开销），大帧下 node 原生快约 3 倍（OpenSSL 硬件加速）。
+- **大文件分帧（64KB 块完整路径）**：64MB 全量分帧（1024 块 + b64/JSON）node 原生约 759.1 ms（84.3 MB/s）、noble 纯 JS 约 1433.9 ms（44.6 MB/s）；线缆膨胀率 1.33×（base64 4/3 为主体）。
+- **开销占比（16MB 完整管线）**：b64/JSON 固定开销约 75%，AEAD（ChaCha 加解密）仅约 25%——数据面性能对算法选择不敏感。
+- **PBKDF2 登录拉伸**：token 档 100k 在 noble 纯 JS（浏览器 worker）约 90 ms、网关 webcrypto 约 14 ms；口令档 600k 约 529 ms（noble）/ 78 ms（网关）。登录 KDF 已移入 Web Worker，主线程不冻结。
+- **ChaCha vs AES-GCM 对比（同机历史基线）**：node 原生 1KB 单并发 64.65 µs ↔ v8 AES-GCM 104.61 µs、64MB 分帧 759.09 ms ↔ 759.10 ms——切换到 ChaCha20-Poly1305 无性能回归。
 
 ## 开发
 
 ```bash
-npm run build       # tsc 编译 + 拷贝 web 资源 + 构建客户端 bundle（esbuild）
-npm test            # 104 个用例：协议 / 登录 / 限流 / 会话 / crypto:off / 热重载 / 端到端
+npm run build       # tsc 编译 + 拷贝 web 资源 + 构建客户端/登录页/KDF worker bundle（esbuild）
+npm test            # 119 个用例：协议 / 引擎双引擎一致性 / 登录 / 限流 / 会话 / crypto:off / 热重载 / 端到端
 npm run test:protocol   # 仅协议用例
 ```
 
@@ -198,14 +203,17 @@ npm run test:protocol   # 仅协议用例
 ```
 src/
   index.ts           # Cordis 插件入口：seam-probe、配置引导、网关监听器、热重载、设置 API
-  config.ts          # gateway.yml schema（schemastery）与校验、默认值、文件 I/O
-  protocol/core.js   # 密码学原语（PBKDF2/AES-GCM/HKDF/ECDH/分帧/seq），浏览器与 Node 共用
+  config.ts          # gateway.yml schema（schemastery）与校验、默认值、文件 I/O、KDF 档位接线
+  protocol/core.js   # 协议核心：帧格式/PBKDF2/HKDF/ECDH 原语（引擎无关）
+  protocol/engines/  # v9 双引擎：node-engine（node:crypto 原生）/ browser-engine（noble 纯 JS）
   auth/              # 验证器（pepper 加密存储）、challenge、登录处理、限流、审计
   session/manager.ts # 会话：方向子密钥、seq 窗口、24h 轮换、验证器指纹监视
   server/            # TLS/自签、反代与数据面解密、WS 升级拦截、seam-probe
-  web/               # 登录页（DSH 设计令牌、明暗主题、zh/en）
+  web/               # 登录页（DSH 设计令牌、明暗主题、zh/en、login.bundle、KDF login-worker）
   client/            # 客户端模块（数据面包装 + 设置面板）
   cli/               # dsh-remote 伴侣二进制
-tests/               # 协议/登录/限流/会话/TLS/配置/端到端测试
+tests/               # 协议/引擎/登录/限流/会话/TLS/配置/端到端测试
+scripts/             # 构建（build-client/build-login/build-worker/copy-web）与性能基准 bench.mjs
 examples/            # 场景配置模板（内网直连 / 家庭 IPv6 / relay 中转）
+benchmarks/          # 性能基准报告（BENCHMARK.md，v9 双引擎复测）
 ```

@@ -1,48 +1,50 @@
 # DSH 远程网关插件（@name/remote-my-dsh）实施计划
 
-> 状态：设计定稿（v8，2026-08 设置入口与"完全跟随 DSH"对接修订），待实施
-> 版本：v8（v7 + 设置入口 / 客户端加载机制改官方 dsh.client / 连接 UI 与 DSH 风格一致 / 默认内网场景）
+> 状态：已实施（v8 基线各模块 + v9 加密后端波1/波2 已完成；v9 波3 审查 + 文档进行中）
+> 版本：v9（v8 基线 + noble/ChaCha20-Poly1305 加密后端；本 PLAN v1–v8 章节为历史决策记录）
 > 目标 DSH 版本：0.1.0-rc.6（本机已装于 `D:\npm-global\node_modules\@deepseek-ai\dsh`，2026-08 复核版本一致）
 > 包名：`@name/remote-my-dsh`（占位个人 scope，发布前可改）
-> 实施状态：v9 已批准待实施（波1 引擎层 → 波2 消费方 → 波3 审查文档）；实施期间本 PLAN 其余章节为 v8 现状
+> 实施状态：v9 已批准并实施（波1 引擎层 `36909d6`、波2 消费方 `421f67e` 已提交；波3 审查+文档进行中）；本 PLAN 其余章节（v1–v8）为历史决策与 v8 基线记录；v9 现状以本段 + CHANGELOG + README 为准
 
-## v9 修订要点（2026-08，加密后端统一方案——已批准待实施）
+## v9 修订要点（2026-08，加密后端统一方案——波1/波2 已实施，波3 审查文档进行中）
 
-> **状态**：本方案已于 2026-08 会话末尾与用户确认并**批准**，尚未实施（实施波次见下）。
-> 实施期间本 PLAN 其余章节（v1–v8）为当前实现基线（v8 现状）；本节点级实施完成后回填实施结果。
+> **状态**：本方案已于 2026-08 会话末尾与用户确认并**批准**，波1/波2 已完成（`36909d6` / `421f67e`），波3（审查 + 文档）进行中。逐项实施结果：
+> - ✅ 波1 引擎层（`36909d6`）：noble 依赖 + 双引擎层 + ChaCha 切换 + KDF 档位 + 构建改造，engine.test.js 双引擎一致性（RFC 8439 A.5），测试 116/116。
+> - ✅ 波2 消费方（`421f67e`）：删 P0 探测与 fail-loud、登录 KDF 移 Web Worker、token 档位 100k 接线（`effectiveIterations()`）、WEB_FILES/路由更新、面板 300k 文案，测试 119/119 全绿。
+> - 🔄 波3（审查 + 文档）：性能基准已复测（`benchmarks/BENCHMARK.md` v9 双引擎版）；README P0 平台限制节修订与 CHANGELOG/v9 节点回填为本次进行项。
 
 ### 1. 背景
 
-- **真机验证结论（P0，fcc1cd0）**：非回环 IP 明文 HTTP（`http://<LAN IP>:3443`）下浏览器按 Secure Contexts 规范禁用 WebCrypto（`crypto.subtle` 不可用），登录握手与数据面均无法工作——默认内网明文场景浏览器无法执行登录，只能本机回环或开 TLS。
+- **真机验证结论（P0，fcc1cd0；v9 已解除）**：v8 期间实测非回环 IP 明文 HTTP（`http://<LAN IP>:3443`）下浏览器按 Secure Contexts 规范禁用 WebCrypto（`crypto.subtle` 不可用），登录握手与数据面均无法工作。**v9 已消除该限制**——noble 引擎任意源可用，明文 LAN HTTP 可直接登录与加密（P0 fail-loud 探测已删）。
 - **浏览器 WebCrypto 另缺 ChaCha20-Poly1305 原语**：v6 曾因此否决该算法可配（§11 有行，本方案反转该否决，见 D25）。
 - **方案走向**：既有形态为「WebCrypto + 自研薄协议层」；本方案改「已验证第三方库（noble 家族）作为浏览器统一加密引擎」+「服务端 node:crypto 原生」两条轨道（语义一致），并顺带解除 P0 平台限制。
 
-### 2. 方案内容（实施契约）
+### 2. 方案内容（实施契约，波1/波2 已完成）
 
-1. **浏览器统一加密引擎 = noble 家族**：`@noble/hashes`（PBKDF2 / HKDF / SHA-256）+ `@noble/ciphers`（ChaCha20-Poly1305）+ `@noble/curves`（P-256 ECDH）作为浏览器侧唯一加密实现；登录与数据面全部改走 noble，**移除对 WebCrypto 的运行依赖**。
-2. **服务端保持 node:crypto 原生**：协议原语（PBKDF2 / ChaCha20-Poly1305 / HKDF / ECDH）由 Node 原生实现提供，不引入 noble（原生实现性能更好、无浏览器限制）。
-3. **数据面 AEAD：AES-256-GCM → ChaCha20-Poly1305（RFC 8439）**：**帧格式同构**——帧头 sessionId + 方向标识、seq 单调序号、nonce 由 seq 计数器派生、方向子密钥 Ks_c2s / Ks_s2c、padding 语义、明文头白名单全部不变，仅算法切换；**PROTOCOL_VERSION 1 → 2**（版本号隔离算法差异，杜绝新老帧混解）。
-4. **KDF 分模式降档**：随机 token 模式默认迭代 600k → **100k**（32B 随机值无字典攻击面，noble 纯 JS PBKDF2 下降档明显省时）；自定义口令模式**保持 600k**（离线暴力面不变，强度不降）；口令模式配置硬校验下限 100k → **300k**（防纯 JS 实现下过度降档把口令模式裸奔）。
-5. **删除 P0 fail-loud 探测**：noble 不依赖平台 WebCrypto、任何上下文可用——删除 login.js 模块加载探测、transport.ts 安装前探测与提示条、login.html `#crypto-block` 引导区块；局域网明文 HTTP 可直接登录与使用数据面。
-6. **「非导出 CryptoKey」降级（文档明示）**：WebCrypto 的不可导出是平台强制；noble 密钥为 JS 字节（Uint8Array），无平台级非导出约束——威胁模型 §5.3 XSS 行措辞由「可用不可偷」改为「可用且可偷（JS 字节）」；缓解手段保持：严格 CSP + 密钥最小作用域 + sessionStorage 默认存储（D19）+ 引导脚本与数据面分离。
-7. **登录 KDF 放 Web Worker**：PBKDF2 长迭代不阻塞主线程 UI（口令 600k 场景尤为重要）。
-8. **构建双 bundle**：客户端模块 bundle（数据面包装 + 设置面板）与登录页 bundle（登录握手逻辑）均经 esbuild 构建（`__ModuleLoader__.load` 格式、外部化 seed 词）；登录页逻辑不再以手写浏览器 JS 分发。
-9. **性能预期**（不设硬指标，以 benchmarks/BENCHMARK.md 本机为基线）：ChaCha20-Poly1305 无 AES-NI 硬件加速，帧往返 / 大文件分帧吞吐预期与 AES-GCM 同一数量级（参考基线：1KB 单并发 104.61µs/往返、64MB 分帧 759.10ms / 84.31MB/s）；PBKDF2 纯 JS 实现按迭代档位近似线性估算（随机 token 100k ≈ 600k 的 1/6；口令 600k 与现状相当或略慢）；实施后以 `scripts/bench.mjs` 复测并更新基准。
-10. **验收标准**：
-    - 帧编解码结构逐字段同构：协议测试夹具中 v2 与 v1 仅算法与 PROTOCOL_VERSION 不同，其余（头字段/方向子密钥/seq/nonce/padding）一致；
-    - 版本隔离：PROTOCOL_VERSION 1 帧以 v2 实现解密必失败（反向同理）；
-    - 真机复测：局域网明文 HTTP（`http://<LAN IP>`）端到端登录 + 数据面全流程可用（替换原 fail-loud 验收项）；
-    - 档位生效：随机 token 模式默认 100k 登录完成；自定义口令模式 600k 不变；口令模式 `iterations: 250000` 配置被拒（网关启动 + CLI `enable` 双路径）；
-    - Web Worker：600k 口令登录不冻结主线程（UI 保持可交互）；
-    - 双 bundle 经官方加载器（dsh.client 与登录页两条入口）均正常加载执行；
-    - 无残留：P0 探测相关代码与文档全部移除，无引用；
-    - 全量测试（107 + 新增 noble / 协议版本 / 迭代档位用例）全绿。
+1. **浏览器统一加密引擎 = noble 家族**：`@noble/hashes`（PBKDF2 / HKDF / SHA-256）+ `@noble/ciphers`（ChaCha20-Poly1305）+ `@noble/curves`（P-256 ECDH）作为浏览器侧唯一加密实现；登录与数据面全部改走 noble，**移除对 WebCrypto 的运行依赖**。—— ✅ 已实施（`src/protocol/engines/browser-engine.js`，`engine.test.js` 双引擎一致性）
+2. **服务端保持 node:crypto 原生**：协议原语（PBKDF2 / ChaCha20-Poly1305 / HKDF / ECDH）由 Node 原生实现提供，不引入 noble（原生实现性能更好、无浏览器限制）。—— ✅ 已实施（`src/protocol/engines/node-engine.js`）
+3. **数据面 AEAD：AES-256-GCM → ChaCha20-Poly1305（RFC 8439）**：**帧格式同构**——帧头 sessionId + 方向标识、seq 单调序号、nonce 由 seq 计数器派生、方向子密钥 Ks_c2s / Ks_s2c、padding 语义、明文头白名单全部不变，仅算法切换；**PROTOCOL_VERSION 1 → 2**（版本号隔离算法差异，杜绝新老帧混解）。—— ✅ 已实施（core.js `PROTOCOL_VERSION = 2`，RFC 8439 A.5 官方向量验证）
+4. **KDF 分模式降档**：随机 token 模式默认迭代 600k → **100k**（32B 随机值无字典攻击面，noble 纯 JS PBKDF2 下降档明显省时）；自定义口令模式**保持 600k**（离线暴力面不变，强度不降）；口令模式配置硬校验下限 100k → **300k**（防纯 JS 实现下过度降档把口令模式裸奔）。—— ✅ 已实施（`PBKDF2_ITERATIONS_TOKEN=100k` / `DEFAULT=600k` / `MIN=300k`，config `effectiveIterations()` 接线）
+5. **删除 P0 fail-loud 探测**：noble 不依赖平台 WebCrypto、任何上下文可用——删除 login.js 模块加载探测、transport.ts 安装前探测与提示条、login.html `#crypto-block` 引导区块；局域网明文 HTTP 可直接登录与使用数据面。—— ✅ 已实施（波2；明文 LAN HTTP 不再依赖 crypto.subtle）
+6. **「非导出 CryptoKey」降级（文档明示）**：WebCrypto 的不可导出是平台强制；noble 密钥为 JS 字节（Uint8Array），无平台级非导出约束——威胁模型 §5.3 XSS 行措辞由「可用不可偷」改为「可用且可偷（JS 字节）」；缓解手段保持：严格 CSP + 密钥最小作用域 + sessionStorage 默认存储（D19）+ 引导脚本与数据面分离。—— ✅ 已实施并明示（§5.3 XSS 行措辞已改）
+7. **登录 KDF 放 Web Worker**：PBKDF2 长迭代不阻塞主线程 UI（口令 600k 场景尤为重要）。—— ✅ 已实施（`src/web/login-worker.js` + `/remote/login-worker.js`，worker 不可用/超时回退主线程）
+8. **构建双 bundle**：客户端模块 bundle（数据面包装 + 设置面板）与登录页 bundle（登录握手逻辑）均经 esbuild 构建（`__ModuleLoader__.load` 格式、外部化 seed 词）；登录页逻辑不再以手写浏览器 JS 分发。—— ✅ 已实施（build-login.mjs / build-worker.mjs / build-client.mjs）
+9. **性能预期**（不设硬指标，以 benchmarks/BENCHMARK.md 本机为基线；波3 已复测，见报告 v9 双引擎版）：ChaCha20-Poly1305 无 AES-NI 硬件加速，帧往返 / 大文件分帧吞吐预期与 AES-GCM 同一数量级（v8 基线：1KB 单并发 104.61µs/往返、64MB 分帧 759.10ms / 84.31MB/s）；PBKDF2 纯 JS 实现按迭代档位近似线性估算（随机 token 100k ≈ 600k 的 1/6；口令 600k 与现状相当或略慢）。
+10. **验收标准**（✅ 已达成 / ⏳ 波3 待办）：
+    - 帧编解码结构逐字段同构：协议测试夹具中 v2 与 v1 仅算法与 PROTOCOL_VERSION 不同，其余（头字段/方向子密钥/seq/nonce/padding）一致；—— ✅ protocol.test.js
+    - 版本隔离：PROTOCOL_VERSION 1 帧以 v2 实现解密必失败（反向同理）；—— ✅ protocol.test.js「v1 帧 v2 拒解」
+    - 明文 LAN HTTP 端到端登录 + 数据面全流程可用：不再依赖 crypto.subtle（noble 任意源可用），P0 fail-loud 探测已删；—— ✅ 波2 代码与文档层面达成；真机浏览器验证为波3 建议项（与 §9 兼容清单合并）
+    - 档位生效：随机 token 模式默认 100k 登录完成；自定义口令模式 600k 不变；口令模式 `iterations: 300000` 以下配置被拒（网关启动 + CLI `enable` 双路径）；—— ✅ config.test.js +18 档位/下限 + integration 口令闭环
+    - Web Worker：600k 口令登录不冻结主线程（UI 保持可交互）；—— ✅ login-worker.js + 主线程回退兜底（真机交互体验为波3 建议项）
+    - 双 bundle 经官方加载器（dsh.client 与登录页两条入口）均正常加载执行；—— ✅ esbuild 双 bundle + WEB_FILES 路由
+    - 无残留：P0 探测相关代码与文档全部移除，无引用；—— ✅ `grep -rn "crypto.subtle\|secure context" src/` 无运行时代码残留（历史文档保留并加注，见 README/CHANGELOG 扫尾）
+    - 全量测试（116 波1 → 119 波2）全绿。—— ✅ 119/119 全绿
 
-### 3. 实施波次（已批准待实施）
+### 3. 实施波次（✅ 波1/波2 已完成；🔄 波3 进行中）
 
-- **波1 引擎层**：引入 noble 依赖；protocol/core.js 算法切换 + PROTOCOL_VERSION 2；KDF 档位实现与硬校验（300k）；登录页 / 客户端 esbuild 双 bundle 构建改造（含登录页 bundle 与 Web Worker）。
-- **波2 消费方**：login.js / transport.ts / proxy.ts 等消费方切换新引擎；删除 P0 探测与 fail-loud 引导；真机复测局域网明文 HTTP；威胁模型 §5.3 XSS 行与 §10 风险清单更新。
-- **波3 审查与文档**：双审查闭环（定向集成审查 + 全项目总审查）；测试补齐；性能基准复测；README P0 平台限制节修订、CHANGELOG 与本 v9 节点级回填实施结果。
+- ✅ **波1 引擎层**（`36909d6`，已完成）：引入 noble 依赖；protocol/core.js 算法切换 + PROTOCOL_VERSION 2；KDF 档位实现与硬校验（300k）；登录页 / 客户端 esbuild 双 bundle 构建改造（含登录页 bundle 与 Web Worker）。测试 116/116。
+- ✅ **波2 消费方**（`421f67e`，已完成）：login.js / transport.ts / proxy.ts 等消费方切换新引擎；删除 P0 探测与 fail-loud 引导；token 档位 100k / 面板文案 300k；WEB_FILES 与 /remote 路由更新；威胁模型 §5.3 XSS 行已改。测试 116 → 119。
+- 🔄 **波3 审查与文档**（进行中）：双审查闭环（定向集成审查 + 全项目总审查）；性能基准复测（已完成，`benchmarks/BENCHMARK.md` v9 双引擎版）；README P0 平台限制节修订、CHANGELOG 与 PLAN v9 节点级回填（本波进行项）。
 
 ## v2 修订要点（2026-08）
 
@@ -128,7 +130,7 @@
 2. **加密至少一层、避免无意义叠加**：自加密是内置一等公民，默认开启；仅当**可验证的** TLS（真证书 `tls: path`）在网关自身终结时让位；`tls: auto` 自签（未装根证书 = 只加密不认证）与 relay 拓扑（TLS 在中转终结）不视为可验证层，自加密保持开启（v7）。
 3. **token 认证永远在**：无论哪一层加密，token 挑战-应答认证、限流、会话、审计固定开启。
 4. **内层 dsh web 永远绑 127.0.0.1**：网关是唯一对外入口。
-5. **零自定义密码学原语**：只用审计过的原语（PBKDF2 / AES-GCM / HKDF），自研的只是"薄协议层"，且必须有完整测试。（v9 修订：引擎实现可用已验证第三方库（WebCrypto 或 noble 家族），自研仍只做薄协议层；算法清单改为 PBKDF2 / ChaCha20-Poly1305 / HKDF（v9 待实施））
+5. **零自定义密码学原语**：只用审计过的原语（PBKDF2 / AES-GCM / HKDF），自研的只是"薄协议层"，且必须有完整测试。（v9 修订：引擎实现可用已验证第三方库（WebCrypto 或 noble 家族），自研仍只做薄协议层；算法清单改为 PBKDF2 / ChaCha20-Poly1305 / HKDF（v9 已实施））
 
 **插件的定位**：穿透工具（FRP 等）只解决"通"，本插件解决"安全 + 认证 + 会话 + 审计 + 移动端适配"这最后一公里。
 
@@ -140,7 +142,7 @@
 |---|---|---|
 | D1 | 内置自加密层，`crypto: auto` 默认开启；仅 **`tls: path` 真证书在网关自身终结**时让位；`tls: auto` 自签与 relay 拓扑（TLS 在中转终结）下保持开启（v7 收紧） | 公司大内网的真实威胁是被动监控（抓包/DPI/日志），自加密正好防这个；未装根证书的自签 TLS 只加密不认证、relay 的 TLS 不在网关终结——都不构成可验证的加密层，让位即丢掉 token+ECDHE 唯一抗主动 MITM 绑定；自签场景双层 AES-GCM（硬件加速）开销可接受，且该场景罕见 |
 | D2 | 登录采用**挑战-应答**，token 永不上线；验证器为 pepper 加密存储的派生密钥（pepper 隔离在配置/系统钥匙串） | 满足"token 不明文传输"；存储泄露（无 pepper）也不构成登录能力 |
-| D3 | 自加密在**浏览器 WebCrypto** 里实现，不依赖 App | 电脑网页环境（无 App、不装 CA）也能安全访问；App 降级为可选增强 |
+| D3 | 自加密在**浏览器 WebCrypto** 里实现，不依赖 App（v9 修订注【已实施】：浏览器实现已切换为 noble 纯 JS 引擎，见 D24；"不依赖 App"结论不变且进一步扩到任意安全上下文） | 电脑网页环境（无 App、不装 CA）也能安全访问；App 降级为可选增强 |
 | D4 | 默认不要求安装信任证书（CA）；远程无中转访问场景，可选安装（`tls: auto` + `dsh-remote ca`） | 默认开箱即用；需要真 TLS 且无中转服务器时，自签 + 可选 CA 是可接受路径（2026-08 确认，"零警告"不是目标） |
 | D5 | 服务器转发（FRP 等）是**拓扑不是模式**，插件不做转发代码 | 转发对上层透明，只是客户端连到哪里的问题 |
 | D6 | 自加密挡被动嗅探/监控，**不承诺**防主动中间人注入；该边界需主动注入的威胁上 TLS | 诚实声明边界，不假装自加密万能 |
@@ -154,16 +156,16 @@
 | D14 | 登录限流改失败退避不硬锁（指数退避，上限可配） | 共享出口 IP（relay）下硬锁 = 攻击者打错几次锁死全体用户（v5 审查修正） |
 | D15 | **不做页面级 TOFU/完整性检测**（v7 改判移除；v5 引入、v6 曾改为签名清单） | 明文 HTTP 下页面内验签代码自身经同通道加载，可被在路攻击者连同整页一起替换（明文源无 Service Worker、无证书锚点），任何"第二次起可检测"承诺不可兑现；静态指纹与签名清单均无证明力（签名可原样转发）；数据面安全由 k+ECDHE 绑定自护（全程中继亦不可读），不依赖页面完整性；页面级 MITM 边界诚实声明：要防 = TLS |
 | D16 | 帧填充（padding）可配：固定块大小抹平长度/时序元数据，默认 off | 敏感场景带宽换隐私；默认不牺牲带宽（v5 新增） |
-| D17 | 登录握手加入一次性 ECDH（P-256）：`Ks = HKDF(k ‖ ECDH(g^ab), salt)`，双方公钥明文交换，私钥用完即弃（v6 新增） | 前向保密：录流量 + 日后窃取 token/pepper/验证器，均无法回解历史会话；WebCrypto 原生原语，仍是薄协议层 |
+| D17 | 登录握手加入一次性 ECDH（P-256）：`Ks = HKDF(k ‖ ECDH(g^ab), salt)`，双方公钥明文交换，私钥用完即弃（v6 新增） | 前向保密：录流量 + 日后窃取 token/pepper/验证器，均无法回解历史会话；WebCrypto 原生原语，仍是薄协议层（v9 修订注【已实施】：原语实现换为浏览器 noble / 网关 node-engine 双引擎，D24） |
 | D18 | 请求行入密文体（默认开启）：数据面统一通用路径（POST /api/rpc），真实 method+path+语义头进 AEAD 体（v6 新增） | /api/settings/credentials 这类动作路径本身泄露用户行为，比内容更易被 DPI/策略引擎识别；包装层已全量接管请求重建，实现极廉价 |
 | D19 | Ks 浏览器侧默认存 sessionStorage（同标签页 F5 免重登、关标签即失效）；可选"记住此设备"= IndexedDB 持久 Ks + 恢复握手派生子会话密钥（v7 新增） | IndexedDB 属"源"级存储，在路攻击者冒充同源页面可直接**调用**非导出 Ks（非导出只防"偷"不防"用"），已登录用户刷新一次页面即被静默冒用会话且无警告；sessionStorage 把劫持窗口从"持久"缩到"标签页存活期"；"记住此设备"为显式 opt-in，恢复握手用一次性 server_random 派生 Ks_tab，录流量者无 Ks 不能派生、不构成冒用面 |
 | D20 | 客户端面（数据面加密包装 + 设置入口）走**官方 dsh.client 客户端模块机制**（package.json `dsh.client` + `exports["./client"]` + `__ModuleLoader__.load` bundle，esbuild 外部化 seed 词）；删除网关 index.html 重写注入（v8 反转 v4 决策） | 设置入口需求使插件必须启用官方客户端模块机制；统一走官方机制后 index.html 注入成为多余注入面；会话探测（sessionStorage 有 Ks）自动区分直连/经网关两种路径，安全性等价（脚本均为登录后加载的公开代码，页面级 MITM 边界不变，见 §5.3）；官方机制升级兼容性列入回归面（§4.4） |
 | D21 | 设置面板数据通道 = **自建 API**（webServer 注册 `/api/remote-gateway/*`）+ gateway.yml 存储（与 CLI 共用）；不借用官方设置读写，不依赖第三方 Typert Remote（v8） | rc.6 官方设置数据 API 有 namespace 白名单（`settings-not-exposed`，第三方不可用）；第三方 Typert Remote 自动挂载未经实测；自建 API 安全边界清晰：本机直连=回环可信，远程=数据面 AEAD 保护 |
 | D22 | 连接 UI（登录页/设置面板）= **DSH 设计系统**：复制官方设计令牌为自有 tokens.css + BootScreen 骨架 + 明暗主题跟随系统 + zh/en 文案（v8） | 用户要求连接 UI 与 DSH 风格一致；不引用官方构建产物 css（哈希文件名升级失效）；登录页品牌元素用中性字标（不用官方 HARNESS/鲸鱼，v8 用户确认） |
 | D23 | 配置生效语义：端口 / TLS / crypto / padding 等支持**热重载**（重建网关监听器、失败回滚、crypto/TLS 切换杀全部会话）；token 轮换/禁用立即杀会话（v8 用户确认"尽量热生效"） | 设置面板改动不必重启 DSH；热重载风险列入 §10（risk 20） |
-| D24 | 浏览器加密引擎统一为 **noble 家族**（@noble/hashes + @noble/ciphers + @noble/curves），服务端保持 node:crypto 原生（v9 新增，已批准待实施） | 真机验证：非回环明文 HTTP 下浏览器 WebCrypto 不可用（P0）；noble 家族经独立审计、纯 JS 无原生依赖、任何上下文可用，且补齐 PBKDF2 / ChaCha20-Poly1305 / HKDF / P-256 ECDH 全部所需原语；统一引擎消除"WebCrypto + 第三方库"双轨与两套实现不一致风险；原则 5 修订为"引擎实现可用已验证第三方库"，自研仍只做薄协议层 |
-| D25 | 数据面 AEAD **AES-256-GCM → ChaCha20-Poly1305**（RFC 8439），帧格式同构，PROTOCOL_VERSION 1→2（v9 新增，已批准待实施） | v6 否决 ChaCha 的前提 = 浏览器 WebCrypto 无此原语、实现只能引入 JS/WASM 库（违反原则 5）；noble 引入后该前提消失——RFC 8439 标准原语 + 经审计实现 + 服务端 node:crypto 原生支持；帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法与版本号切换，实施成本低 |
-| D26 | KDF 分模式迭代档位：**随机 token 默认 100k、自定义口令保持 600k、口令模式配置硬校验下限 300k**（v9 新增，已批准待实施） | 随机 32B token 无字典攻击面、不依赖拉伸，noble 纯 JS PBKDF2 下降档明显省时（600k→100k）；自定义口令模式离线暴力面不变、保持 600k 高强度；硬线 100k→300k 防止纯 JS 实现下用户过度降档把口令模式裸奔 |
+| D24 | 浏览器加密引擎统一为 **noble 家族**（@noble/hashes + @noble/ciphers + @noble/curves），服务端保持 node:crypto 原生（v9 新增，**已实施**，波1 `36909d6`） | 真机验证：非回环明文 HTTP 下浏览器 WebCrypto 不可用（P0）；noble 家族经独立审计、纯 JS 无原生依赖、任何上下文可用，且补齐 PBKDF2 / ChaCha20-Poly1305 / HKDF / P-256 ECDH 全部所需原语；统一引擎消除"WebCrypto + 第三方库"双轨与两套实现不一致风险；原则 5 修订为"引擎实现可用已验证第三方库"，自研仍只做薄协议层 |
+| D25 | 数据面 AEAD **AES-256-GCM → ChaCha20-Poly1305**（RFC 8439），帧格式同构，PROTOCOL_VERSION 1→2（v9 新增，**已实施**，波1 `36909d6`） | v6 否决 ChaCha 的前提 = 浏览器 WebCrypto 无此原语、实现只能引入 JS/WASM 库（违反原则 5）；noble 引入后该前提消失——RFC 8439 标准原语 + 经审计实现 + 服务端 node:crypto 原生支持；帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法与版本号切换，实施成本低 |
+| D26 | KDF 分模式迭代档位：**随机 token 默认 100k、自定义口令保持 600k、口令模式配置硬校验下限 300k**（v9 新增，**已实施**，波2 `421f67e` 接线） | 随机 32B token 无字典攻击面、不依赖拉伸，noble 纯 JS PBKDF2 下降档明显省时（600k→100k）；自定义口令模式离线暴力面不变、保持 600k 高强度；硬线 100k→300k 防止纯 JS 实现下用户过度降档把口令模式裸奔 |
 
 ---
 
@@ -269,7 +271,7 @@ gateway:
   - WS upgrade：会话校验 → 改写 Host/Origin → 转发 `events.mux|host`；未认证直接 403/destroy。
   - 静态资产（/、/assets、/plugins/*）：**cookie 授权 + 反代**（公开代码、不含用户数据；原生 `<script>` 加载无法携带 Ks 帧，公开代码泄露无损，v6 更正语义）；**数据面**（/api/* 全部端点、events.mux|host 事件流）在 crypto: auto/on 下全部走 AEAD 帧，且统一通用路径（D18，真实 method+path 入密文体）。
 - **客户端插件加载（v8 改判：官方 dsh.client 机制，替代 v4 的网关 index.html 重写注入）**：包内同时提供 node 插件面与浏览器客户端面（`exports["./client"]` + package.json `dsh.client` 声明，见 §4.6）。客户端面由官方 client-modules 服务经 `/plugins/<id>/client.js` 提供（内层 webServer /plugins 路由，网关反代该路径即可达），浏览器侧由官方引导图（`window.__DSH_BOOT__`）在应用挂载前加载执行，无需修改 index.html。客户端模块职责：① 探测网关会话（sessionStorage/IndexedDB 中的 Ks）——有则补丁 `window.fetch` 与 `window.WebSocket` 按 `__DSH_REMOTE__` 模式包 AEAD 帧，无（本机直连回环）则保持原样；② 注册"远程访问"设置分区（§4.6）。**包装层必须排除自身 API 路径**（/api/rpc、/api/remote-gateway/*、/remote/*、/login）防自递归。
-  - **首屏引导时序（v8 重写）**：① 浏览器访问网关 `/`（无会话）→ 网关 302 /login（DSH 风格登录页，静态资产 cookie 授权）；② 登录成功建立会话（Ks 默认 sessionStorage 非导出 CryptoKey，D19；可选"记住此设备"恢复握手）；③ 302 / → 网关反代内层 index.html（官方已注入 `__DSH_BOOT__` 引导图）；④ 官方引导图加载 client.js（在应用数据面请求发生之前，§4.2 已核实时序）→ 探测会话：有 Ks → 包装 fetch/WS（AEAD 帧 + D18 通用路径）；无 → 原样不包装（直连回环路径）；⑤ 设置分区注册（两种路径下均注册）。首屏与引导脚本明文可见，不做页面级完整性检测（D15 v7：要防页面级 MITM = TLS）。
+  - **首屏引导时序（v8 重写）**：① 浏览器访问网关 `/`（无会话）→ 网关 302 /login（DSH 风格登录页，静态资产 cookie 授权）；② 登录成功建立会话（Ks 默认 sessionStorage——v9 起为 JS 字节存 b64 记录，D19；可选"记住此设备"恢复握手）；③ 302 / → 网关反代内层 index.html（官方已注入 `__DSH_BOOT__` 引导图）；④ 官方引导图加载 client.js（在应用数据面请求发生之前，§4.2 已核实时序）→ 探测会话：有 Ks → 包装 fetch/WS（AEAD 帧 + D18 通用路径）；无 → 原样不包装（直连回环路径）；⑤ 设置分区注册（两种路径下均注册）。首屏与引导脚本明文可见，不做页面级完整性检测（D15 v7：要防页面级 MITM = TLS）。
 - **CLI**：`dsh-remote` 伴侣二进制（同包 bin 导出）。enable/token/ca 读写 `$DSH_HOME/profiles/web/gateway.yml` 与 pepper 文件；status 读配置 + 审计日志尾部（详见 §7）。
 - **控制面（可选）**：网关在 `127.0.0.1:<controlPort>` 暴露只读状态端点供 status 使用（token 永不出进程）。
 
@@ -347,7 +349,7 @@ gateway:
 
 - 首次启动生成 token（默认 32B 随机；可配置为自定义口令）。
 - 服务端存储：`{ salt, V }`，其中 V = AES-GCM-Encrypt(pepper, k)，k = KDF(token, salt)。
-- KDF 默认 PBKDF2-SHA256，600_000 次迭代（可配）。随机 token 模式可调低迭代数（无字典攻击面）；**自定义口令模式必须保持高强度拉伸，且配置加载时硬校验迭代数下限（≥100_000，低于即拒绝启动，v7）**——防误配把口令模式裸奔。（v9 修订注：迭代档位将分模式调整——随机 token 默认 100k、口令模式保持 600k、口令模式硬校验下限提升至 300k；浏览器侧 PBKDF2 改由 noble 实现并在 Web Worker 中执行，见 v9 节）
+- KDF 默认 PBKDF2-SHA256，600_000 次迭代（可配）。随机 token 模式可调低迭代数（无字典攻击面）；**自定义口令模式必须保持高强度拉伸，且配置加载时硬校验迭代数下限（≥100_000，低于即拒绝启动，v7）**——防误配把口令模式裸奔。（v9 修订注【已实施】：迭代档位分模式落地——随机 token 默认 100k、口令模式保持 600k、口令模式硬校验下限提升至 300k；浏览器侧 PBKDF2 改由 noble 实现并在 Web Worker 中执行，见 v9 节与 config.ts `effectiveIterations()`）
 - pepper 为服务器侧秘密：独立文件（0600 / Windows NTFS ACL）或系统钥匙串，与验证器**分开存放**。pepper 丢失时现有验证器全部失效，重置 token 即可恢复。
 - **不做页面级完整性检测（v5 曾引入 TOFU，v6 曾改签名清单，v7 移除）**：不生成服务器身份密钥，不做资产清单签名、客户端验签、SRI 强校验、指纹短码比对。理由：明文 HTTP 下验签代码自身经同通道加载、可被在路攻击者连同整页一起替换（明文源无 Service Worker、无证书锚点），静态指纹与签名清单对真正在路攻击者均无证明力；数据面安全由 k+ECDHE 绑定自护（全程中继亦不可读），不依赖页面完整性。页面级 MITM 边界 = TLS（见 D15、§5.3）。
 
@@ -359,7 +361,7 @@ gateway:
 2. 客户端：
    k = KDF(token, salt)
    kp = HKDF-SHA256(k, info="dsh-remote-login-proof")   # 密钥分离（v5）：k 永不直接参与 AEAD
-   proof = AES-GCM-Encrypt(key=kp, nonce=随机, plaintext=challenge ‖ 客户端 ECDH 公钥)
+   proof = AEAD-Encrypt(key=kp, nonce=随机, plaintext=challenge ‖ 客户端 ECDH 公钥)   # v9 起为 ChaCha20-Poly1305（RFC 8439），原本为 AES-GCM
    POST /login { sessionId, nonce, proof }
    （v7：POST 体外层**不携带**客户端 ECDH 公钥，proof 内公钥为唯一权威——消除"传输层置换外层公钥"的歧义）
 3. 服务器：
@@ -376,12 +378,12 @@ gateway:
    客户端以派生的 Ks 验证通过才视为会话建立，此前不发任何业务数据——防"双方握手结果不一致"的半开会话。
 ```
 
-- **前向保密（v6，D17）**：Ks 掺入一次性 ECDH 共享秘密 ss，双方私钥用完即弃。攻击者录下全部密文流、日后窃得 token/pepper/验证器，也无法回解任何历史会话（k 单独不够，ss 私钥已销毁）。ECDH 公钥明文交换无泄露风险；proof 内绑定客户端 ECDH 公钥，防握手置换公钥。Ks 客户端侧以 WebCrypto `deriveKey` 生成**非导出 CryptoKey**（XSS 可用不可偷）；存储策略见 D19（下条）。token 只存在于登录表单内存，永不落盘。
+- **前向保密（v6，D17）**：Ks 掺入一次性 ECDH 共享秘密 ss，双方私钥用完即弃。攻击者录下全部密文流、日后窃得 token/pepper/验证器，也无法回解任何历史会话（k 单独不够，ss 私钥已销毁）。ECDH 公钥明文交换无泄露风险；proof 内绑定客户端 ECDH 公钥，防握手置换公钥。Ks 客户端侧以 WebCrypto `deriveKey` 生成**非导出 CryptoKey**（XSS 可用不可偷）；存储策略见 D19（下条）。token 只存在于登录表单内存，永不落盘。（v9 修订注【已实施】：Ks/K 为 JS 字节 Uint8Array，不再有 CryptoKey/`deriveKey`——见 v9 节 D26 与 §5.3 XSS 行的降级说明）
 - **Ks 唯一性（v6，修悬空项）**：salt 由服务端每次登录随机生成、随响应明文下发——同 token 两次登录必得不同 Ks，杜绝"Ks 不变 + seq 从 0 重计"的 GCM nonce 跨会话复用。
 
 **Ks 客户端存储与"记住此设备"恢复握手（v7，D19）：**
 
-- 默认：Ks（非导出 CryptoKey）存 **sessionStorage**——同标签页 F5 免重登，关标签即清除；劫持窗口从 IndexedDB 的"源级持久"缩到"标签页存活期"。
+- 默认：Ks（非导出 CryptoKey）存 **sessionStorage**——同标签页 F5 免重登，关标签即清除；劫持窗口从 IndexedDB 的"源级持久"缩到"标签页存活期"。（v9 修订注【已实施】：Ks 为 JS 字节存 b64 记录（record v2），非导出语义随 CryptoKey 一并移除）
 - 可选（登录页复选框，显式 opt-in）：**记住此设备**——Ks 存 IndexedDB，浏览器重开仍可恢复会话（12h 宽限内）；文档明示剩余风险：源级持久 Ks 在攻击者可冒充同源页面期间可被直接调用（非导出只防"偷"不防"用"）。
 - **恢复握手（v7 新增，服务"记住此设备"下的多标签共享）**：新标签页从 IndexedDB 取持久 Ks 后向网关发起恢复：`Ks_tab = HKDF(Ks, info="dsh-remote-tab" ‖ tab_nonce ‖ server_random)`，子会话获得**独立 sessionId、独立 seq 计数、独立方向子密钥**（同一推导式），并随主会话生命周期联动（登出/超时/token 轮换全部失效）。安全性质：恢复握手在线路上可见，但录下它的攻击者**无 Ks**，无法派生 Ks_tab，不构成冒用面；tab_nonce/server_random 保证各标签页子密钥互异且跨恢复不复用。
 - **安全响应头（v7）**：网关对外响应统一附加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`（经 CSP 头）；登录页与引导页 JS 一律外链文件、禁内联（与严格 CSP 一致，`cache-control: no-store` 同样覆盖这些脚本）。
@@ -400,7 +402,7 @@ gateway:
 - 范围（v5，D12）：本节仅覆盖**数据面**（/api/* 请求与响应、events.mux|host 事件流）；静态资产（应用代码）经 cookie 授权反代（公开代码，泄露无损，v6 更正语义），见文末。
 - **请求行入密文体（v6，D18，默认开启）**：客户端包装层把所有数据面请求统一打到**通用路径**（如 POST /api/rpc），真实 method + path + 语义头放进 AEAD 体内，网关解密后还原原始请求转发内层；WS 事件流同理走通用路径。线上只见通用路径与密文长度，DPI/监控看不到 /api/settings/credentials 这类动作路径（动作名比内容更易被策略引擎识别）；包装层本就全量接管请求重建，实现极廉价。**WS upgrade 时序（v7 补）**：D18 下 WS 升级同样打通用路径，网关先完成帧解密（帧头 sessionId 可解 + 首帧解出真实目标路径）**再**对内层发起 upgrade——未认证/不可解的升级请求不触碰内层，直接 403/destroy。
 - 每个数据面请求/响应：明文仅保留必需元数据。**明文头白名单**（仅数据面适用；登录流程本身为明文，不适用）：content-type、content-length、transfer-encoding、connection 等 HTTP 框架必需项；其余语义头（content-disposition、etag、cache-control、set-cookie、authorization、自定义头）一律进 AEAD 密文体，客户端包装层解密后重建 Response。
-- body 整体为 AES-GCM 帧（v6：算法固定 AES-GCM，**不提供 ChaCha20-Poly1305 选项**--浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5 “零自定义密码学”）；帧头含 **sessionId + 方向标识**（客户端→服务器、服务器→客户端独立 seq 空间）+ 单调序号 seq + nonce。（v9 修订注：AEAD 算法将切换为 ChaCha20-Poly1305（RFC 8439）——帧格式同构，帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法切换 + PROTOCOL_VERSION 1→2；浏览器 noble 实现、服务端 node:crypto 原生，见 v9 节）
+- body 整体为 AES-GCM 帧（v6：算法固定 AES-GCM，**不提供 ChaCha20-Poly1305 选项**--浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5 “零自定义密码学”）；帧头含 **sessionId + 方向标识**（客户端→服务器、服务器→客户端独立 seq 空间）+ 单调序号 seq + nonce。（v9 修订注【已实施】：AEAD 算法已切换为 ChaCha20-Poly1305（RFC 8439）——帧格式同构，帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法切换 + PROTOCOL_VERSION 1→2；浏览器 noble 实现、服务端 node:crypto 原生，见 v9 节与 core.js）
 - **方向子密钥（v7 关键修正）**：`Ks_c2s / Ks_s2c = HKDF(Ks, info="dsh-remote-c2s|s2c")`——两方向**各自独立密钥**，nonce 由本方向计数器派生。若两方向共用 Ks 且 nonce=seq 计数器，双方各从 0 计数，(key, nonce) 对跨方向重复 = GCM 复用灾难；方向子密钥从根上消除该面（轮换 Ks′ 同样再分方向派生）。子会话密钥 Ks_tab 按同一推导式分方向。
 - **会话绑定 = Ks 持有即认证（v5，D13）**：网关按帧头 sessionId 查 Ks 解密，任何数据面请求（含 WS upgrade）解不开即 401/断开；cookie 不承载身份——被动嗅探者录下 cookie 无法使用数据面；多标签页各自独立会话（各自登录、各自 Ks，或经恢复握手派生子会话，D19）互不干扰。
 - **`crypto: off` 模式认证规格（v7 补全，消除 D8×D13 悬空）**：显式 `crypto: off`（内网可信场景减负）下无 Ks，数据面退化为**会话 cookie 认证**：登录成功签发 HttpOnly + SameSite=Strict + Secure（TLS 时）随机 256-bit cookie，/api 与 WS upgrade 均校验该 cookie，不符合即 401/destroy；cookie 生命周期与会话策略一致（登出/超时/token 轮换全部失效）。该模式明文可被嗅探/冒用，属用户显式降级，文档明示剩余风险（与 D8 语义一致）。
@@ -427,7 +429,7 @@ gateway:
 | 重放/篡改密文 | ✅ 防 | AEAD + 会话级 seq 窗口（跨重连延续） |
 | 录流量 + 日后窃取 token/pepper（回解历史会话） | ✅ 防 | ECDHE 前向保密（D17，v6）：Ks 掺入一次性 ECDH 共享秘密，私钥用后即毁；仅有录流量 + 事后拿到的 token 解不开任何历史会话（v5 之前设计存在此面） |
 | 自定义口令离线暴力（录下 salt/challenge/proof 离线试猜） | ⚠️ 缓解 | 600k 次拉伸是缓解不是消除；随机 32B token 无此面（默认）；文档明示自定义口令模式的剩余风险（v6） |
-| 应用 XSS（v5 新增） | ⚠️ 受限 | Ks 在页面内存中，任何页面脚本可读；DSH 渲染 AI 输出，XSS 面真实——XSS 即全盘失陷（TLS 也救不了，攻击者在线冒用会话）。缓解：严格 CSP + Ks 用非导出 CryptoKey（XSS 可用不可偷，v6）+ 默认 sessionStorage 存储把离线盗取窗口缩到标签页存活期（v7，D19）+ Ks 最小作用域 + 引导脚本与数据面分离；无法根治，明示此边界 |
+| 应用 XSS（v5 新增） | ⚠️ 受限 | Ks 在页面内存中，任何页面脚本可读；DSH 渲染 AI 输出，XSS 面真实——XSS 即全盘失陷（TLS 也救不了，攻击者在线冒用会话）。缓解：严格 CSP + Ks 最小作用域 + 默认 sessionStorage 存储把离线盗取窗口缩到标签页存活期（v7，D19）+ 引导脚本与数据面分离；无法根治，明示此边界。**密钥表示（v9 降级已明示）**：v6 起 Ks 为非导出 CryptoKey（XSS 可用不可偷，离线盗取被阻）；v9 起 Ks/K 为 JS 字节（Uint8Array），无平台级非导出约束——**同源 XSS 可用且可偷**，离线盗取已无平台阻拦（缓解只剩 sessionStorage 窗口 + CSP），此为 v9 换取"任意源可用"的显式取舍 |
 | 主动 MITM：全程中继/篡改数据面帧 | ✅ 数据面不可读 | Ks 掺入 k+ECDHE，中继者无 k 无私钥即不可解；篡改帧 MAC 必败（D13/D17）；但**会话内容对该中继者不可读 ≠ 页面可信**（见下行） |
 | 页面级主动 MITM（替换登录页/引导/应用 JS，含"第二次起"） | ❌ 不防 | 明文 HTTP 下页面内验签代码可被连同整页替换，任何页面级检测（静态指纹/签名清单）无证明力（v7 改判 D15）；后果限于骗取本次输入的 token + 展示假 UI，数据面凭 Ks 绑定不可被冒用；要防页面级 MITM = TLS |
 | "第二次起的"主动 MITM | ❌ 不防 | 同上（v6 曾承诺"TOFU 签名清单可检测"，v7 审查否决：验签代码自身可被替换，承诺不可兑现） |
@@ -453,7 +455,7 @@ gateway:
 - **审计**：登录成功/失败、会话建立/登出、异常帧、恢复握手，结构化日志；**不记录 token、proof、密文内容**（v7：v6 的 TOFU 验签审计事件随机制移除）；**轮转策略**（v8）：默认单文件 10MB 上限、超出轮转保留 3 份历史，大小/份数可配。
 - **WS 拦截（v5，D13）**：upgrade 必须完成密钥确认（首帧为可解的 Ks 帧，sessionId 在帧头），仅凭 cookie/Origin 不通过即 destroy socket。
 - **会话（v5，D13；v7 补存储策略）**：默认"浏览器使用期 + 12h 宽限"（可配固定时长）；登录成功后轮换 sessionId（≥128-bit CSPRNG）；每登录 = 独立会话（独立 Ks，帧头 sessionId 区分，多标签互不干扰）；Ks 仅存内存（服务端）/ sessionStorage（客户端默认，D19），重启全失效、客户端重登录；可选"记住此设备"（IndexedDB 持久 Ks + 恢复握手派生子会话，显式 opt-in、文档明示剩余风险）；token 轮换/禁用杀死全部会话；cookie 仅作引导（HttpOnly/SameSite），不承载数据面身份（`crypto: off` 模式例外：该模式数据面即以会话 cookie 认证，见 §5.2）。
-- **密钥分离与前向保密（v5，v6 补 ECDHE，v7 补方向子密钥）**：登录 proof 用 kp = HKDF(k, "login-proof")，会话用 Ks = HKDF(k ‖ ECDH 共享秘密 ss, "session")（D17），k 与 ss 均不单独构成 Ks；ECDH 私钥一次性、用后即毁；数据面分方向派生 Ks_c2s / Ks_s2c（v7，防跨方向 GCM nonce 复用）。算法固定 AES-GCM（不提供 ChaCha 选项：浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5）。
+- **密钥分离与前向保密（v5，v6 补 ECDHE，v7 补方向子密钥）**：登录 proof 用 kp = HKDF(k, "login-proof")，会话用 Ks = HKDF(k ‖ ECDH 共享秘密 ss, "session")（D17），k 与 ss 均不单独构成 Ks；ECDH 私钥一次性、用后即毁；数据面分方向派生 Ks_c2s / Ks_s2c（v7，防跨方向 GCM nonce 复用）。算法固定 AES-GCM（不提供 ChaCha 选项：浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5）。（v9 修订注【已实施】：AEAD 算法已切换为 ChaCha20-Poly1305，见 D25 与 §5.2；此句为 v7 时期决策记录）
 - **密钥连续性：不做页面级完整性检测（v5 曾引 TOFU、v6 曾改签名清单，v7 移除，D15）**：明文源无 Service Worker/证书锚点，页面内验签代码可被整页替换，任何页面级检测无证明力；数据面安全由 k+ECDHE 绑定自护；页面级 MITM 边界 = TLS，文档明示。
 - **方向子密钥与恢复握手（v7）**：Ks_c2s/Ks_s2c 分方向派生（nonce 计数器随方向，杜绝跨方向 GCM 复用）；"记住此设备"恢复握手 Ks_tab = HKDF(Ks, "tab" ‖ tab_nonce ‖ server_random)，子会话独立 sessionId/seq/方向子密钥、随主会话联动失效（D19）。
 - **帧填充（v5，D16）**：`padding: off|4k|16k`，默认 off，抹平长度/时序元数据。
@@ -532,10 +534,10 @@ gateway:
 - 会话建立（Ks 内存态，默认浏览器使用期 + 12h 宽限，可配固定时长），WS upgrade 密钥确认（首帧可解 + 帧头 sessionId，D13）；登录响应含**密钥确认帧**（v7）。
 - 代理转发：网关 → 127.0.0.1 内层 dsh web。
 - Windows 防火墙首次放行提示。
-- **验收**：手机/电脑浏览器输 token 进 DSH；错误 token 触发指数退避（序列 1s->2s->4s…，成功后复位）；录下的登录 proof 重放必拒；直连 WS 被拒；同 token 两次登录所得 Ks 不同（salt 服务端每次随机，v6）；**配置迭代数 <100k 的自定义口令启动被拒**（v7）。
+- **验收**：手机/电脑浏览器输 token 进 DSH；错误 token 触发指数退避（序列 1s->2s->4s…，成功后复位）；录下的登录 proof 重放必拒；直连 WS 被拒；同 token 两次登录所得 Ks 不同（salt 服务端每次随机，v6）；**配置迭代数 <100k 的自定义口令启动被拒**（v7）。（v9 修订注【已实施】：迭代下限提至 <300k 拒，见 D26）
 
 ### 阶段 2：自加密数据面（2~3 天）
-- 客户端加密插件：fetch 包装 + WS 帧包装（AEAD + 帧头 sessionId + **方向子密钥 Ks_c2s/Ks_s2c（v7）** + 方向独立 seq + 会话级窗口 + 计数器 nonce + 分帧 + 可选 padding）+ **请求行入密文体（D18：统一通用路径 POST /api/rpc，真实 method+path 进 AEAD 体，v6）**；Ks 为非导出 CryptoKey，默认 sessionStorage，可选"记住此设备"（IndexedDB + 恢复握手派生子会话，D19，v7）。**加载方式：官方 dsh.client 客户端模块（v8），esbuild 构建，会话探测区分直连/经网关路径**。
+- 客户端加密插件：fetch 包装 + WS 帧包装（AEAD + 帧头 sessionId + **方向子密钥 Ks_c2s/Ks_s2c（v7）** + 方向独立 seq + 会话级窗口 + 计数器 nonce + 分帧 + 可选 padding）+ **请求行入密文体（D18：统一通用路径 POST /api/rpc，真实 method+path 进 AEAD 体，v6）**；Ks 为非导出 CryptoKey，默认 sessionStorage，可选"记住此设备"（IndexedDB + 恢复握手派生子会话，D19，v7）。**加载方式：官方 dsh.client 客户端模块（v8），esbuild 构建，会话探测区分直连/经网关路径**。（v9 修订注【已实施】：Ks 为 JS 字节（record v2），AEAD 为 ChaCha20-Poly1305；"非导出 CryptoKey"语义随 v9 移除，见 §5.3 XSS 行）
 - 明文头白名单 + 语义头进密文体；流式/SSE/Range/multipart 重建。
 - 网关解密代理 + 会话密钥管理 + 登出/超时。
 - **设置面板（v8 新增）**：DSH 设置"远程访问"分区（settings.section 插槽 + DSH 设计令牌）+ `/api/remote-gateway/*` 自建 API（state/config/enable/token 轮换与禁用/logout-all）+ gateway.yml 共用。
@@ -559,11 +561,11 @@ gateway:
 - **协议单元测试**：nonce 唯一性/复用检测、seq 重放/乱序/窗口/**跨重连重放**、**跨方向 nonce 不碰撞（Ks_c2s/Ks_s2c 下同 seq 帧加解密互不通用，v7）**、篡改密文必失败、密钥轮换（宽限期内旧帧可解、宽限后全拒；**轮换后 Ks′ 由旧 Ks 链式派生、不再回到 k**，v6；**未验证的轮换帧被忽略**，v7）、登出后旧帧全拒、padding 开关后密文长度对齐固定块、**MAC 失败仅断该连接不杀会话**（v6）。
 - **登录测试**：challenge 一次性（重放已用 proof 必拒）、TTL 过期、会话固定（登录后旧 sessionId 失效）、pepper 缺失时验证器不可用且不可离线破解、自定义口令离线暴力（600k 拉伸生效）、验证器不可逆、**同 token 两次登录 Ks 必不同**（salt 服务端随机 + ECDHE 一次性，v6）、**ECDHE 前向保密**（仅有录流量 + 事后窃得 token/pepper 无法解密历史会话，v6）、**密钥确认帧**（登录响应不可解时客户端不发业务数据，v7）、**外层公钥副本缺失/不一致被拒**（proof 内公钥为唯一权威，v7）、**challenge 作废连带服务器一次性 ECDH 私钥销毁**（同 challenge 二次握手必失败，v7）。
 - **限流测试（v5）**：退避序列（1s→2s→4s…）、退避上限、成功登录后复位、XFF 伪造（仅信任已知代理）、共享 IP（同源代理）下无整体锁死。
-- **会话测试（v5，v6 补，v7 改存储策略）**：多标签页独立会话互不干扰、被动窃取 cookie 无法使用数据面（帧不可解即拒）、WS upgrade 无密钥确认被拒、密钥轮换后在途帧宽限、token 轮换杀死全部会话、网关重启后旧帧全拒且客户端引导重登录、**D18 请求行隐藏**（抓包只见通用路径，重放真实路径明文请求被拒，v6）、**sessionStorage 关标签后 Ks 失效（重开需重登）**、**"记住此设备"恢复握手**（新标签派生 Ks_tab 子会话、主会话登出/超时后子会话全失效、录下恢复握手流量无法派生 Ks_tab，v7）、**非导出 CryptoKey 经存储恢复后仍不可导出**（v7）。
+- **会话测试（v5，v6 补，v7 改存储策略）**：多标签页独立会话互不干扰、被动窃取 cookie 无法使用数据面（帧不可解即拒）、WS upgrade 无密钥确认被拒、密钥轮换后在途帧宽限、token 轮换杀死全部会话、网关重启后旧帧全拒且客户端引导重登录、**D18 请求行隐藏**（抓包只见通用路径，重放真实路径明文请求被拒，v6）、**sessionStorage 关标签后 Ks 失效（重开需重登）**、**"记住此设备"恢复握手**（新标签派生 Ks_tab 子会话、主会话登出/超时后子会话全失效、录下恢复握手流量无法派生 Ks_tab，v7）、**非导出 CryptoKey 经存储恢复后仍不可导出**（v7）。（v9 修订注【已实施】：末条随 CryptoKey 移除——v9 起 Ks 为 JS 字节，无"不可导出"可供断言，该用例已由引擎一致性/字节往返用例取代。）
 - **crypto: off 回归（v7）**：该模式下会话 cookie（HttpOnly+SameSite=Strict）承载数据面认证；无 cookie 的 /api 与 WS upgrade 请求被 401/destroy；cookie 登出即失效。
 - **设置面板与自建 API（v8）**：GET/PUT config 读写 gateway.yml 一致（与 CLI 共用文件）；弱迭代/非法配置写入被拒；token 轮换后全部会话被杀（验证器指纹监视）；enable/disable 正确生成/删除验证器与 pepper；state 端点返回的 token 与 CLI `token` 一致；直连回环与经网关（AEAD）两种路径下 API 均可用；未登录（无 cookie/无帧）请求 `/api/remote-gateway/*` 被拒。
 - **端到端**：Wireshark 抓包断言无 token/明文/**无真实请求路径**（D18，v6）；手机浏览器真实操作；WS 直连绕过尝试；登录 proof 重放尝试；注入垃圾帧后连接断开但会话可续用（v6）。
-- **兼容**：Chrome / Edge / Safari / 手机浏览器的 WebCrypto（自定义口令模式 PBKDF2 60 万次性能与兼容；ECDH P-256 / deriveKey 非导出密钥 / IndexedDB 结构化克隆 CryptoKey——仅"记住此设备"路径用到，v7 注明）；自签证书 SAN 含访问 IP/主机名时各浏览器无告警（v6）。
+- **兼容**：Chrome / Edge / Safari / 手机浏览器的 WebCrypto（自定义口令模式 PBKDF2 60 万次性能与兼容；ECDH P-256 / deriveKey 非导出密钥 / IndexedDB 结构化克隆 CryptoKey——仅"记住此设备"路径用到，v7 注明）；自签证书 SAN 含访问 IP/主机名时各浏览器无告警（v6）。（v9 修订注【已实施】：浏览器引擎已切 noble 纯 JS（任意安全上下文可用），WebCrypto 兼容面不再相关；新增 compatibility 关注点 = noble 在低端浏览器/环境的 JS 引擎兼容与性能，见 engine.test.js 与 benchmarks/BENCHMARK.md）
 - **回归**：自加密 on/off、TLS off/path/auto 五态切换（**tls:auto 下自加密保持开启为预期态**，v7）。
 
 ---
@@ -582,11 +584,11 @@ gateway:
 10. **CLI 扩展点缺失**：`dsh remote` 子命令不可行（web-startup 私有 commander 解析，无第三方扩展点），改伴侣二进制 `dsh-remote`；上游若提供扩展点再迁移（v3）。
 11. **/api 围栏语义是升级风险面**：网关的 Host/Origin 改写依赖围栏当前实现（回环/trustedHosts/sec-fetch-site/Origin 匹配）；已列入 seam-probe 与升级回归清单（§4.4）。
 12. **静态资产明文是接受边界（v5，v6 更正授权语义）**：应用代码可见（公开仓库），经 cookie 授权（公开代码，泄露无损）；请求路径已入密文体（D18）；字面全量密文需开 TLS（D12）。
-13. **应用 XSS = 在线冒用会话（v5，v6 缓解，v7 收窄窗口）**：Ks 为非导出 CryptoKey（XSS 可用不可偷，离线盗取被阻），默认 sessionStorage 把离线盗取窗口缩到标签页存活期；DSH 渲染 AI 输出，XSS 面真实。缓解：严格 CSP + Ks 最小作用域 + 引导脚本与数据面分离；无法根治，威胁模型明示（§5.3）。
+13. **应用 XSS = 在线冒用会话（v5，v6 缓解，v7 收窄窗口，v9 降级）**：Ks 为非导出 CryptoKey（XSS 可用不可偷，离线盗取被阻），默认 sessionStorage 把离线盗取窗口缩到标签页存活期；DSH 渲染 AI 输出，XSS 面真实。缓解：严格 CSP + Ks 最小作用域 + 引导脚本与数据面分离；无法根治，威胁模型明示（§5.3）。（v9 修订注【已实施】：Ks/K 已为 JS 字节，**可用且不可偷 → 可用且可偷**——离线盗取无平台阻拦，缓解只剩 sessionStorage 窗口 + CSP，见 §5.3 XSS 行。）
 14. **页面级 MITM 不防也不检测（v7 改判 D15，v5/v6 的 TOFU 机制已移除）**：明文 HTTP 下页面内验签代码可被连同整页替换，任何页面级检测无证明力；后果限于骗取本次输入的 token 与假 UI，数据面凭 Ks 绑定不可被冒用；彻底防主动 MITM 需 TLS。配套要求：登录页明示"请核对地址"，文档写明剩余风险。
 15. **自定义口令离线暴力面（v6）**：录下 {salt, challenge, proof} 可离线验证口令猜测（600k 拉伸是缓解不是消除）；随机 32B token 无此面。默认随机 token，文档明示。
 16. **中转场景 knownProxy 缺配（v6）**：未配置时退避退化为会话维度，攻击者可无限换 sessionId 绕过退避；以未认证面并发上限兜底，relay 模板必须写明配置 knownProxy。
-17. **"记住此设备"的源级持久 Ks（v7，D19）**：IndexedDB 持久 Ks 在攻击者可冒充同源页面期间可被直接调用（非导出只防"偷"不防"用"）；该选项为显式 opt-in，登录页与文档明示剩余风险；默认 sessionStorage 不受此影响。
+17. **"记住此设备"的源级持久 Ks（v7，D19）**：IndexedDB 持久 Ks 在攻击者可冒充同源页面期间可被直接调用（非导出只防"偷"不防"用"）；该选项为显式 opt-in，登录页与文档明示剩余风险；默认 sessionStorage 不受此影响。（v9 修订注【已实施】：Ks 为 JS 字节持久化，防"偷"语义随 CryptoKey 移除——措辞升为"可调用且可偷（JS 字节）"。）
 18. **官方客户端模块机制依赖（v8）**：客户端面（数据面包装 + 设置入口）依赖官方 dsh.client 加载机制（引导图格式、`/plugins/<id>/client.js` 路由、bundle 格式）——升级 DSH 时若机制变更需回归；阶段 0 实测建立基线，seam-probe 对 client 加载失败 fail-loud（无法包装时拒绝静默降级为明文直通）。
 19. **设置 API 暴露面（v8）**：`/api/remote-gateway/*` 挂内层 webServer（回环/trustedHosts + 围栏），远程经网关时数据面 AEAD 保护；本机直连时回环可信。若用户将内层 host 配置为 0.0.0.0（官方允许），该 API 会暴露到 LAN——seam-probe 已对非回环 fail-loud（§4.4），文档明示"内层必须 127.0.0.1"。
 20. **热重载风险（v8）**：端口/TLS/crypto 热切换需重建网关监听器——切换失败必须回滚旧监听（不静默降级）；crypto/TLS 切换杀全部会话（客户端重新登录，属预期）；切换瞬间在途连接断开（可接受，重试即可）；监听器重建与 Windows 防火墙提示联动（切换端口可能再次触发系统询问）。

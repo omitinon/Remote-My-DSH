@@ -7,9 +7,9 @@
 ## [0.1.0] - 2026-08-16（未发布）
 
 > **未发布**：本项目当前以本地安装为主（`npm pack` + `dsh plugin add`），尚未发布到 npm（发布步骤见 README「发布」一节）。
-> 本版本自零开始完整实施 v8 方案（PLAN.md v8）+ v9 加密后端方案（PLAN.md v9 波1/波2 已实施，波3 审查文档进行中），此前**无任何发布历史**，[0.1.0] 为当前唯一版本节。
-> 对应提交：`7931954`（v8 波2 五模块）→ `f06a55c`（v8 波3 审查修复 + tls:auto）→ `fcc1cd0`（v8 P0 处置）→ `560ff85`（v8 波4 文档/基准收尾）→ `36909d6`（v9 波1 引擎层）→ `421f67e`（v9 波2 消费方），另含实施前期存量编译修复。
-> 测试：119/119 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / tls）。
+> 本版本自零开始完整实施 v8 方案（PLAN.md v8）+ v9 加密后端方案（PLAN.md v9，三波全部完成），此前**无任何发布历史**，[0.1.0] 为当前唯一版本节。
+> 对应提交：`7931954`（v8 波2 五模块）→ `f06a55c`（v8 波3 审查修复 + tls:auto）→ `fcc1cd0`（v8 P0 处置）→ `560ff85`（v8 波4 文档/基准收尾）→ `36909d6`（v9 波1 引擎层）→ `421f67e`（v9 波2 消费方）→ `282fd87`（v9 波3 审查修复）→ `586074b`（v9 波3 文档收尾），另含实施前期存量编译修复。
+> 测试：135/135 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / security / tls）。
 
 ### 波1：存量编译修复（实施前期）
 
@@ -131,3 +131,27 @@
 
 - **面板 iterations 下限文案 100k → 300k**：客户端常量与 zh/en 文案、校验注释同步（口令模式下限 = `PBKDF2_ITERATIONS_MIN`）。
 - **测试 116 → 119**：config +18（档位/迭代校验）、integration +1（自定义口令闭环）；全量 119 绿，`tsc` 零错误。
+
+### v9 波3：审查修复 + 文档收尾（282fd87 + 586074b）
+
+#### Fixed
+
+- **effectiveIterations 判据改形态识别**（`isRandomToken`：`'auto'` 或 b64-32B 形态）：修复随机 token 物化写盘后判据失效的三个联动问题——① disable→enable 循环回落到口令档 600k（现保持 TOKEN 档 100k）；② 手写 `token: auto` + 低迭代配置物化后二次启动被口令下限拒启（毒配置，现豁免）；③ enable 跳过重写护栏比较错值导致每次 disable→enable 重写验证器、30 秒后误杀全部会话（现比较写盘有效档）。
+- **B1（blocker）WS 超长帧未捕获异常**：`wsutil.ts` 对 64 位长度场超限直接 throw，外层 socket `data` 事件无 try/catch，远端匿名客户端发一个声称大尺寸的 WS 帧头即可崩溃进程/OOM——现 `onData` 全量捕获并 `close(1009)`，单帧与分片累计长度设上限（与 AEAD 载波上限一致）。
+- **M1 `/api/rpc` 匿名内存 DoS**：先读 21B 帧头鉴权（未知会话 401 早退不读 body），再限长读余下密文——不再先全量缓冲（原上限约 213MB）后鉴权。
+- **M2 `/api/rpc/*` 前缀明文透传**：`decideAuth` 豁免从 `RPC_PATH + '/'` 收窄为精确 `/api/rpc`，未认证的 `/api/rpc/任意后缀` 一律 401，不再被明文转发到内层 webServer。
+- **M3 resume 无限流 + 会话表无上限**：`/remote/resume` 接入共享限流器（按 sessionId 维度）；SessionManager 增加 1024 容量上限，超限最老淘汰（级联清理子会话并审计）。
+- **M4 多 Set-Cookie 损坏**：内层响应 `set-cookie` 数组不再 `join(', ')` 成单头，改为数组直传（node `writeHead` 输出多行），AEAD 帧内同样以数组承载；多 cookie 应用经网关不再损坏。
+- **次要加固**：`/remote/login-params` 固定窗口限流（60 次/60s/IP）；会话 `kill` 同时清理指向该会话的 aliases 条目（轮换后旧 id 不再被受理）；`allowIps` 改为启动/热重载时编译缓存（不再每请求重编译）；`secureCookie` 按实际协议判定（tls:auto 下 HTTPS 也加 Secure）；`browser-engine.pbkdf2` 改 `async`（同步 throw 落 Promise reject 契约）。
+- **注释统一**：proxy/transport 的「v7 /api/ws alias 仍通过」陈旧表述（实际已 deny）、verifier/cli/login/protocol 测试的 AES-GCM/CryptoKey 注释全部改为 v9 ChaCha20-Poly1305 现状。
+
+#### Added
+
+- **tests/security.test.js（9 条）**：超长 WS 帧 → 连接关闭进程存活；声称大 body 的未知会话帧 → 仅凭帧头 401 且内层未被触达；未认证 `/api/rpc/xxx`（crypto:on/off）→ 401 不透传；多 Set-Cookie 明文代理与 AEAD 帧双路径；resume 快乐路径 + 未知会话高频 429；login-params 突发 429。
+- **测试 119 → 135**：config +3（isRandomToken 形态 / 毒配置豁免 / 物化档位）、integration +4（disable→enable 档位保持与验证器不重写、毒配置重启不拒启、随机 token 低迭代 PUT 接受）、security +9。
+
+### 文档收尾（586074b）
+
+- README「默认场景」平台限制整段替换为 v9 现状（noble 任意源可用、明文 LAN HTTP 可直接登录与加密、TLS 降为推荐项）；威胁模型 XSS 行改「可用且可偷」；性能节 v9 双引擎复测数据；配置表补 token 档 100k / 口令下限 300k；开发节测试数同步 135。
+- PLAN v9 修订要点实施状态回填（三波全部完成）、验收标准修订、历史章节加 v9 修订注。
+- `bench.mjs` 重写为双引擎基准，`benchmarks/BENCHMARK.md` 重建（帧往返 1KB node 64.65µs / noble 25.61µs；64MB 分帧 84.3 / 44.6 MB/s；开销占比 b64/JSON ≈75%；PBKDF2 100k noble 90.2ms / webcrypto 13.5ms；ChaCha vs AES-GCM 无回归）。

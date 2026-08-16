@@ -147,7 +147,7 @@ $ dsh-remote status
 
 - **页面级主动 MITM（含"第二次起"）**：不防也不检测。明文 HTTP 下页面内任何验签/完整性检测代码可被在路攻击者连同整页一起替换，无证明力（v7 已否决 TOFU 类方案）；后果限于骗取本次输入的 token 与假 UI，数据面凭 Ks 绑定不可被冒用。**要防 = 开 TLS**（`tls: auto/path`）。
 - **应用 XSS = 在线冒用会话**：Ks 在页面内存中，页面脚本可读；DSH 渲染 AI 输出，XSS 面真实，无法根治（TLS 也救不了）。**v9 起 Ks 为 JS 字节（Uint8Array），同源 XSS 可用且可偷**（比 v8 的"非导出 CryptoKey 可用不可偷"多一层离线盗取面，属 v9 换取"任意源可用"的明示降级）。缓解：默认 sessionStorage（离线盗取窗口缩到标签页存活期）+ 严格 CSP + Ks 最小作用域 + 引导脚本与数据面分离。
-- **DoS（掐线/延迟）**：任何传输层都无法防，接受。
+- **DoS（掐线/延迟）**：任何传输层都无法防，接受。网关侧协议层滥用已加固（波3 `282fd87`）：WS 帧长与分片累计上限、`/api/rpc` 帧头预鉴权（未知会话不读 body）、`/remote/resume` 与 `/remote/login-params` 限流、SessionManager 容量上限（1024 最老淘汰）。
 - **relay 场景不配 `knownProxy`**：登录退避退化为会话维度，攻击者可无限换 sessionId 绕过退避（risk 16）——relay 模板已强制写明必配。
 - **元数据泄露**：静态资产（公开代码）明文可见、密文长度与时序可见；请求路径不可见（D18）；`padding` 可进一步抹平长度/时序；字面"全量密文" = 开 TLS。
 
@@ -194,7 +194,7 @@ v9 加密后端落地后的本机实测（`node scripts/bench.mjs` 一键复现�
 
 ```bash
 npm run build       # tsc 编译 + 拷贝 web 资源 + 构建客户端/登录页/KDF worker bundle（esbuild）
-npm test            # 119 个用例：协议 / 引擎双引擎一致性 / 登录 / 限流 / 会话 / crypto:off / 热重载 / 端到端
+npm test            # 135 个用例：协议 / 引擎双引擎一致性 / 登录 / 限流 / 会话 / 安全加固 / crypto:off / 热重载 / 端到端
 npm run test:protocol   # 仅协议用例
 ```
 
@@ -212,7 +212,7 @@ src/
   web/               # 登录页（DSH 设计令牌、明暗主题、zh/en、login.bundle、KDF login-worker）
   client/            # 客户端模块（数据面包装 + 设置面板）
   cli/               # dsh-remote 伴侣二进制
-tests/               # 协议/引擎/登录/限流/会话/TLS/配置/端到端测试
+tests/               # 协议/引擎/登录/限流/会话/TLS/配置/安全加固（security）/端到端测试
 scripts/             # 构建（build-client/build-login/build-worker/copy-web）与性能基准 bench.mjs
 examples/            # 场景配置模板（内网直连 / 家庭 IPv6 / relay 中转）
 benchmarks/          # 性能基准报告（BENCHMARK.md，v9 双引擎复测）

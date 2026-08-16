@@ -1,17 +1,17 @@
 # DSH 远程网关插件（@name/remote-my-dsh）实施计划
 
-> 状态：已实施（v8 基线各模块 + v9 加密后端波1/波2 已完成；v9 波3 审查 + 文档进行中）
+> 状态：已实施（v8 基线各模块 + v9 加密后端三波全部完成）
 > 版本：v9（v8 基线 + noble/ChaCha20-Poly1305 加密后端；本 PLAN v1–v8 章节为历史决策记录）
 > 目标 DSH 版本：0.1.0-rc.6（本机已装于 `D:\npm-global\node_modules\@deepseek-ai\dsh`，2026-08 复核版本一致）
 > 包名：`@name/remote-my-dsh`（占位个人 scope，发布前可改）
-> 实施状态：v9 已批准并实施（波1 引擎层 `36909d6`、波2 消费方 `421f67e` 已提交；波3 审查+文档进行中）；本 PLAN 其余章节（v1–v8）为历史决策与 v8 基线记录；v9 现状以本段 + CHANGELOG + README 为准
+> 实施状态：v9 已批准并实施完成（波1 引擎层 `36909d6`、波2 消费方 `421f67e`、波3 审查修复 `282fd87` + 文档收尾 `586074b` 均已提交）；本 PLAN 其余章节（v1–v8）为历史决策与 v8 基线记录；v9 现状以本段 + CHANGELOG + README 为准
 
-## v9 修订要点（2026-08，加密后端统一方案——波1/波2 已实施，波3 审查文档进行中）
+## v9 修订要点（2026-08，加密后端统一方案——三波全部实施完成）
 
-> **状态**：本方案已于 2026-08 会话末尾与用户确认并**批准**，波1/波2 已完成（`36909d6` / `421f67e`），波3（审查 + 文档）进行中。逐项实施结果：
+> **状态**：本方案已于 2026-08 会话末尾与用户确认并**批准**，三波全部完成（`36909d6` / `421f67e` / `282fd87` + `586074b`）。逐项实施结果：
 > - ✅ 波1 引擎层（`36909d6`）：noble 依赖 + 双引擎层 + ChaCha 切换 + KDF 档位 + 构建改造，engine.test.js 双引擎一致性（RFC 8439 A.5），测试 116/116。
 > - ✅ 波2 消费方（`421f67e`）：删 P0 探测与 fail-loud、登录 KDF 移 Web Worker、token 档位 100k 接线（`effectiveIterations()`）、WEB_FILES/路由更新、面板 300k 文案，测试 119/119 全绿。
-> - 🔄 波3（审查 + 文档）：性能基准已复测（`benchmarks/BENCHMARK.md` v9 双引擎版）；README P0 平台限制节修订与 CHANGELOG/v9 节点回填为本次进行项。
+> - ✅ 波3（审查 + 文档，`282fd87` + `586074b`）：定向 + 总审查双闭环完成——修复 `effectiveIterations` 判据（`isRandomToken` 形态识别，解决物化 token 后档位回落/毒配置拒启/enable 护栏误杀会话三联动）与远端攻击面 B1/M1-M4（WS 帧长上限与崩溃防护、`/api/rpc` 帧头预鉴权与前缀 deny、resume 限流 + 会话容量上限、Set-Cookie 数组直传）及次要加固；新增 `tests/security.test.js`（9 条），测试 135/135 全绿；文档 README/CHANGELOG/BENCHMARK 收尾。
 
 ### 1. 背景
 
@@ -30,7 +30,7 @@
 7. **登录 KDF 放 Web Worker**：PBKDF2 长迭代不阻塞主线程 UI（口令 600k 场景尤为重要）。—— ✅ 已实施（`src/web/login-worker.js` + `/remote/login-worker.js`，worker 不可用/超时回退主线程）
 8. **构建双 bundle**：客户端模块 bundle（数据面包装 + 设置面板）与登录页 bundle（登录握手逻辑）均经 esbuild 构建（`__ModuleLoader__.load` 格式、外部化 seed 词）；登录页逻辑不再以手写浏览器 JS 分发。—— ✅ 已实施（build-login.mjs / build-worker.mjs / build-client.mjs）
 9. **性能预期**（不设硬指标，以 benchmarks/BENCHMARK.md 本机为基线；波3 已复测，见报告 v9 双引擎版）：ChaCha20-Poly1305 无 AES-NI 硬件加速，帧往返 / 大文件分帧吞吐预期与 AES-GCM 同一数量级（v8 基线：1KB 单并发 104.61µs/往返、64MB 分帧 759.10ms / 84.31MB/s）；PBKDF2 纯 JS 实现按迭代档位近似线性估算（随机 token 100k ≈ 600k 的 1/6；口令 600k 与现状相当或略慢）。
-10. **验收标准**（✅ 已达成 / ⏳ 波3 待办）：
+10. **验收标准**（✅ 全部达成）：
     - 帧编解码结构逐字段同构：协议测试夹具中 v2 与 v1 仅算法与 PROTOCOL_VERSION 不同，其余（头字段/方向子密钥/seq/nonce/padding）一致；—— ✅ protocol.test.js
     - 版本隔离：PROTOCOL_VERSION 1 帧以 v2 实现解密必失败（反向同理）；—— ✅ protocol.test.js「v1 帧 v2 拒解」
     - 明文 LAN HTTP 端到端登录 + 数据面全流程可用：不再依赖 crypto.subtle（noble 任意源可用），P0 fail-loud 探测已删；—— ✅ 波2 代码与文档层面达成；真机浏览器验证为波3 建议项（与 §9 兼容清单合并）
@@ -38,13 +38,13 @@
     - Web Worker：600k 口令登录不冻结主线程（UI 保持可交互）；—— ✅ login-worker.js + 主线程回退兜底（真机交互体验为波3 建议项）
     - 双 bundle 经官方加载器（dsh.client 与登录页两条入口）均正常加载执行；—— ✅ esbuild 双 bundle + WEB_FILES 路由
     - 无残留：P0 探测相关代码与文档全部移除，无引用；—— ✅ `grep -rn "crypto.subtle\|secure context" src/` 无运行时代码残留（历史文档保留并加注，见 README/CHANGELOG 扫尾）
-    - 全量测试（116 波1 → 119 波2）全绿。—— ✅ 119/119 全绿
+    - 全量测试（116 波1 → 119 波2 → 135 波3）全绿。—— ✅ 135/135 全绿
 
-### 3. 实施波次（✅ 波1/波2 已完成；🔄 波3 进行中）
+### 3. 实施波次（✅ 三波全部完成）
 
 - ✅ **波1 引擎层**（`36909d6`，已完成）：引入 noble 依赖；protocol/core.js 算法切换 + PROTOCOL_VERSION 2；KDF 档位实现与硬校验（300k）；登录页 / 客户端 esbuild 双 bundle 构建改造（含登录页 bundle 与 Web Worker）。测试 116/116。
 - ✅ **波2 消费方**（`421f67e`，已完成）：login.js / transport.ts / proxy.ts 等消费方切换新引擎；删除 P0 探测与 fail-loud 引导；token 档位 100k / 面板文案 300k；WEB_FILES 与 /remote 路由更新；威胁模型 §5.3 XSS 行已改。测试 116 → 119。
-- 🔄 **波3 审查与文档**（进行中）：双审查闭环（定向集成审查 + 全项目总审查）；性能基准复测（已完成，`benchmarks/BENCHMARK.md` v9 双引擎版）；README P0 平台限制节修订、CHANGELOG 与 PLAN v9 节点级回填（本波进行项）。
+- ✅ **波3 审查与文档**（`282fd87` + `586074b`，已完成）：定向 + 总审查双闭环（修复 `isRandomToken` 判据与 B1/M1-M4 攻击面，见上状态块）；`tests/security.test.js` 新增 9 条；性能基准复测（`benchmarks/BENCHMARK.md` v9 双引擎版）；README P0 平台限制节修订、CHANGELOG 与 PLAN v9 节点级回填。测试 119 → 135。
 
 ## v2 修订要点（2026-08）
 

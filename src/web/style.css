@@ -1,0 +1,205 @@
+/* DSH remote gateway — login page styles.
+ * Built exclusively on the DSH design tokens (tokens.css, PLAN §5.4 / D22):
+ * no hand-rolled palette. The light/dark theme follows the system via the
+ * body[data-ds-dark-theme] attribute + document.documentElement.style.colorScheme
+ * set by login.js (official ThemePresenter mechanism); nothing is hardcoded
+ * here (no `color-scheme` declaration, no custom colors).
+ * Strict CSP compatible: external stylesheet only, no inline styles. */
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  display: grid;
+  place-items: center;
+  min-height: 100dvh;
+  padding: 24px 16px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font-family: var(--dsw-font-family);
+  font-size: 16px;
+  line-height: 1.5;
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+}
+
+.boot-screen {
+  width: 100%;
+}
+
+/* BootScreen card (PLAN §5.4): centered column, 16px gap, 12px radius,
+ * l1..l4 border token, lv1..3 shadow token. */
+.card {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 28px 24px;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  box-shadow: var(--dsw-shadow-lv3);
+}
+
+.brand {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+/* Neutral wordmark (v8 user decision: no official HARNESS / orca artwork). */
+.wordmark {
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--dsw-alias-label-primary);
+}
+
+.subtitle {
+  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.field label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 14px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+/* Login input: --dsw-specific-login-input fill, --dsw-alias-border-l2 border,
+ * 12px radius (PLAN §5.4). */
+.field input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  font-size: 16px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-specific-login-input);
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  outline: none;
+  transition: border-color var(--ds-transition-duration) var(--ds-ease-in-out);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.field input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.field input:focus {
+  border-color: var(--dsw-alias-state-business-primary);
+}
+
+.checkbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 15px;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.checkbox input {
+  width: 20px;
+  height: 20px;
+  margin-top: 2px;
+  flex: none;
+  accent-color: var(--dsw-alias-state-business-primary);
+  cursor: pointer;
+}
+
+.checkbox .hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Primary CTA: --dsw-alias-button-primary-fill, >= 44px touch target,
+ * 12px radius (PLAN §5.4). */
+button.primary {
+  min-height: 48px;
+  width: 100%;
+  border: none;
+  border-radius: 12px;
+  background: var(--dsw-alias-button-primary-fill);
+  color: var(--dsw-alias-label-primary-foreground);
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration) var(--ds-ease-in-out);
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+button.primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Status messages via the DSW alias state tokens. */
+.state-msg {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+  background: var(--dsw-alias-state-error-tertiary);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
+}
+
+.success {
+  color: var(--dsw-alias-state-success-primary);
+  background: var(--dsw-alias-state-success-tertiary);
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-success-primary) 35%, transparent);
+}
+
+.notice {
+  margin-top: 4px;
+  padding-top: 16px;
+  border-top: 1px solid var(--dsw-alias-border-l1);
+  font-size: 12.5px;
+  line-height: 1.7;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+/* Phone: single column, centered, 44px touch targets, safe-area insets. */
+@media (max-width: 480px) {
+  body {
+    padding: 12px;
+    place-items: start center;
+    padding-top: max(24px, env(safe-area-inset-top));
+  }
+  .card {
+    padding: 22px 18px;
+    padding-bottom: max(22px, env(safe-area-inset-bottom));
+  }
+}

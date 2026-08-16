@@ -1,0 +1,19 @@
+// Test entry aggregator for `npm test` (package.json script: `node --test tests/`).
+//
+// WHY THIS FILE EXISTS:
+// Node 24.x treats positional args of `node --test` as glob patterns. A bare
+// directory like `tests/` glob-matches only the directory itself, which is then
+// run as a module and fails with MODULE_NOT_FOUND — directory args to `--test`
+// regressed on Windows in Node 20+ (open upstream issues:
+// nodejs/node#64555 "directory arguments to --test fail with MODULE_NOT_FOUND
+// on Windows", nodejs/node#64637, nodejs/node#64824).
+//
+// `node --test tests/` resolves the directory entry through `tests/index.js`,
+// which aggregates the real test files. The individual files below stay
+// independently runnable, e.g. `node --test tests/protocol.test.js`.
+
+import './protocol.test.js';
+import './config.test.js';
+import './verifier.test.js';
+import './challenge.test.js';
+import './ratelimit.test.js';

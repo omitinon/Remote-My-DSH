@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<!--
+  DSH remote gateway — login page (control plane, served plaintext).
+  MITM boundary statement: this page proves nothing about the network path.
+  Only TLS (tls: auto/path) can defeat an on-path attacker replacing it.
+  The encrypted data plane binds to the token + ephemeral ECDH regardless.
+
+  DSH design system (PLAN §5.4 / D22): tokens.css (official DSH tokens, not
+  modified) + BootScreen skeleton (full-screen centered grid + card) + neutral
+  wordmark (no official HARNESS / orca artwork). Theme follows the system via
+  body[data-ds-dark-theme] + colorScheme, driven by login.js. Copy is zh/en
+  via data-i18n markers, zh fallback. Strict CSP, external assets only, no
+  inline scripts or styles.
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'">
+  <title>DSH 远程网关 · 登录</title>
+  <link rel="stylesheet" href="/remote/tokens.css">
+  <link rel="stylesheet" href="/remote/style.css">
+</head>
+<body>
+  <main class="boot-screen">
+    <div class="card">
+      <header class="brand">
+        <h1 class="wordmark" data-i18n="wordmark">远程访问</h1>
+        <p class="subtitle" data-i18n="subtitle">输入访问令牌以连接远程工作区</p>
+      </header>
+
+      <form id="login-form" novalidate>
+        <div class="field">
+          <label for="token" data-i18n="tokenLabel">访问令牌</label>
+          <input id="token" name="token" type="password" inputmode="text"
+                 autocomplete="current-password" data-i18n-placeholder="tokenPlaceholder"
+                 placeholder="粘贴访问令牌" required spellcheck="false" autofocus>
+        </div>
+
+        <label class="checkbox">
+          <input id="remember" type="checkbox">
+          <span>
+            <span data-i18n="rememberLabel">记住此设备</span>
+            <span class="hint" data-i18n="rememberHint">（浏览器重开仍可恢复会话；持久化密钥存于本机浏览器存储）</span>
+          </span>
+        </label>
+
+        <button id="submit" type="submit" class="primary" disabled data-i18n="submit">登录</button>
+      </form>
+
+      <p id="error" class="state-msg error" role="alert" hidden></p>
+
+      <p class="notice" data-i18n="notice">
+        请核对地址：确认浏览器地址栏中的主机名与端口与本网关的访问地址一致。
+        登录页与登录过程为明文，页面可被在途攻击者替换（后果仅限骗取本次输入的令牌）；数据面传输采用端到端加密。
+        如需抵御页面级篡改，请启用 TLS。
+      </p>
+    </div>
+  </main>
+
+  <script type="module" src="/remote/login.js"></script>
+</body>
+</html>

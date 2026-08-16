@@ -1,0 +1,288 @@
+/* DSH remote gateway — settings panel stylesheet.
+ *
+ * All colors/spacing come from the official design tokens (src/web/tokens.css,
+ * injected into the app as a <style data-plugin> tag by the client module).
+ * The panel lives inside the DSH application, so the theme is managed by the
+ * app (body[data-ds-dark-theme]): this sheet never flips a theme itself.
+ * Class names are prefixed with `dsh-remote-` to avoid clashing with host CSS.
+ */
+.dsh-remote-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif);
+  font-size: 14px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  max-width: 680px;
+  box-sizing: border-box;
+}
+
+.dsh-remote-panel *,
+.dsh-remote-panel *::before,
+.dsh-remote-panel *::after {
+  box-sizing: border-box;
+}
+
+.dsh-remote-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+}
+
+.dsh-remote-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.dsh-remote-section-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.dsh-remote-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.dsh-remote-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1;
+}
+
+.dsh-remote-field-label {
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+  flex: none;
+}
+
+.dsh-remote-field-value {
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  text-align: right;
+  word-break: break-all;
+}
+
+.dsh-remote-field-desc {
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-remote-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-remote-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-error-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.dsh-remote-success {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-success-primary);
+  word-break: break-word;
+}
+
+.dsh-remote-info {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-state-warn-primary);
+  word-break: break-word;
+}
+
+.dsh-remote-address-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.dsh-remote-address {
+  font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  word-break: break-all;
+  background: var(--dsw-specific-login-input, var(--dsw-alias-bg-module-platform));
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  padding: 6px 12px;
+}
+
+.dsh-remote-qr-row {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+}
+
+.dsh-remote-qr {
+  width: 168px;
+  height: 168px;
+  flex: none;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  padding: 8px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.dsh-remote-token-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dsh-remote-token-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.dsh-remote-token-text {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-specific-login-input, var(--dsw-alias-bg-module-platform));
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  padding: 8px 12px;
+  word-break: break-all;
+  user-select: all;
+}
+
+.dsh-remote-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dsh-remote-btn {
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  min-height: 36px;
+  padding: 7px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transition: background var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
+}
+
+.dsh-remote-btn:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dsh-remote-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.dsh-remote-btn--primary {
+  background: var(--dsw-alias-button-primary-fill);
+  border-color: transparent;
+  color: var(--dsw-alias-label-primary-foreground);
+}
+
+.dsh-remote-btn--primary:hover:not(:disabled) {
+  background: var(--dsw-alias-button-primary-hover);
+}
+
+.dsh-remote-btn--danger {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.dsh-remote-btn--danger:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover-danger);
+}
+
+.dsh-remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.dsh-remote-form-row {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+}
+
+.dsh-remote-form-label {
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.dsh-remote-input,
+.dsh-remote-select {
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  min-height: 36px;
+  width: 100%;
+  padding: 7px 12px;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-specific-login-input, var(--dsw-alias-bg-module-platform));
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 12px;
+}
+
+.dsh-remote-select {
+  cursor: pointer;
+}
+
+.dsh-remote-input:focus,
+.dsh-remote-select:focus {
+  outline: none;
+  border-color: var(--dsw-static-deepseek-500, var(--dsw-alias-brand-primary));
+}
+
+.dsh-remote-input::placeholder {
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.dsh-remote-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dsh-remote-audit {
+  margin: 0;
+  font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-tertiary);
+  word-break: break-all;
+}

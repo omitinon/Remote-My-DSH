@@ -1,0 +1,361 @@
+// Minimal RFC 6455 WebSocket framing (transport only — no crypto primitives
+// live here). Needed because the package has no ws dependency: the gateway is
+// both a WS server (outer, client -> gateway) and a WS client (inner, gateway
+// -> 127.0.0.1 events.mux). Supports fragmentation reassembly, ping/pong and
+// close handshakes on both roles.
+import { createHash, randomBytes } from 'node:crypto';
+import http from 'node:http';
+import type { IncomingMessage } from 'node:http';
+import type { Duplex } from 'node:stream';
+
+const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
+const OP_TEXT = 0x1;
+const OP_BINARY = 0x2;
+
+/** Cap for a pending (unauthenticated) WS upgrade handshake (PLAN §5.1):
+ * a client that does not complete the frame key confirmation within ~10s is
+ * destroyed — GET /login is anonymous, this bounds the memory/conn DoS face. */
+export const PENDING_UPGRADE_TIMEOUT_MS = 10_000;
+
+/** Message opcodes (exported for the data-plane evt framing in proxy.ts). */
+export const WS_OP_TEXT = OP_TEXT;
+export const WS_OP_BINARY = OP_BINARY;
+
+export function wsIsUpgrade(req: IncomingMessage): boolean {
+  return (
+    (req.headers.upgrade ?? '').toString().toLowerCase() === 'websocket' &&
+    (req.headers['sec-websocket-version'] ?? '') === '13'
+  );
+}
+
+/** Server-side accept: write the 101 response onto the raw socket. */
+export function acceptWebSocket(req: IncomingMessage, socket: Duplex): void {
+  const key = req.headers['sec-websocket-key'];
+  if (typeof key !== 'string') {
+    socket.destroy();
+    return;
+  }
+  const accept = createHash('sha1').update(key + WS_GUID).digest('base64');
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+      'Upgrade: websocket\r\n' +
+      'Connection: Upgrade\r\n' +
+      `Sec-WebSocket-Accept: ${accept}\r\n` +
+      '\r\n',
+  );
+}
+
+export interface ClientWsHandshake {
+  socket: Duplex;
+  head: Buffer;
+}
+
+/**
+ * Client-side upgrade to 127.0.0.1:<port><path>. Resolves once the inner side
+ * answered 101; rejects on any HTTP response or connection error.
+ */
+export function openClientWebSocket(opts: {
+  port: number;
+  path: string;
+  headers?: Record<string, string>;
+}): Promise<ClientWsHandshake> {
+  return new Promise((resolve, reject) => {
+    const headers: Record<string, string> = {
+      ...(opts.headers ?? {}),
+      host: `127.0.0.1:${opts.port}`,
+      connection: 'Upgrade',
+      upgrade: 'websocket',
+      'sec-websocket-key': randomBytes(16).toString('base64'),
+      'sec-websocket-version': '13',
+    };
+    const req = http.request({
+      host: '127.0.0.1',
+      port: opts.port,
+      path: opts.path,
+      headers,
+    });
+    req.on('upgrade', (_res, socket, head) => resolve({ socket, head }));
+    req.on('response', (res) => {
+      res.resume();
+      reject(new Error(`gateway: inner upgrade rejected with ${res.statusCode}`));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+export interface WsMessage {
+  data: Buffer;
+  /** Original opcode: OP_TEXT or OP_BINARY. */
+  opcode: number;
+}
+
+/** One WS peer endpoint with incremental frame parsing and outbound framing. */
+export class WsEndpoint {
+  private socket: Duplex;
+  private maskOutgoing: boolean;
+  private buffer: Buffer;
+  private closed = false;
+  private fragmented: { opcode: number; chunks: Buffer[] } | null = null;
+  private onMessageCbs: ((msg: WsMessage) => void)[] = [];
+  private onCloseCbs: (() => void)[] = [];
+
+  constructor(socket: Duplex, maskOutgoing: boolean, head?: Buffer) {
+    this.socket = socket;
+    this.maskOutgoing = maskOutgoing;
+    this.buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
+    socket.on('data', (d: Buffer) => this.onData(d));
+    socket.on('close', () => this.handleClosed());
+    socket.on('error', () => {
+      /* surface via close */
+    });
+  }
+
+  onMessage(cb: (msg: WsMessage) => void): void {
+    this.onMessageCbs.push(cb);
+  }
+
+  onClose(cb: () => void): void {
+    this.onCloseCbs.push(cb);
+  }
+
+  sendBinary(data: Uint8Array): void {
+    this.sendFrame(OP_BINARY, Buffer.from(data));
+  }
+
+  sendText(text: string): void {
+    this.sendFrame(OP_TEXT, Buffer.from(text, 'utf8'));
+  }
+
+  /**
+   * Send a close frame (payload = close code) and tear the socket down.
+   * Teardown is graceful: an immediate destroy() can drop buffered writes (the
+   * close frame itself and any frames queued right before it), which breaks
+   * the close handshake. end() flushes then FINs; the socket is destroyed once
+   * the peer acknowledges or after a short grace period.
+   */
+  close(code = 1000): void {
+    if (this.closed) return;
+    const payload = Buffer.alloc(2);
+    payload.writeUInt16BE(code, 0);
+    this.sendFrame(0x8, payload);
+    try {
+      this.socket.end();
+    } catch {
+      this.destroy();
+      return;
+    }
+    const timer = setTimeout(() => this.destroy(), 5000);
+    if (typeof timer.unref === 'function') timer.unref();
+    this.socket.once('close', () => clearTimeout(timer));
+  }
+
+  destroy(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.socket.destroy();
+    this.emitCloseCallbacks();
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
+  // --- framing -------------------------------------------------------------
+
+  private sendFrame(opcode: number, payload: Buffer): void {
+    if (this.closed || this.socket.destroyed) return;
+    this.socket.write(encodeWsFrame(opcode, payload, this.maskOutgoing));
+  }
+
+  private onData(d: Buffer): void {
+    this.buffer = this.buffer.length > 0 ? Buffer.concat([this.buffer, d]) : Buffer.from(d);
+    for (;;) {
+      const f = tryParseWsFrame(this.buffer);
+      if (!f) break;
+      this.buffer = Buffer.from(this.buffer.subarray(f.consumed));
+      this.handleFrame(f.fin, f.opcode, f.payload);
+      if (this.closed) break;
+    }
+  }
+
+  private handleFrame(fin: boolean, opcode: number, payload: Buffer): void {
+    if (opcode === 0x8) {
+      // Peer asked to close: echo and destroy.
+      this.sendFrame(0x8, payload.length >= 2 ? payload : Buffer.from([0x03, 0xe8]));
+      this.destroy();
+      return;
+    }
+    if (opcode === 0x9) {
+      this.sendFrame(0xa, payload); // ping -> pong
+      return;
+    }
+    if (opcode === 0xa) return; // pong
+    if (opcode === 0x0) {
+      // Continuation frame.
+      if (!this.fragmented) {
+        this.destroy();
+        return;
+      }
+      this.fragmented.chunks.push(payload);
+      if (fin) {
+        const msg = Buffer.concat(this.fragmented.chunks);
+        const originalOpcode = this.fragmented.opcode;
+        this.fragmented = null;
+        this.emitMessage(msg, originalOpcode);
+      }
+      return;
+    }
+    if (opcode === OP_TEXT || opcode === OP_BINARY) {
+      if (fin) {
+        this.emitMessage(payload, opcode);
+      } else {
+        this.fragmented = { opcode, chunks: [payload] };
+      }
+      return;
+    }
+    // Unknown/unsupported opcode -> protocol error close.
+    this.sendFrame(0x8, Buffer.from([0x03, 0xea]));
+    this.destroy();
+  }
+
+  private emitMessage(data: Buffer, opcode: number): void {
+    for (const cb of this.onMessageCbs) cb({ data, opcode });
+  }
+
+  private handleClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.emitCloseCallbacks();
+  }
+
+  /** Fire onClose callbacks exactly once (guarded by the closed flag). */
+  private emitCloseCallbacks(): void {
+    for (const cb of this.onCloseCbs) cb();
+  }
+}
+
+/**
+ * Parse exactly one complete WS message from the front of `bytes` (unmasking
+ * the payload). Returns null when more bytes are needed, when the first frame
+ * is a control/fragment/continuation frame, or when the buffer is empty.
+ * Used by proxy.ts to confirm a connect frame that arrived as upgrade early
+ * data (head) before the 101 handshake is answered.
+ */
+export function tryExtractFirstWsMessage(bytes: Buffer): { data: Buffer; opcode: number; consumed: number } | null {
+  if (!bytes || bytes.length === 0) return null;
+  let off = 0;
+  while (off < bytes.length) {
+    const f = tryParseWsFrame(bytes.subarray(off));
+    if (!f) return null; // incomplete frame — keep waiting
+    if (f.opcode === 0x8 || f.opcode === 0x0) return null; // close / continuation
+    if (f.opcode === 0x9 || f.opcode === 0xa) {
+      off += f.consumed;
+      continue; // ping/pong — skip, not the connect frame
+    }
+    if (!f.fin) return null; // fragmented connect frame unsupported
+    return { data: f.payload, opcode: f.opcode, consumed: off + f.consumed };
+  }
+  return null;
+}
+
+/**
+ * Await the first complete WS message on `endpoint` (used for the crypto:on
+ * data-plane first-frame key confirmation). Rejects after `timeoutMs` (pending
+ * upgrade DoS cap) or when the peer closes before speaking. The endpoint keeps
+ * its listener attached afterwards — callers rely on it being a no-op once
+ * settled (proxy.ts re-registers an uplink guard after confirmation).
+ */
+export function readFirstWsMessage(endpoint: WsEndpoint, timeoutMs: number): Promise<WsMessage> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(new Error('gateway: pending upgrade key confirmation timed out'));
+    }, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    endpoint.onMessage((msg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(msg);
+    });
+    endpoint.onClose(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('gateway: connection closed before key confirmation'));
+    });
+  });
+}
+
+interface ParsedFrame {
+  fin: boolean;
+  opcode: number;
+  payload: Buffer;
+  consumed: number;
+}
+
+/** Try to parse exactly one WS frame from the front of `buf`. */
+function tryParseWsFrame(buf: Buffer): ParsedFrame | null {
+  if (buf.length < 2) return null;
+  const b0 = buf[0];
+  const b1 = buf[1];
+  const fin = (b0 & 0x80) !== 0;
+  const opcode = b0 & 0x0f;
+  const masked = (b1 & 0x80) !== 0;
+  let len = b1 & 0x7f;
+  let offset = 2;
+  if (len === 126) {
+    if (buf.length < 4) return null;
+    len = buf.readUInt16BE(2);
+    offset = 4;
+  } else if (len === 127) {
+    if (buf.length < 10) return null;
+    const big = buf.readBigUInt64BE(2);
+    if (big > 0x7fffffff) {
+      throw new Error('gateway: WS frame too large');
+    }
+    len = Number(big);
+    offset = 10;
+  }
+  let maskKey: Buffer | null = null;
+  if (masked) {
+    if (buf.length < offset + 4) return null;
+    maskKey = buf.subarray(offset, offset + 4);
+    offset += 4;
+  }
+  if (buf.length < offset + len) return null;
+  const payload = Buffer.from(buf.subarray(offset, offset + len));
+  if (masked && maskKey) {
+    for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i & 3];
+  }
+  return { fin, opcode, payload, consumed: offset + len };
+}
+
+function encodeWsFrame(opcode: number, payload: Buffer, mask: boolean): Buffer {
+  const len = payload.length;
+  let header: Buffer;
+  if (len < 126) header = Buffer.alloc(2);
+  else if (len < 65536) header = Buffer.alloc(4);
+  else header = Buffer.alloc(10);
+  header[0] = 0x80 | opcode;
+  if (len < 126) {
+    header[1] = len;
+  } else if (len < 65536) {
+    header[1] = 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  if (mask) {
+    header[1] |= 0x80;
+    const maskKey = randomBytes(4);
+    const out = Buffer.alloc(len);
+    for (let i = 0; i < len; i++) out[i] = payload[i] ^ maskKey[i & 3];
+    return Buffer.concat([header, maskKey, out]);
+  }
+  return Buffer.concat([header, payload]);
+}

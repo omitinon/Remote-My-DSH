@@ -1,0 +1,202 @@
+// Gateway configuration: schema (schemastery) + validation. Mirrors PLAN.md §3/§7.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import z from '@deepseek-ai/schemastery';
+import yaml from 'js-yaml';
+import { PBKDF2_ITERATIONS_DEFAULT, PBKDF2_ITERATIONS_MIN } from './protocol/core.js';
+
+export interface AuditOptions {
+  /** Single audit log file cap in bytes before rotation (v8). */
+  maxBytes: number;
+  /** Number of rotated history files kept (audit.log.1 .. .N), 1..10. */
+  keep: number;
+}
+
+export interface GatewayConfig {
+  /**
+   * Master switch (settings panel "enabled" toggle). false = the gateway
+   * listener is not running; the rest of the config is retained on disk.
+   */
+  enabled: boolean;
+  /** Audit rotation policy (v8). */
+  audit: AuditOptions;
+  /** Login backoff ceiling in ms (PLAN.md §5.1, D14), default 5 min. */
+  maxBackoffMs: number;
+  /** Listen address; '::' dual-stack with 0.0.0.0 fallback on EADDRNOTAVAIL. */
+  host: string;
+  /** Gateway listen port. */
+  port: number;
+  /** 'off' | 'auto' (self-signed) | path to a real certificate bundle. */
+  tls: string;
+  /** 'auto' (yield only to real tls:path) | 'on' | 'off' (explicit downgrade). */
+  crypto: 'auto' | 'on' | 'off';
+  /** 'auto' (random 32B on first start) | custom passphrase. */
+  token: string;
+  /** 'browser+12h' | 'fixed:8h' — session lifetime policy. */
+  session: string;
+  /** 'off' | '4k' | '16k' frame padding. */
+  padding: 'off' | '4k' | '16k';
+  /** Optional IP allow-list (applied on the gateway itself). */
+  allowIps: string[];
+  /** PBKDF2 iterations; custom-passphrase mode must stay >= 100_000 (hard check). */
+  iterations: number;
+  /** Known reverse proxies whose X-Forwarded-For is trusted for rate limiting. */
+  knownProxy: string[];
+  /** Optional read-only control endpoint on 127.0.0.1 for `dsh-remote status`. */
+  controlPort: number | null;
+}
+
+export function defaultConfig(): GatewayConfig {
+  return {
+    enabled: true,
+    audit: { maxBytes: 10 * 1024 * 1024, keep: 3 },
+    maxBackoffMs: 300_000,
+    host: '::',
+    port: 3443,
+    tls: 'off',
+    crypto: 'auto',
+    token: 'auto',
+    session: 'browser+12h',
+    padding: 'off',
+    allowIps: [],
+    iterations: PBKDF2_ITERATIONS_DEFAULT,
+    knownProxy: [],
+    controlPort: null,
+  };
+}
+
+export const GatewaySchema = z.object({
+  enabled: z.boolean().default(true),
+  audit: z
+    .object({
+      maxBytes: z.natural().default(10 * 1024 * 1024),
+      keep: z.natural().default(3),
+    })
+    .default({ maxBytes: 10 * 1024 * 1024, keep: 3 }),
+  maxBackoffMs: z.natural().default(300_000),
+  host: z.string().default('::'),
+  port: z.natural().max(65535).default(3443),
+  tls: z.string().default('off'),
+  crypto: z.union([z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
+  token: z.string().default('auto'),
+  session: z.string().default('browser+12h'),
+  padding: z.union([z.const('off'), z.const('4k'), z.const('16k')]).default('off'),
+  allowIps: z.array(z.string()).default([]),
+  iterations: z.natural().default(PBKDF2_ITERATIONS_DEFAULT),
+  knownProxy: z.array(z.string()).default([]),
+  // schemastery 3.18 has no .nullable(); .required(false) marks null/undefined
+  // input as optional and .default(null) supplies the fallback value.
+  controlPort: z.natural().max(65535).required(false).default(null as unknown as number),
+});
+
+/** Parse + validate user config. Throws with a clear message on misconfig. */
+export function parseConfig(raw: unknown): GatewayConfig {
+  const cfg = GatewaySchema(raw as never) as GatewayConfig;
+  // schemastery 3.18 drops a missing key whose default is null; restore it so
+  // the parsed config matches defaultConfig() (controlPort: null).
+  if (cfg.controlPort === undefined) cfg.controlPort = null;
+  validateConfig(cfg);
+  return cfg;
+}
+
+export function validateConfig(cfg: GatewayConfig): void {
+  if (cfg.tls !== 'off' && cfg.tls !== 'auto' && !cfg.tls.trim()) {
+    throw new Error('gateway: tls must be "off", "auto", or a certificate file path');
+  }
+  if (!/^browser\+(\d+[hdms])$/.test(cfg.session) && !/^fixed:(\d+[hdms])$/.test(cfg.session)) {
+    throw new Error('gateway: session must be "browser+<dur>" or "fixed:<dur>" (e.g. browser+12h, fixed:8h)');
+  }
+  if (cfg.token !== 'auto' && cfg.iterations < PBKDF2_ITERATIONS_MIN) {
+    throw new Error(
+      `gateway: custom passphrase mode requires PBKDF2 iterations >= ${PBKDF2_ITERATIONS_MIN} ` +
+        `(got ${cfg.iterations}); refusing to start with a weak stretch`,
+    );
+  }
+  // Crypto decision (v7, D1): self-encryption yields only to a real TLS cert
+  // terminating at the gateway itself (tls: <path>). tls:auto self-signed and
+  // relay topologies keep crypto on.
+  if (cfg.crypto === 'off' && cfg.tls !== 'off' && cfg.tls !== 'auto') {
+    throw new Error('gateway: crypto: off with a real TLS cert is a redundant double-layer; set tls: off or crypto: auto');
+  }
+  if (cfg.padding !== 'off' && cfg.padding !== '4k' && cfg.padding !== '16k') {
+    throw new Error('gateway: padding must be off | 4k | 16k');
+  }
+  // Audit rotation sanity (v8): a positive file cap and a sane history count.
+  if (!cfg.audit || typeof cfg.audit !== 'object') {
+    throw new Error('gateway: audit must be an object with maxBytes and keep');
+  }
+  if (!Number.isFinite(cfg.audit.maxBytes) || cfg.audit.maxBytes <= 0) {
+    throw new Error('gateway: audit.maxBytes must be a positive number');
+  }
+  if (!Number.isInteger(cfg.audit.keep) || cfg.audit.keep < 1 || cfg.audit.keep > 10) {
+    throw new Error('gateway: audit.keep must be an integer in 1..10');
+  }
+  if (!Number.isFinite(cfg.maxBackoffMs) || cfg.maxBackoffMs <= 0) {
+    throw new Error('gateway: maxBackoffMs must be a positive number');
+  }
+}
+
+/** Effective crypto decision for the data plane (v7, D1). */
+export function cryptoEnabled(cfg: GatewayConfig): boolean {
+  if (cfg.crypto === 'off') return false;
+  if (cfg.crypto === 'on') return true;
+  // auto: yield only when a real cert (tls: path) terminates at the gateway.
+  return cfg.tls === 'off' || cfg.tls === 'auto';
+}
+
+/** padding: 'off' | '4k' | '16k' → block size in bytes (0 = off). */
+export function paddingBytes(cfg: GatewayConfig): number {
+  if (cfg.padding === '4k') return 4096;
+  if (cfg.padding === '16k') return 16384;
+  return 0;
+}
+
+export interface SessionPolicy {
+  /** fixed: true = fixed duration; false = browser session + grace. */
+  fixed: boolean;
+  /** Duration in ms (grace for browser mode, total for fixed mode). */
+  durationMs: number;
+}
+
+export function parseSessionPolicy(s: string): SessionPolicy {
+  const fixed = s.startsWith('fixed:');
+  const body = fixed ? s.slice(6) : s.slice(8);
+  const m = /^(\d+)([hdms])$/.exec(body);
+  if (!m) throw new Error(`gateway: bad session policy "${s}"`);
+  const mult = { h: 3600_000, d: 86400_000, m: 60_000, s: 1000 }[m[2]]!;
+  return { fixed, durationMs: Number(m[1]) * mult };
+}
+
+// --- gateway.yml file helpers (used by index.ts startup and the dsh-remote CLI) ----
+
+/** `$DSH_HOME/profiles/web`, defaulting to `~/.dsh/profiles/web`. */
+export function profileDir(): string {
+  const env = process.env.DSH_HOME;
+  if (env) return path.join(env, 'profiles', 'web');
+  return path.join(os.homedir(), '.dsh', 'profiles', 'web');
+}
+
+/** Path of the profile-level `gateway.yml` file. */
+export function gatewayConfigPath(): string {
+  return path.join(profileDir(), 'gateway.yml');
+}
+
+/**
+ * Read the `gateway:` section of `gateway.yml` and parse it against the schema.
+ * Returns null when the file or section is absent; throws on invalid content.
+ */
+export function loadGatewayConfigFile(): GatewayConfig | null {
+  const p = gatewayConfigPath();
+  if (!fs.existsSync(p)) return null;
+  const doc = yaml.load(fs.readFileSync(p, 'utf8')) as Record<string, unknown> | null;
+  if (!doc || typeof doc !== 'object' || doc.gateway == null) return null;
+  return parseConfig(doc.gateway);
+}
+
+/** Write `gateway.yml` with the gateway section (creates the profile dir). */
+export function saveGatewayConfigFile(cfg: GatewayConfig): void {
+  const p = gatewayConfigPath();
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, yaml.dump({ gateway: cfg }), 'utf8');
+}

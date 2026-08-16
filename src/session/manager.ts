@@ -1,0 +1,303 @@
+// SessionManager (PLAN.md §5.2/§6): in-memory Ks sessions. Keyed by a fresh
+// >=128-bit sessionId per login (anti fixation). Each session owns independent
+// direction subkeys (Ks_c2s / Ks_s2c, v7) and per-direction SeqState that
+// survives WS reconnects. Server-initiated key rotation pushes a `rot` frame
+// encrypted under the OLD key, then switches to Ks' = HKDF(Ks, server_random)
+// (chained, never back to k — v6) and keeps the old id + old c2s key for a
+// 5-minute grace for in-flight frames. A 30s sweeper expires sessions and a
+// 30s verifier-fingerprint watcher kills everything on token rotation.
+import type { webcrypto } from 'node:crypto';
+import * as core from '../protocol/core.js';
+import { DIR_C2S, DIR_S2C, SeqState } from '../protocol/core.js';
+import type { Audit } from '../auth/audit.js';
+import type { VerifierStore } from '../auth/verifier.js';
+import type { SessionPolicy } from '../config.js';
+
+const ROTATE_INTERVAL_MS = 24 * 60 * 60 * 1000; // server-initiated rotation every 24h
+const KEY_GRACE_MS = 5 * 60 * 1000; // in-flight frames tolerated after rotation
+const SWEEP_INTERVAL_MS = 30_000;
+
+export interface Session {
+  id: Uint8Array;
+  idB64: string;
+  /** Ks bytes; null in crypto:off sessions. */
+  ksBytes: Uint8Array | null;
+  dirKeys: { c2s: webcrypto.CryptoKey; s2c: webcrypto.CryptoKey } | null;
+  c2sSeq: SeqState;
+  s2cSeq: SeqState;
+  /** dsh_remote_session cookie value; guidance marker in crypto:on, identity in crypto:off. */
+  cookieValue: string | null;
+  createdAt: number;
+  expiresAt: number;
+  rotateAt: number;
+  parentId: string | null;
+  /** Old c2s key kept within the grace window after rotation. */
+  oldC2s: { key: webcrypto.CryptoKey; until: number } | null;
+}
+
+export interface SessionManagerOptions {
+  policy: SessionPolicy;
+  audit: Audit;
+  verifier: VerifierStore;
+  padding: number;
+}
+
+export interface CreateOptions {
+  cookieValue?: string;
+  parentId?: string;
+}
+
+export class SessionManager {
+  private sessions = new Map<string, Session>();
+  /** Old session ids kept during the rotation grace (in-flight frames). */
+  private aliases = new Map<string, { session: Session; until: number }>();
+  /** cookieValue -> idB64 (findByCookie index; crypto:off data-plane identity). */
+  private cookieIndex = new Map<string, string>();
+  private opts: SessionManagerOptions;
+  private sweeper: NodeJS.Timeout;
+  private fpTimer: NodeJS.Timeout;
+  private lastFingerprint = '';
+  private disposed = false;
+
+  constructor(opts: SessionManagerOptions) {
+    this.opts = opts;
+    this.sweeper = setInterval(() => this.sweep(), SWEEP_INTERVAL_MS);
+    this.fpTimer = setInterval(() => this.checkFingerprint(), SWEEP_INTERVAL_MS);
+    if (typeof this.sweeper.unref === 'function') this.sweeper.unref();
+    if (typeof this.fpTimer.unref === 'function') this.fpTimer.unref();
+    void opts.verifier.verifyFileFingerprint().then((f) => {
+      this.lastFingerprint = f;
+    });
+  }
+
+  /** Create a session. ksBytes null only for crypto:off (cookie identity). */
+  async create(id: Uint8Array, ksBytes: Uint8Array | null, opts2: CreateOptions = {}): Promise<Session> {
+    const idB64 = core.b64(id);
+    let dirKeys: Session['dirKeys'] = null;
+    if (ksBytes) {
+      const d = await core.deriveDirectionKeys(ksBytes);
+      dirKeys = {
+        c2s: await core.aesKeyFromBytes(d.c2s),
+        s2c: await core.aesKeyFromBytes(d.s2c),
+      };
+    }
+    const now = Date.now();
+    const session: Session = {
+      id,
+      idB64,
+      ksBytes,
+      dirKeys,
+      c2sSeq: new SeqState(),
+      s2cSeq: new SeqState(),
+      cookieValue: opts2.cookieValue ?? null,
+      createdAt: now,
+      expiresAt: now + this.opts.policy.durationMs,
+      rotateAt: now + ROTATE_INTERVAL_MS,
+      parentId: opts2.parentId ?? null,
+      oldC2s: null,
+    };
+    this.sessions.set(idB64, session);
+    if (session.cookieValue) this.cookieIndex.set(session.cookieValue, idB64);
+    return session;
+  }
+
+  /** Lookup by session id, also resolving old ids inside the rotation grace. */
+  get(idB64: string): Session | undefined {
+    const s = this.sessions.get(idB64);
+    if (s) return s;
+    const a = this.aliases.get(idB64);
+    if (a && a.until > Date.now()) return a.session;
+    if (a) this.aliases.delete(idB64);
+    return undefined;
+  }
+
+  /** Locate a session by its cookie value (crypto:off data plane identity). */
+  findByCookie(value: string): Session | undefined {
+    const id = this.cookieIndex.get(value);
+    if (!id) return undefined;
+    return this.sessions.get(id);
+  }
+
+  // --- data-plane helpers (v8) --------------------------------------------
+
+  /** Resolve the session owning a frame's header sessionId. Undefined means the
+   * session is unknown to the gateway (caller answers 401 so the client
+   * re-logs in; a gateway restart wipes all sessions, PLAN §5.2). */
+  sessionForFrame(frame: Uint8Array): Session | undefined {
+    if (!frame || frame.length < core.SESSION_ID_LEN) return undefined;
+    return this.get(core.b64(frame.slice(0, core.SESSION_ID_LEN)));
+  }
+
+  /** Number of live sessions (settings/status display). */
+  get activeCount(): number {
+    return this.sessions.size;
+  }
+
+  /** Kill a session and every child (resume) session bound to it. */
+  kill(idB64: string): boolean {
+    const s = this.sessions.get(idB64);
+    if (!s) return false;
+    for (const [id, child] of this.sessions) {
+      if (child.parentId === idB64) this.kill(id);
+    }
+    this.sessions.delete(idB64);
+    this.aliases.delete(idB64);
+    if (s.cookieValue) this.cookieIndex.delete(s.cookieValue);
+    return true;
+  }
+
+  killAll(reason = 'gateway'): void {
+    for (const id of [...this.sessions.keys()]) {
+      this.kill(id);
+      this.opts.audit.audit('info', 'session-close', { sessionId: id, reason });
+    }
+  }
+
+  /** Receiver-side seq gate; 'stale'|'dup'|'ahead' -> drop the connection (v6). */
+  checkFrame(session: Session, seq: number): 'ok' | 'dup' | 'stale' | 'ahead' {
+    return session.c2sSeq.check(seq);
+  }
+
+  acceptFrame(session: Session, seq: number): void {
+    session.c2sSeq.accept(seq);
+  }
+
+  /**
+   * Decrypt one c2s frame. Tries the current key, then the rotation-grace key.
+   * Returns null on MAC failure (caller disconnects the connection only, never
+   * the session — v6).
+   */
+  async tryDecryptC2s(
+    session: Session,
+    frame: Uint8Array,
+  ): Promise<{ seq: number; dir: number; payload: Uint8Array } | null> {
+    if (!session.dirKeys) return null;
+    try {
+      return await core.decodeFrame(session.dirKeys.c2s, frame);
+    } catch {
+      const old = session.oldC2s;
+      if (old && old.until > Date.now()) {
+        try {
+          return await core.decodeFrame(old.key, frame);
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+  }
+
+  /**
+   * Data-plane framing: returns the wire frames to send in order for `dir` —
+   * possibly a `rot` frame (old key, for s2c rotation) followed by the business
+   * frame (new key). Streaming callers write each entry as its own wire frame
+   * (each is u32 BE len ‖ AEAD frame on the carrier).
+   */
+  async sendFrameParts(session: Session, dir: number, payload: unknown): Promise<Uint8Array[]> {
+    const parts: Uint8Array[] = [];
+    if (dir === DIR_S2C && session.dirKeys && Date.now() >= session.rotateAt) {
+      parts.push(await this.rotate(session));
+    }
+    const keys = session.dirKeys;
+    if (!keys) throw new Error('gateway: cannot frame a crypto:off session');
+    const key = dir === DIR_C2S ? keys.c2s : keys.s2c;
+    const seqState = dir === DIR_C2S ? session.c2sSeq : session.s2cSeq;
+    parts.push(
+      await core.encodeFrame(key, session.id, dir, seqState.take(), core.jsonPayload(payload), this.opts.padding),
+    );
+    return parts;
+  }
+
+  /**
+   * Encode a payload frame for `dir`. For s2c, rotates the key first when the
+   * rotation deadline passed: the returned bytes are the `rot` frame (old key)
+   * concatenated with the business frame (new key), sent in order on the wire.
+   */
+  async sendFrame(session: Session, dir: number, payload: unknown): Promise<Uint8Array> {
+    const parts = await this.sendFrameParts(session, dir, payload);
+    if (parts.length === 1) return parts[0];
+    let total = 0;
+    for (const p of parts) total += p.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  }
+
+  /** Server-initiated key rotation (see module doc). Returns the rot frame. */
+  private async rotate(session: Session): Promise<Uint8Array> {
+    const keys = session.dirKeys;
+    if (!keys) throw new Error('gateway: cannot rotate a crypto:off session');
+    const serverRandom = core.randomBytes(32);
+    const newId = core.randomSessionId();
+    const newIdB64 = core.b64(newId);
+    const oldIdB64 = session.idB64;
+    const rotFrame = await core.encodeFrame(
+      keys.s2c,
+      session.id,
+      DIR_S2C,
+      session.s2cSeq.take(),
+      core.jsonPayload({ t: 'rot', v: 1, serverRandom: core.b64(serverRandom), newSessionId: newIdB64 }),
+      this.opts.padding,
+    );
+    // Grace: old id stays resolvable, old c2s key stays decryptable.
+    this.aliases.set(oldIdB64, { session, until: Date.now() + KEY_GRACE_MS });
+    const oldC2sKey = keys.c2s;
+    const newKs = await core.deriveRotatedKey(session.ksBytes as Uint8Array, serverRandom);
+    const dirs = await core.deriveDirectionKeys(newKs);
+    session.id = newId;
+    session.idB64 = newIdB64;
+    session.ksBytes = newKs;
+    session.dirKeys = {
+      c2s: await core.aesKeyFromBytes(dirs.c2s),
+      s2c: await core.aesKeyFromBytes(dirs.s2c),
+    };
+    session.oldC2s = { key: oldC2sKey, until: Date.now() + KEY_GRACE_MS };
+    session.rotateAt = Date.now() + ROTATE_INTERVAL_MS;
+    this.sessions.delete(oldIdB64);
+    this.sessions.set(newIdB64, session);
+    if (session.cookieValue) this.cookieIndex.set(session.cookieValue, newIdB64);
+    this.opts.audit.audit('info', 'rotate', { sessionId: newIdB64, from: oldIdB64 });
+    return rotFrame;
+  }
+
+  private sweep(): void {
+    const now = Date.now();
+    for (const [id, s] of [...this.sessions]) {
+      if (s.expiresAt <= now) {
+        this.kill(id);
+        this.opts.audit.audit('info', 'session-close', { sessionId: id, reason: 'expired' });
+      }
+    }
+    for (const [id, a] of [...this.aliases]) {
+      if (a.until <= now) this.aliases.delete(id);
+    }
+    for (const s of this.sessions.values()) {
+      if (s.oldC2s && s.oldC2s.until <= now) s.oldC2s = null;
+    }
+  }
+
+  private async checkFingerprint(): Promise<void> {
+    const fp = await this.opts.verifier.verifyFileFingerprint();
+    if (this.lastFingerprint && fp !== this.lastFingerprint) {
+      this.lastFingerprint = fp;
+      this.opts.audit.audit('warn', 'rotate', { reason: 'verifier-changed' });
+      this.killAll('token-rotated');
+    } else {
+      this.lastFingerprint = fp;
+    }
+  }
+
+  dispose(): void {
+    if (this.disposed) return;
+    this.disposed = true;
+    clearInterval(this.sweeper);
+    clearInterval(this.fpTimer);
+    this.sessions.clear();
+    this.aliases.clear();
+    this.cookieIndex.clear();
+  }
+}

@@ -14,6 +14,7 @@ import {
 } from './config-file.js';
 import { generateVerifier, removeVerifier } from './verifier-ops.js';
 import { printQr } from './qrcode.js';
+import { ensureSelfSigned, tlsDir } from '../server/tls.js';
 
 // --- command dispatch ------------------------------------------------------
 
@@ -43,7 +44,7 @@ export function printUsage(): void {
   dsh-remote token --rotate      轮换 token（新验证器落盘，旧会话全部失效）
   dsh-remote token --disable     禁用 token（删除验证器与 pepper，关闭网关认证入口）
   dsh-remote status              运行状态：监听地址、加密模式、会话策略、最近审计
-  dsh-remote ca                  导出根证书（tls: auto，阶段 3 提供）
+  dsh-remote ca                  导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装说明
   dsh-remote help                显示本帮助`);
 }
 
@@ -52,6 +53,11 @@ export function printUsage(): void {
 async function cmdEnable(): Promise<void> {
   await ensureProfileDir();
   const cfg = await loadConfigOrDefaults();
+
+  // Pin enabled: true up front (P1-2): after `token --disable` the file has
+  // enabled: false, and a start with enabled + token auto would silently
+  // auto-generate a fresh token and re-open the gateway (index.ts bootstrap).
+  cfg.enabled = true;
 
   let token: string;
   if (cfg.token !== 'auto') {
@@ -65,6 +71,9 @@ async function cmdEnable(): Promise<void> {
       );
     }
     token = cfg.token;
+    // Persist the re-enabled switch even in custom-passphrase mode (the else
+    // branch below already saves; without this the disk keeps enabled: false).
+    await saveGatewayConfigFile(cfg);
     console.log(`检测到自定义口令模式，沿用已配置口令（迭代数 ${cfg.iterations}）。`);
     console.log('  口令强度请自行保持；服务端启动时也会硬校验迭代数下限。');
   } else {
@@ -104,9 +113,14 @@ async function cmdToken(args: string[]): Promise<void> {
   if (disable) {
     await ensureProfileDir();
     await removeVerifier();
+    // Mirror the settings-panel disable semantics (index.ts token/disable):
+    // token -> 'auto' AND enabled -> false. Writing only token:'auto' would let
+    // the next start's enabled+auto bootstrap generate a fresh token and re-open
+    // the gateway (P1-2).
     cfg.token = 'auto';
+    cfg.enabled = false;
     await saveGatewayConfigFile(cfg);
-    console.log('令牌已禁用 (token: auto)');
+    console.log('令牌已禁用 (token: auto, enabled: false)');
     console.log('  验证器与 pepper 文件已删除，网关认证入口已关闭。');
     console.log('  如需重新启用，请运行 `dsh-remote enable`。');
     return;
@@ -191,10 +205,48 @@ async function printStatusFromConfig(cfg: GatewayConfig): Promise<void> {
 
 // --- ca --------------------------------------------------------------------
 
+/**
+ * `dsh-remote ca` (PLAN.md §7): export the tls:auto root CA for optional
+ * installation on the client. Prints the PEM to stdout and the on-disk path,
+ * plus install instructions and the §7 note that once installed TLS becomes a
+ * verifiable layer and the user may explicitly drop the self-encryption layer
+ * (crypto: off). If no pair exists yet, the self-signed pair is generated on
+ * the spot (the leaf is what the gateway would serve under tls:auto).
+ */
 async function cmdCa(): Promise<void> {
-  console.log('tls: auto 自签证书导出将在阶段 3 提供');
-  console.log('  `dsh-remote ca` 将导出根证书，供远程无中转访问时可选安装一次；');
-  console.log('  本期该命令仅为占位实现，不执行任何操作。');
+  await ensureProfileDir();
+  const cfg = await loadConfigOrDefaults();
+
+  const res = ensureSelfSigned(tlsDir());
+
+  console.log('DSH 远程网关 — 自签根证书导出（tls: auto）');
+  console.log('');
+  console.log(`证书文件: ${res.rootCaPath}`);
+  if (res.renewed) {
+    console.log('  本次新生成证书；若网关正在运行，需重启/热重载后新证书才对外生效。');
+  }
+  console.log('');
+  console.log(res.rootCaPem.trimEnd());
+  console.log('');
+
+  console.log('证书 SAN（浏览器按这些地址匹配，已覆盖本机访问地址）:');
+  for (const s of res.sans) console.log(`  ${s}`);
+  console.log('');
+
+  if (cfg.tls !== 'auto') {
+    console.log(`提示: 当前 gateway.yml 为 tls: ${cfg.tls}，不是 tls: auto。`);
+    console.log('  证书已就绪；改为 tls: auto 后网关即以自签 TLS 对外服务。');
+    console.log('');
+  }
+
+  console.log('安装到"受信任的根证书颁发机构"（一次性、可选，用于消除浏览器告警）:');
+  console.log('  Windows: 双击证书文件 -> 安装证书 -> 本地计算机 -> 手动选择存储区 -> "受信任的根证书颁发机构"；');
+  console.log('           或 Win+R 运行 certmgr.msc 手动导入。');
+  console.log('  macOS:   双击证书 -> 钥匙串访问 -> 系统 -> 证书 -> 信任 -> 选择"始终信任"。');
+  console.log('  Linux:   sudo cp <证书文件> /usr/local/share/ca-certificates/dsh-remote-ca.crt');
+  console.log('           && sudo update-ca-certificates');
+  console.log('');
+  console.log('安装后 TLS 成为可验证层（浏览器不再告警）；需要减层时再显式配置 crypto: off。');
 }
 
 // --- helpers ---------------------------------------------------------------

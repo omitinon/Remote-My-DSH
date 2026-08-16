@@ -15,16 +15,18 @@
 // the real method/path/headers, forwards to the inner server with loopback
 // Host/Origin, and streams the response back as u32 BE len ‖ AEAD 'res' frames
 // (single frame with done:true for small responses, chunked 'res' frames + a
-// 'close' frame for SSE/large bodies). WS upgrades land on the generic /api/ws
-// path: the first (connect) frame is decrypted to learn the real inner path
-// BEFORE the inner upgrade is attempted (v7 WS timing); the event stream is
-// re-emitted as u32 BE len ‖ AEAD 'evt' frames.
+// 'close' frame for SSE/large bodies). WS upgrades land on the generic /api/rpc
+// path (the client's WS_ENDPOINT; the v7 /api/ws alias still passes, cf.
+// transport.ts CARRIER_PATHS): the first (connect) frame is decrypted to learn
+// the real inner path BEFORE the inner upgrade is attempted (v7 WS timing); the
+// event stream is re-emitted as u32 BE len ‖ AEAD 'evt' frames.
 import http from 'node:http';
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http';
 import type { Duplex } from 'node:stream';
 import * as core from '../protocol/core.js';
 import { DIR_C2S, DIR_S2C, HEADER_LEN } from '../protocol/core.js';
 import type { Session, SessionManager } from '../session/manager.js';
+import type { Audit } from '../auth/audit.js';
 import {
   acceptWebSocket,
   openClientWebSocket,
@@ -65,6 +67,13 @@ export interface ProxyContext {
   innerPort: number;
   crypto: boolean;
   sessions: SessionManager;
+  /**
+   * Audit sink for §6 frame-error / upgrade-reject events. Deliberately
+   * optional: index.ts still constructs ProxyContext literals without it
+   * (integration task wires the real Audit instance in here); every emit site
+   * guards with `?.` so the proxy stays a pure seam when absent.
+   */
+  audit?: Audit;
 }
 
 export type AuthDecision = 'ok' | 'redirect' | 'deny';
@@ -154,10 +163,11 @@ export async function proxyRequest(
  * WS upgrade handling.
  *  - crypto:off: session cookie is the data-plane identity; valid -> raw tunnel
  *    to the inner targetPath, anything else destroys the socket (v7 §5.2).
- *  - crypto:on: the upgrade lands on the generic /api/ws path; the first WS
- *    message is the AEAD connect frame. The gateway decrypts it (header
- *    sessionId must resolve to a live session) and only then opens the inner
- *    upgrade to the real decrypted path (v7 WS timing: unauthenticated or
+ *  - crypto:on: the upgrade lands on the generic /api/rpc path (v8 carrier; the
+ *    v7 /api/ws alias is still accepted, see transport.ts CARRIER_PATHS); the
+ *    first WS message is the AEAD connect frame. The gateway decrypts it
+ *    (header sessionId must resolve to a live session) and only then opens the
+ *    inner upgrade to the real decrypted path (v7 WS timing: unauthenticated or
  *    undecryptable upgrades never touch the inner server). The event stream is
  *    re-encrypted as u32 BE len ‖ AEAD 'evt' frames (downlink-only carrier).
  */
@@ -172,6 +182,7 @@ export async function proxyUpgrade(
     if (!innerCtx.crypto) {
       const cookie = getCookie(req, SESSION_COOKIE);
       if (!cookie || !innerCtx.sessions.findByCookie(cookie)) {
+        innerCtx.audit?.audit('warn', 'upgrade-reject', { path: req.url ?? targetPath, reason: 'unauthorized' });
         rejectUpgrade(socket, 403, 'unauthorized');
         return;
       }
@@ -191,6 +202,7 @@ export async function proxyUpgrade(
     if (early) {
       const conf = await confirmConnectFrame(innerCtx, early.data);
       if (!conf.ok) {
+        innerCtx.audit?.audit('warn', 'upgrade-reject', { path: req.url ?? targetPath, reason: conf.reason });
         rejectUpgrade(socket, 403, conf.reason);
         return;
       }
@@ -206,11 +218,13 @@ export async function proxyUpgrade(
     try {
       connect = await readFirstWsMessage(outer, PENDING_UPGRADE_TIMEOUT_MS);
     } catch {
+      innerCtx.audit?.audit('warn', 'upgrade-reject', { path: req.url ?? targetPath, reason: 'connect-frame-timeout' });
       outer.close(1008);
       return;
     }
     const conf = await confirmConnectFrame(innerCtx, connect.data);
     if (!conf.ok) {
+      innerCtx.audit?.audit('warn', 'upgrade-reject', { path: req.url ?? targetPath, reason: conf.reason });
       outer.close(1008);
       return;
     }
@@ -321,12 +335,19 @@ async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessage, res:
   const decoded = await innerCtx.sessions.tryDecryptC2s(session, body);
   if (!decoded || decoded.dir !== DIR_C2S) {
     // MAC failure: connection-level only, the session survives (v6).
+    innerCtx.audit?.audit('warn', 'frame-error', { sessionId: session.idB64, reason: 'mac' });
     rejectRpc(res, 400, 'bad frame');
     return;
   }
   const verdict = innerCtx.sessions.checkFrame(session, decoded.seq);
   if (verdict !== 'ok') {
     // Replay / out-of-order / cross-reconnect replay — drop this request.
+    innerCtx.audit?.audit('warn', 'frame-error', {
+      sessionId: session.idB64,
+      reason: 'seq',
+      verdict, // 'dup' | 'stale' | 'ahead' — the seq gate's specific answer
+      seq: decoded.seq,
+    });
     rejectRpc(res, 409, 'stale frame');
     return;
   }
@@ -635,6 +656,15 @@ function rewriteHeaders(headers: IncomingHttpHeaders, innerPort: number): Record
   const out: Record<string, string | number> = {};
   for (const [k, v] of Object.entries(headers)) {
     if (v === undefined) continue;
+    const lk = k.toLowerCase();
+    if (lk === 'cookie') {
+      // The gateway's own session cookie never travels to the inner server —
+      // data-plane cookies belong inside the AEAD body (§5.2). Other cookies
+      // pass through unchanged.
+      const stripped = stripGatewayCookie(Array.isArray(v) ? v.join('; ') : String(v));
+      if (stripped !== undefined) out.cookie = stripped;
+      continue;
+    }
     out[k] = Array.isArray(v) ? v.join(', ') : v;
   }
   out.host = `127.0.0.1:${innerPort}`;
@@ -642,6 +672,17 @@ function rewriteHeaders(headers: IncomingHttpHeaders, innerPort: number): Record
     out.origin = `http://127.0.0.1:${innerPort}`;
   }
   return out;
+}
+
+/** Remove the gateway's own session cookie from a cookie header before it is
+ * forwarded to the inner server; every other cookie is kept. Returns undefined
+ * when nothing is left to forward. */
+function stripGatewayCookie(header: string): string | undefined {
+  const kept = header
+    .split(';')
+    .map((p) => p.trim())
+    .filter((p) => p.length > 0 && !p.toLowerCase().startsWith(`${SESSION_COOKIE}=`));
+  return kept.length > 0 ? kept.join('; ') : undefined;
 }
 
 function handleInnerResponse(innerRes: IncomingMessage, res: ServerResponse): void {

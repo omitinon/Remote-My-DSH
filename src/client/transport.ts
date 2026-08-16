@@ -26,9 +26,6 @@
 //  6. Fail-loud policy (risk 18): a session that stops authenticating routes
 //     to /login — never a silent plaintext fallback.
 //
-// The gateway's v7 index.html bootstrap script (src/web/bootstrap.js) is still
-// installed by the current server proxy during the transition; its marker
-// (globalThis.__origFetch) is respected here so the two never double-wrap.
 import {
   randomBytes,
   deriveDirectionKeys,
@@ -1061,10 +1058,10 @@ async function logout(origFetch, state) {
 // Install (called from the plugin apply): session probe + gated install.
 // ---------------------------------------------------------------------------
 export function installDataPlaneWrapper() {
-  // Transition guard: the v7 gateway still injects /remote/bootstrap.js which
-  // installs its own wrapper and marks __origFetch. Never double-wrap.
+  // Re-entrancy guard: this module is the only fetch/WebSocket wrapper today
+  // (v8 ships no injected bootstrap script), so a second install means the
+  // bundle was re-evaluated — returning here prevents double-wrapping.
   if (globalThis.__dshRemoteWrapped === true) return;
-  if (typeof globalThis.__origFetch === 'function') return;
 
   // Session probe (v8): sessionStorage Ks record = gateway session present.
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.

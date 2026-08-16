@@ -46,7 +46,7 @@ import { VerifierStore, verifierNonce } from './auth/verifier.js';
 import * as core from './protocol/core.js';
 import { Audit } from './auth/audit.js';
 import { RateLimiter } from './auth/ratelimit.js';
-import { ChallengeTable } from './auth/challenge.js';
+import { ChallengeTable, RateLimitedError } from './auth/challenge.js';
 import { SessionManager } from './session/manager.js';
 import { LoginHandler } from './auth/login.js';
 import {
@@ -83,6 +83,143 @@ interface RuntimeState {
   cfg: GatewayConfig;
   enabled: boolean;
   login: LoginHandler;
+}
+
+// --- allowIps matching (v8 D-grade: exact IP + CIDR, IPv4-mapped aware) ----
+//
+// The listen host is '::' dual-stack, so an IPv4 peer's socket address arrives
+// as `::ffff:x.x.x.x`. normalizeIp strips the mapped prefix so the configured
+// dotted-quad / CIDR entries match. X-Forwarded-For is never consulted here:
+// allowIps applies to the direct socket peer only (knownProxy is unrelated).
+
+function normalizeIp(ip: string): string {
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
+
+/** IPv4 dotted-quad -> 4 bytes; null on malformed input. */
+function ipv4Bytes(ip: string): Uint8Array | null {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return null;
+  const out = new Uint8Array(4);
+  for (let i = 0; i < 4; i++) {
+    const n = Number(parts[i]);
+    if (!/^\d{1,3}$/.test(parts[i]) || !Number.isInteger(n) || n < 0 || n > 255) return null;
+    out[i] = n;
+  }
+  return out;
+}
+
+/** IPv6 text (with optional trailing embedded IPv4, no zone id) -> 16 bytes. */
+function ipv6Bytes(ip: string): Uint8Array | null {
+  const addr = ip.split('%')[0];
+  if (addr.includes('.')) {
+    // Last group may be embedded IPv4 (e.g. ::ffff:192.0.2.1); expand it to
+    // two 16-bit groups only in the tail position.
+    const dot = addr.lastIndexOf(':');
+    const head = addr.slice(0, dot + 1);
+    const v4 = ipv4Bytes(addr.slice(dot + 1));
+    if (!v4) return null;
+    const tail = ((v4[0] << 8) | v4[1]) + ':' + (((v4[2] << 8) | v4[3]).toString(16));
+    return ipv6Bytes(head + tail);
+  }
+  const dbl = addr.indexOf('::');
+  let head = dbl >= 0 ? addr.slice(0, dbl) : addr;
+  let tail = dbl >= 0 ? addr.slice(dbl + 2) : '';
+  const parse = (seg: string): number[] | null => {
+    if (!seg) return [];
+    const parts = seg.split(':');
+    const out: number[] = [];
+    for (const p of parts) {
+      if (!/^[0-9a-fA-F]{1,4}$/.test(p)) return null;
+      out.push(parseInt(p, 16));
+    }
+    return out;
+  };
+  const h = parse(head);
+  const t = parse(tail);
+  if (!h || !t) return null;
+  if (dbl < 0) {
+    if (h.length !== 8) return null;
+  } else if (h.length + t.length > 8) {
+    return null;
+  }
+  while (h.length + t.length < 8) h.push(0); // fill the :: gap with zeros
+  const groups = [...h, ...t];
+  if (groups.length !== 8) return null;
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 8; i++) {
+    out[i * 2] = (groups[i] >> 8) & 0xff;
+    out[i * 2 + 1] = groups[i] & 0xff;
+  }
+  return out;
+}
+
+function ipBytes(ip: string): Uint8Array | null {
+  const fam = net.isIP(ip);
+  if (fam === 4) return ipv4Bytes(ip);
+  if (fam === 6) return ipv6Bytes(ip);
+  return null;
+}
+
+interface AllowEntry {
+  bytes: Uint8Array;
+  prefix: number;
+}
+
+/** Parse the allowIps list once; throws (fail-loud) on any invalid entry. */
+function compileAllowIps(entries: string[]): AllowEntry[] {
+  const out: AllowEntry[] = [];
+  for (const raw of entries) {
+    const entry = raw.trim();
+    if (!entry) continue;
+    const slash = entry.lastIndexOf('/');
+    if (slash < 0) {
+      const ip = normalizeIp(entry);
+      const bytes = ipBytes(ip);
+      if (!bytes) throw new Error(`gateway: allowIps 含非 IP 条目 "${entry}"`);
+      out.push({ bytes, prefix: bytes.length === 4 ? 32 : 128 });
+      continue;
+    }
+    const addr = normalizeIp(entry.slice(0, slash).trim());
+    const prefixStr = entry.slice(slash + 1).trim();
+    const fam = net.isIP(addr);
+    const bytes = ipBytes(addr);
+    if (!bytes || fam === 0) {
+      throw new Error(`gateway: allowIps CIDR "${entry}" 地址无效`);
+    }
+    const prefix = Number(prefixStr);
+    const maxBits = fam === 4 ? 32 : 128;
+    if (!Number.isInteger(prefix) || prefix < 0 || prefix > maxBits) {
+      throw new Error(`gateway: allowIps CIDR "${entry}" 前缀长度无效（IPv${fam === 4 ? 4 : 6} 范围为 0..${maxBits}）`);
+    }
+    out.push({ bytes, prefix });
+  }
+  return out;
+}
+
+/** Compare a prefix-worth of mask bytes between network and candidate. */
+function prefixMatch(net: Uint8Array, prefix: number, ip: Uint8Array): boolean {
+  if (net.length !== ip.length) return false;
+  const full = prefix >> 3;
+  for (let i = 0; i < full; i++) if (net[i] !== ip[i]) return false;
+  const rem = prefix & 7;
+  if (rem === 0) return true;
+  const mask = (0xff << (8 - rem)) & 0xff;
+  return (net[full] & mask) === (ip[full] & mask);
+}
+
+/** Does the (already raw-socket) IP satisfy the allowIps list? Empty list = allow all. */
+function allowIpAllowed(entries: string[], ip: string): boolean {
+  if (entries.length === 0) return true;
+  // normalizeIp is idempotent; clientIp() already normalized, this keeps
+  // direct callers (tests / future reuse) safe against the mapped form.
+  const bytes = ipBytes(normalizeIp(ip));
+  if (!bytes) return false; // unparseable peer (e.g. 'unknown') -> deny
+  const compiled = compileAllowIps(entries); // fail-loud on broken config
+  for (const e of compiled) {
+    if (prefixMatch(e.bytes, e.prefix, bytes)) return true;
+  }
+  return false;
 }
 
 export async function apply(ctx: Context): Promise<void> {
@@ -141,8 +278,13 @@ export async function apply(ctx: Context): Promise<void> {
     });
 
   let state: RuntimeState = { cfg, enabled: cfg.enabled, login: makeLogin(cfg) };
+  // Fail-loud: invalid allowIps entries (bad IP or CIDR) must not silently
+  // allow/deny everything at runtime — refuse to start (config validation
+  // style matches validateConfig).
+  compileAllowIps(cfg.allowIps);
   let gatewayServer: http.Server | null = null;
   let controlServer: http.Server | null = null;
+  let lastControlPort: number | null = null;
   let lastBound: { host: string; port: number } | null = null;
 
   /** Push non-listener config into the shared runtime objects (new sessions). */
@@ -176,8 +318,10 @@ export async function apply(ctx: Context): Promise<void> {
   }
 
   // --- small http helpers ---------------------------------------------------
+  /** Socket peer address, with the IPv4-mapped `::ffff:` prefix normalized away
+   *  so dual-stack '::' listeners can be matched against dotted-quad allowIps. */
   function clientIp(req: IncomingMessage): string {
-    return req.socket.remoteAddress ?? 'unknown';
+    return normalizeIp(req.socket.remoteAddress ?? 'unknown');
   }
 
   function writeJson(res: ServerResponse, status: number, data: unknown): void {
@@ -247,12 +391,7 @@ export async function apply(ctx: Context): Promise<void> {
   }
 
   function activeSessionCount(manager: SessionManager): number {
-    try {
-      const inner = (manager as unknown as { sessions: Map<string, unknown> }).sessions;
-      return inner ? inner.size : 0;
-    } catch {
-      return 0;
-    }
+    return manager.activeCount;
   }
 
   function auditTailLines(maxLines: number): Array<{ ts: number; level: string; event: string }> {
@@ -341,7 +480,7 @@ export async function apply(ctx: Context): Promise<void> {
   }
 
   function buildGatewayServer(c: GatewayConfig): http.Server {
-    const tls = resolveTlsOptions(c); // tls:auto throws -> fail-loud (stage 3)
+    const tls = resolveTlsOptions(c); // tls:auto self-signs (stage 3, SANs cover access IPs); failures remain fail-loud
     const handler = (req: IncomingMessage, res: ServerResponse): void => {
       void handleRequest(req, res);
     };
@@ -437,8 +576,9 @@ export async function apply(ctx: Context): Promise<void> {
     const listenerChange =
       next.port !== prev.cfg.port ||
       next.tls !== prev.cfg.tls ||
-      next.crypto !== prev.cfg.crypto ||
-      next.padding !== prev.cfg.padding;
+      next.crypto !== prev.cfg.crypto;
+    // Fail-loud: reject invalid allowIps/CIDR entries before persisting.
+    compileAllowIps(next.allowIps);
     saveGatewayConfigFile(next);
 
     if (!next.enabled) {
@@ -472,15 +612,21 @@ export async function apply(ctx: Context): Promise<void> {
   }
 
   function refreshControl(c: GatewayConfig): void {
-    if (c.controlPort != null) {
-      if (!controlServer) startControl(c.controlPort);
-    } else if (controlServer) {
+    // null or 0 => control endpoint off (0 is a well-known "disabled" value).
+    const port = c.controlPort != null && c.controlPort > 0 ? c.controlPort : null;
+    if (port === lastControlPort) return; // no change
+    // Change (incl. 0/null -> off): close the old listener first, then bind
+    // the new value. Control port edits now take effect at runtime.
+    if (controlServer) {
       void closeServer(controlServer);
       controlServer = null;
     }
+    lastControlPort = port;
+    if (port != null) startControl(port);
   }
 
   function startControl(port: number): void {
+    lastControlPort = port;
     const ctl = http.createServer((req, res) => {
       const pathname = (req.url ?? '/').split('?')[0];
       if (req.method === 'GET' && pathname === '/status') {
@@ -517,7 +663,7 @@ export async function apply(ctx: Context): Promise<void> {
           res.end('gateway disabled');
           return;
         }
-        if (c.allowIps.length > 0 && !c.allowIps.includes(clientIp(req))) {
+        if (!allowIpAllowed(c.allowIps, clientIp(req))) {
           res.writeHead(
             403,
             secureResponseHeaders({ 'content-type': 'text/plain' }),
@@ -576,6 +722,28 @@ export async function apply(ctx: Context): Promise<void> {
         }
         await proxyRequest(proxyCtx, req, res);
       } catch (err) {
+        if (err instanceof RateLimitedError) {
+          // Challenge table full (login-params): a client-side retryable
+          // condition, not a gateway fault — 429 + Retry-After, not 502.
+          audit.audit('warn', 'ratelimit', { reason: 'challenge-table-full' });
+          try {
+            if (!res.headersSent) {
+              res.writeHead(
+                429,
+                secureResponseHeaders({
+                  'content-type': 'application/json; charset=utf-8',
+                  'retry-after': String(Math.ceil(core.CHALLENGE_TTL_MS / 1000)),
+                }),
+              );
+              res.end(JSON.stringify({ ok: false, error: 'rate-limited' }));
+            } else {
+              res.end();
+            }
+          } catch {
+            // response already torn down
+          }
+          return;
+        }
         logger.warn('gateway request error: %s', (err as Error).message);
         try {
           if (!res.headersSent) {
@@ -604,7 +772,7 @@ export async function apply(ctx: Context): Promise<void> {
         socket.destroy();
         return;
       }
-      if (c.allowIps.length > 0 && !c.allowIps.includes(clientIp(req))) {
+      if (!allowIpAllowed(c.allowIps, clientIp(req))) {
         socket.destroy();
         return;
       }
@@ -874,7 +1042,7 @@ export async function apply(ctx: Context): Promise<void> {
     await startGateway();
     if (firstEnable) logAccess(cfg, lastBound!);
   }
-  if (state.cfg.controlPort != null) startControl(state.cfg.controlPort);
+  refreshControl(state.cfg); // starts control endpoint when a valid port is set
 }
 
 export default { name, inject, apply };

@@ -1,11 +1,16 @@
 // TLS stage implementation (PLAN.md §3/§8 stage 3): 'off' -> plain http;
-// a cert path -> https with the PEM files loaded. 'auto' (self-signed) is
-// deferred to stage 3 — TODO: generate a self-signed cert with SANs covering
-// the actual access IP/host. Fail-loud: refusing to start with tls:auto is
-// better than silently serving plaintext.
+// a cert path -> https with the PEM files loaded. 'auto' ensures the
+// self-signed root CA + leaf pair (src/server/selfsigned.ts) exists in the
+// profile dir (<profile>/tls, sibling of gateway.yml) and serves it. Failures
+// stay fail-loud, matching the original tls:auto contract.
 import fs from 'node:fs';
 import path from 'node:path';
+import { profileDir } from '../config.js';
 import type { GatewayConfig } from '../config.js';
+import { ensureSelfSigned } from './selfsigned.js';
+
+export type { SelfSignedResult, SanSet } from './selfsigned.js';
+export { probeSans, generateSelfSignedTls, ensureSelfSigned } from './selfsigned.js';
 
 export interface TlsResolution {
   https: boolean;
@@ -15,14 +20,22 @@ export interface TlsResolution {
   };
 }
 
+/** Profile tls directory: <profile>/tls (sibling of gateway.yml). */
+export function tlsDir(): string {
+  return path.join(profileDir(), 'tls');
+}
+
+/**
+ * Resolve key/cert PEM content from a tls config value.
+ * tls:'auto' ensures the self-signed pair exists (generating it on first use
+ * or on expiry / SAN drift), then returns it. Function signature is stable —
+ * src/index.ts depends on it.
+ */
 export function resolveTlsOptions(cfg: GatewayConfig): TlsResolution {
   if (cfg.tls === 'off') return { https: false };
   if (cfg.tls === 'auto') {
-    // TODO(stage 3): generate a self-signed certificate + dsh-remote ca export.
-    throw new Error(
-      'gateway: tls:auto (self-signed) is not implemented yet (stage 3); ' +
-        'use tls: off or point tls at a PEM key/cert bundle',
-    );
+    const res = ensureSelfSigned(tlsDir());
+    return { https: true, options: { key: res.keyPem, cert: res.certPem } };
   }
   const { key, cert } = readKeyCert(cfg.tls);
   return { https: true, options: { key, cert } };

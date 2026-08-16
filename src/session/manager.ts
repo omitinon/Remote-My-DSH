@@ -56,7 +56,11 @@ export class SessionManager {
   private opts: SessionManagerOptions;
   private sweeper: NodeJS.Timeout;
   private fpTimer: NodeJS.Timeout;
-  private lastFingerprint = '';
+  // null = baseline not established yet. The manager is constructed before
+  // writeVerifier on first run / verifier re-provision, so the first fuzzy
+  // fingerprint read could be the empty-file digest; the first sweep cycle
+  // must only establish the baseline, never compare (and kill) against it.
+  private lastFingerprint: string | null = null;
   private disposed = false;
 
   constructor(opts: SessionManagerOptions) {
@@ -65,9 +69,9 @@ export class SessionManager {
     this.fpTimer = setInterval(() => this.checkFingerprint(), SWEEP_INTERVAL_MS);
     if (typeof this.sweeper.unref === 'function') this.sweeper.unref();
     if (typeof this.fpTimer.unref === 'function') this.fpTimer.unref();
-    void opts.verifier.verifyFileFingerprint().then((f) => {
-      this.lastFingerprint = f;
-    });
+    // Baseline is established lazily on the first checkFingerprint cycle, so a
+    // verifier file written after this constructor can never be mistaken for a
+    // rotation (which would kill every session created in the first 30s).
   }
 
   /** Create a session. ksBytes null only for crypto:off (cookie identity). */
@@ -282,12 +286,18 @@ export class SessionManager {
 
   private async checkFingerprint(): Promise<void> {
     const fp = await this.opts.verifier.verifyFileFingerprint();
-    if (this.lastFingerprint && fp !== this.lastFingerprint) {
+    if (this.lastFingerprint === null) {
+      // First cycle after construction: establish the baseline only. The
+      // manager may have been built before the verifier file was written
+      // (first run / missing-file re-provision), and the first observed
+      // digest (possibly the empty-file digest) must never kill sessions.
+      this.lastFingerprint = fp;
+      return;
+    }
+    if (fp !== this.lastFingerprint) {
       this.lastFingerprint = fp;
       this.opts.audit.audit('warn', 'rotate', { reason: 'verifier-changed' });
       this.killAll('token-rotated');
-    } else {
-      this.lastFingerprint = fp;
     }
   }
 

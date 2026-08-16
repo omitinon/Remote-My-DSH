@@ -17,3 +17,5 @@ import './config.test.js';
 import './verifier.test.js';
 import './challenge.test.js';
 import './ratelimit.test.js';
+import './tls.test.js';
+import './integration.test.js';

@@ -194,9 +194,17 @@ export function loadGatewayConfigFile(): GatewayConfig | null {
   return parseConfig(doc.gateway);
 }
 
-/** Write `gateway.yml` with the gateway section (creates the profile dir). */
+/** Write `gateway.yml` with the gateway section (creates the profile dir).
+ * The file holds the plaintext access token, so the mode is tightened to 0600
+ * (best effort — on Windows chmod is a no-op and ignored). */
 export function saveGatewayConfigFile(cfg: GatewayConfig): void {
   const p = gatewayConfigPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, yaml.dump({ gateway: cfg }), 'utf8');
+  try {
+    fs.chmodSync(p, 0o600);
+  } catch {
+    // Windows: the posix-style mode is not enforced; never fail a write over
+    // a hardening step.
+  }
 }

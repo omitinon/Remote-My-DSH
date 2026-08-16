@@ -33,6 +33,7 @@ import { probeSeam } from './server/seam.js';
 import {
   cryptoEnabled,
   defaultConfig,
+  effectiveIterations,
   loadGatewayConfigFile,
   paddingBytes,
   parseConfig,
@@ -61,22 +62,17 @@ export const name = '@dsh1/dsh-remote-gateway';
 export const inject = ['webServer'];
 
 const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
-const PROTOCOL_CORE_SRC = path.join(
-  path.dirname(fileURLToPath(import.meta.url)),
-  'protocol',
-  'core.js',
-);
 const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'web');
 
 // Whitelisted browser assets served from lib/web (paths follow login.html's
-// actual references; lib/protocol/core.js is mapped onto /protocol/core.js so
-// login.js's `import '../protocol/core.js'` resolves, plus an alias).
+// actual references). The login page bundle (inline protocol core + noble
+// engine) and the login KDF worker are produced by the build scripts.
 const WEB_FILES: Record<string, { file: string; type: string }> = {
   '/remote/login.html': { file: 'login.html', type: 'text/html; charset=utf-8' },
-  '/remote/login.js': { file: 'login.js', type: 'text/javascript; charset=utf-8' },
+  '/remote/login.bundle.js': { file: 'login.bundle.js', type: 'text/javascript; charset=utf-8' },
+  '/remote/login-worker.js': { file: 'login-worker.js', type: 'text/javascript; charset=utf-8' },
   '/remote/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
   '/remote/tokens.css': { file: 'tokens.css', type: 'text/css; charset=utf-8' },
-  '/remote/protocol-core.js': { file: 'core.js', type: 'text/javascript; charset=utf-8' },
 };
 
 interface RuntimeState {
@@ -382,7 +378,7 @@ export async function apply(ctx: Context): Promise<void> {
       writeJson(res, 404, { ok: false, error: 'not-found' });
       return;
     }
-    const file = entry.file === 'core.js' ? PROTOCOL_CORE_SRC : path.join(WEB_DIR, entry.file);
+    const file = path.join(WEB_DIR, entry.file);
     serveFile(res, file, entry.type);
   }
 
@@ -711,10 +707,6 @@ export async function apply(ctx: Context): Promise<void> {
           serveRemoteAsset(res, pathname);
           return;
         }
-        if (pathname === '/protocol/core.js') {
-          serveFile(res, PROTOCOL_CORE_SRC, 'text/javascript; charset=utf-8');
-          return;
-        }
         // Everything else (data plane, /api/remote-gateway/* proxied to the
         // inner webServer, static reverse proxy, SPA) -> proxy seam.
         const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
@@ -917,6 +909,11 @@ export async function apply(ctx: Context): Promise<void> {
   async function handleEnable(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const prev = state;
     const next = { ...prev.cfg };
+    // Effective KDF tier (v9 D25): token still reads 'auto' here, so a random
+    // 32B token mode picks the TOKEN tier (100k); a custom passphrase keeps the
+    // configured cfg.iterations. Must be evaluated before next.token is swapped
+    // to the generated random string (effectiveIterations keys on token === 'auto').
+    const iterations = effectiveIterations(next);
     let token: string;
     if (next.token === 'auto') {
       token = core.b64(core.randomBytes(32));
@@ -939,7 +936,7 @@ export async function apply(ctx: Context): Promise<void> {
       // iterations changed and a verifier already exists.
       const existing = await verifier.load();
       if (freshToken || !existing || next.iterations !== existing.iterations) {
-        await writeVerifier(verifier, token, next.iterations);
+        await writeVerifier(verifier, token, iterations);
       }
       next.enabled = true;
       const r = await applyConfig(next);
@@ -962,7 +959,7 @@ export async function apply(ctx: Context): Promise<void> {
       saveGatewayConfigFile(prev.cfg);
       if (prev.cfg.token !== 'auto') {
         try {
-          await writeVerifier(verifier, prev.cfg.token, prev.cfg.iterations);
+          await writeVerifier(verifier, prev.cfg.token, effectiveIterations(prev.cfg));
         } catch {
           // ignore restore failure; the config rollback is authoritative
         }
@@ -977,7 +974,11 @@ export async function apply(ctx: Context): Promise<void> {
     const prev = state;
     const next = { ...prev.cfg, token: core.b64(core.randomBytes(32)) };
     try {
-      await writeVerifier(verifier, next.token, next.iterations);
+      // Rotation always issues a fresh random 32B token — no dictionary attack
+      // surface, so it uses the TOKEN tier (100k) regardless of cfg.iterations
+      // (effectiveIterations cannot express this: cfg.token is already a random
+      // string here, not 'auto').
+      await writeVerifier(verifier, next.token, core.PBKDF2_ITERATIONS_TOKEN);
       saveGatewayConfigFile(next);
       syncManagerOpts(next);
       state = { cfg: next, enabled: prev.enabled, login: makeLogin(next) };
@@ -1032,10 +1033,11 @@ export async function apply(ctx: Context): Promise<void> {
     if (cfg.token === 'auto') {
       // Enabled without a real token (e.g. hand-written gateway.yml): bootstrap
       // a fresh one so the gateway never runs without credentials.
+      const iterations = effectiveIterations(cfg); // token still 'auto' → TOKEN tier (100k)
       const fresh = { ...cfg, token: core.b64(core.randomBytes(32)) };
       cfg = fresh;
       saveGatewayConfigFile(fresh);
-      await writeVerifier(verifier, fresh.token, fresh.iterations);
+      await writeVerifier(verifier, fresh.token, iterations);
       state = { cfg: fresh, enabled: true, login: makeLogin(fresh) };
       logger.info('remote-gateway: enabled with no token — generated a new one');
     } else {
@@ -1044,7 +1046,7 @@ export async function apply(ctx: Context): Promise<void> {
         // Verifier/pepper missing (e.g. user deleted the files): regenerate
         // from the configured token so the gateway stays usable.
         logger.warn('verifier file missing — regenerating from the configured token');
-        await writeVerifier(verifier, cfg.token, cfg.iterations);
+        await writeVerifier(verifier, cfg.token, effectiveIterations(cfg));
       }
     }
     await startGateway();

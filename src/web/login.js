@@ -14,13 +14,17 @@
 // system-following light/dark theme (body[data-ds-dark-theme] + colorScheme,
 // official ThemePresenter mechanism), zh/en copy with zh fallback.
 //
-// NOTE — module path: this file imports the protocol core as
-// '../protocol/core.js', which a browser resolves (relative to /remote/login.js)
-// as /protocol/core.js. The gateway must serve that same-origin file (build
-// output lib/protocol/core.js, shared verbatim with bootstrap.js).
+// NOTE — build/runtime topology (Wave 2): this file is bundled by
+// scripts/build-login.mjs into lib/web/login.bundle.js, which inlines the
+// protocol core, the noble engine (browser-engine.js) and every noble module
+// reachable from it. login.html references /remote/login.bundle.js; the page
+// no longer depends on a separately served /protocol/core.js. The PBKDF2
+// stretch runs in a dedicated one-shot worker (src/web/login-worker.js →
+// lib/web/login-worker.js, served at /remote/login-worker.js); the engine
+// import below is the main-thread fallback used when the Worker API is
+// unavailable or the worker times out.
 import {
   randomBytes,
-  pbkdf2,
   deriveProofKey,
   generateEcdhKeyPair,
   ecdhSecret,
@@ -35,15 +39,12 @@ import {
   PBKDF2_ITERATIONS_DEFAULT,
   DIR_S2C,
 } from '../protocol/core.js';
-
-// --- Secure Contexts probe (P0, must run before any crypto call) ------------
-// http://<LAN-IP>:<port> (non-loopback, plaintext) is NOT a secure context per
-// the Secure Contexts spec: window.crypto.subtle is unavailable there, which
-// breaks the whole WebCrypto login handshake (PBKDF2/ECDH/AES-GCM) and the
-// data-plane AEAD. Probed here at module load, before any crypto use; when
-// unavailable we refuse to start the login flow and show remediation instead
-// of a silent dead end.
-const subtleAvailable = !!(globalThis.crypto && globalThis.crypto.subtle);
+// Main-thread PBKDF2 fallback (see workerPbkdf2 below). Imported directly
+// from the noble engine — never via core.js's engine() selector (that path
+// branches on `typeof window`; in a browser it is fine here, but the worker
+// side must not use it). esbuild de-duplicates this module with the one the
+// core's dynamic import resolves to, so noble is inlined exactly once.
+import { pbkdf2 as pbkdf2Engine } from '../protocol/engines/browser-engine.js';
 
 const SESSION_KEY = 'dsh_remote_ks';
 const IDB_NAME = 'dsh-remote';
@@ -80,17 +81,6 @@ const I18N = {
     errIncomplete: '登录响应不完整。',
     errConf: '会话建立失败。',
     errGeneric: '登录失败，请重试。',
-    // Secure Contexts gate (P0): shown instead of the login form when
-    // window.crypto.subtle is unavailable (plaintext non-loopback origin).
-    cryptoBlockTitle: '当前页面环境无法执行加密登录',
-    cryptoBlockDesc:
-      '浏览器只在本机回环地址（localhost）或 HTTPS 页面中启用 WebCrypto 加密。当前地址无法执行登录，请改用以下任一方式：',
-    cryptoBlockLocal: '本机访问：使用 http://localhost:{port}（回环地址为安全上下文，可直接登录）',
-    cryptoBlockTls:
-      '局域网/远程访问：先在网关配置中开启 TLS（tls: auto 自签证书，或 tls: <证书路径>），再访问 https://<网关IP>:{port}。' +
-      'HTTPS 即使使用自签证书也是安全上下文；自签证书首次访问需在浏览器中点击「继续访问」一次。',
-    cryptoBlockOff:
-      '说明：即使配置 crypto: off（数据面明文），登录握手本身仍依赖 WebCrypto，因此上述地址下 crypto: off 也无法登录。',
   },
   en: {
     title: 'DSH Remote Gateway · Sign in',
@@ -121,17 +111,6 @@ const I18N = {
     errIncomplete: 'Incomplete sign-in response.',
     errConf: 'Could not establish the session.',
     errGeneric: 'Sign-in failed. Please try again.',
-    // Secure Contexts gate (P0): shown instead of the login form when
-    // window.crypto.subtle is unavailable (plaintext non-loopback origin).
-    cryptoBlockTitle: 'Encrypted sign-in is unavailable on this page',
-    cryptoBlockDesc:
-      'Browsers enable WebCrypto only on localhost (loopback) or HTTPS pages. Sign-in cannot proceed on this address. Use one of the following instead:',
-    cryptoBlockLocal: 'On this machine: open http://localhost:{port} (loopback is a secure context)',
-    cryptoBlockTls:
-      'LAN / remote access: enable TLS in the gateway config first (tls: auto self-signed, or tls: <cert path>), then open https://<gateway-ip>:{port}. ' +
-      'HTTPS is a secure context even with a self-signed certificate; click "Continue" once when the browser warns about it.',
-    cryptoBlockOff:
-      'Note: even with crypto: off (plaintext data plane), the sign-in handshake itself still requires WebCrypto, so it cannot work on this address either.',
   },
 };
 
@@ -288,6 +267,70 @@ async function loadParams() {
   }
 }
 
+// --- PBKDF2 via a one-shot Web Worker (Wave 2) -------------------------------
+// The 600k-iteration token stretch (or the 300k passphrase floor) blocks the
+// main thread for a noticeable time in pure JS; run it in a dedicated worker.
+// URL contract: the gateway maps lib/web/login-worker.js to /remote/login-worker.js.
+// The worker imports pbkdf2 directly from browser-engine.js (noble) — it never
+// touches core.js's engine() selector, which would pick node-engine.js in a
+// window-less worker and explode on import('node:crypto').
+const LOGIN_WORKER_URL = '/remote/login-worker.js';
+const WORKER_TIMEOUT_MS = 10_000; // no reply in 10s → fall back to main thread
+
+let workerRequestId = 0;
+
+/**
+ * PBKDF2-SHA256 off the main thread with a main-thread fallback.
+ * @param {Uint8Array} password
+ * @param {Uint8Array} salt
+ * @param {number} iterations
+ * @returns {Promise<Uint8Array>}
+ */
+function workerPbkdf2(password, salt, iterations) {
+  return new Promise((resolve) => {
+    let worker;
+    try {
+      worker = new Worker(LOGIN_WORKER_URL, { type: 'module' });
+    } catch (err) {
+      // Worker unavailable (CSP block, platform without Worker): the engine is
+      // already inlined in this bundle — just run it on the main thread.
+      console.warn('[dsh-remote] Worker unavailable, PBKDF2 on the main thread:', err);
+      resolve(pbkdf2Engine(password, salt, iterations));
+      return;
+    }
+    const id = ++workerRequestId;
+    let settled = false;
+    const settle = (out) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try { worker.terminate(); } catch { /* already gone */ }
+      resolve(out);
+    };
+    const timer = setTimeout(() => {
+      // Timeout guard: terminate and recompute on the main thread rather than
+      // leaving the login hanging.
+      settle(pbkdf2Engine(password, salt, iterations));
+    }, WORKER_TIMEOUT_MS);
+    worker.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.id !== id) return; // stale message — ignore
+      if (msg.ok === true && msg.out) {
+        settle(msg.out);
+      } else {
+        // Worker reported an error — fall back to the main-thread engine.
+        console.warn('[dsh-remote] login worker failed, PBKDF2 on the main thread:', msg.error);
+        settle(pbkdf2Engine(password, salt, iterations));
+      }
+    };
+    worker.onerror = (ev) => {
+      console.warn('[dsh-remote] login worker error, PBKDF2 on the main thread:', ev && ev.message);
+      settle(pbkdf2Engine(password, salt, iterations));
+    };
+    worker.postMessage({ id, password, salt, iterations });
+  });
+}
+
 // --- login submission -------------------------------------------------------
 async function doLogin(token, remember) {
   const salt = unb64(params.salt);
@@ -295,7 +338,7 @@ async function doLogin(token, remember) {
   const iterations = Number(params.iterations) || PBKDF2_ITERATIONS_DEFAULT;
 
   // 1. Proof-of-token: k + kp; k itself never participates in AEAD.
-  const k = await pbkdf2(new TextEncoder().encode(token), salt, iterations);
+  const k = await workerPbkdf2(new TextEncoder().encode(token), salt, iterations);
   const kp = await deriveProofKey(k);
   const kpKey = await aeadKeyFromBytes(kp);
 
@@ -421,8 +464,6 @@ async function doLogin(token, remember) {
 // --- form wiring ------------------------------------------------------------
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
-  // P0 gate: crypto.subtle unavailable → the flow never started; stay inert.
-  if (!subtleAvailable) return;
   clearError();
 
   if (loadFailed || !params) {
@@ -454,33 +495,5 @@ form.addEventListener('submit', async (ev) => {
   }
 });
 
-// --- Secure Contexts gate: start the login flow only when WebCrypto works ---
-// Fail-loud (P0): with crypto.subtle unavailable the login handshake cannot
-// run, so we never fetch /remote/login-params and never accept a submit. The
-// #crypto-block section (already filled by the data-i18n pass above) is shown
-// with the port placeholder resolved; the "verify the address" notice below it
-// stays visible. No session, cookie or plaintext fallback is attempted.
-function showCryptoBlock() {
-  console.error(
-    '[dsh-remote] WebCrypto (window.crypto.subtle) is unavailable — this origin is not a secure context. ' +
-      'On this machine use http://localhost:' + (location.port || '') + '; for LAN/remote access enable TLS and open https://<IP>:' + (location.port || '') + '.',
-  );
-  const block = document.getElementById('crypto-block');
-  if (block) {
-    // The static data-i18n copy already rendered above; only resolve {port}.
-    for (const el of block.querySelectorAll('[data-i18n]')) {
-      const key = el.getAttribute('data-i18n');
-      const text = t[key];
-      if (typeof text === 'string') el.textContent = text.split('{port}').join(location.port || '');
-    }
-    block.hidden = false;
-  }
-  // Never start the login flow (no params fetch, form stays inert).
-}
-
 // Start.
-if (subtleAvailable) {
-  loadParams();
-} else {
-  showCryptoBlock();
-}
+loadParams();

@@ -19,8 +19,13 @@ import {
   gatewayConfigPath,
   loadGatewayConfigFile,
   saveGatewayConfigFile,
+  effectiveIterations,
 } from '../src/config.ts';
-import { PBKDF2_ITERATIONS_DEFAULT, PBKDF2_ITERATIONS_MIN } from '../src/protocol/core.js';
+import {
+  PBKDF2_ITERATIONS_DEFAULT,
+  PBKDF2_ITERATIONS_MIN,
+  PBKDF2_ITERATIONS_TOKEN,
+} from '../src/protocol/core.js';
 
 // ---------------------------------------------------------------------------
 // 1. defaults
@@ -97,6 +102,29 @@ test('weak iterations: token:"auto" may use low iterations; boundary PBKDF2_ITER
   assert.doesNotThrow(() => parseConfig({ token: 'mypass', iterations: 1_000_000 }));
   // default token 'auto' always passes regardless of provided iterations
   assert.doesNotThrow(() => parseConfig({ token: 'auto', iterations: 500 }));
+});
+
+// ---------------------------------------------------------------------------
+// 3b. effectiveIterations (v9 D25: random-token mode -> TOKEN tier)
+// ---------------------------------------------------------------------------
+
+test('effectiveIterations: random-token mode (token:"auto") -> TOKEN tier (100k)', () => {
+  assert.equal(effectiveIterations(defaultConfig()), PBKDF2_ITERATIONS_TOKEN);
+  assert.equal(effectiveIterations(parseConfig({})), PBKDF2_ITERATIONS_TOKEN);
+  // even an explicitly configured high iterations value is ignored in
+  // random-token mode — the 32B random token has no dictionary attack surface
+  assert.equal(effectiveIterations(parseConfig({ token: 'auto', iterations: 1_000_000 })), PBKDF2_ITERATIONS_TOKEN);
+  assert.equal(effectiveIterations(parseConfig({ token: 'auto', iterations: 0 })), PBKDF2_ITERATIONS_TOKEN);
+});
+
+test('effectiveIterations: custom passphrase -> configured cfg.iterations', () => {
+  assert.equal(effectiveIterations({ ...defaultConfig(), token: 'mypass' }), PBKDF2_ITERATIONS_DEFAULT);
+  assert.equal(effectiveIterations(parseConfig({ token: 'mypass', iterations: 400_000 })), 400_000);
+  assert.equal(
+    effectiveIterations(parseConfig({ token: 'mypass', iterations: PBKDF2_ITERATIONS_MIN })),
+    PBKDF2_ITERATIONS_MIN,
+  );
+  assert.equal(effectiveIterations(parseConfig({ token: 'mypass', iterations: 1_000_000 })), 1_000_000);
 });
 
 // ---------------------------------------------------------------------------

@@ -30,9 +30,10 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-web.mjs && node scripts/build-client.mjs && node scripts/build-login.mjs",
+    "build": "tsc -p tsconfig.json && node scripts/copy-web.mjs && node scripts/build-client.mjs && node scripts/build-login.mjs && node scripts/build-worker.mjs",
     "build:client": "node scripts/build-client.mjs",
     "build:login": "node scripts/build-login.mjs",
+    "build:worker": "node scripts/build-worker.mjs",
     "test": "node --test tests/",
     "test:protocol": "node --test tests/protocol.test.js"
   },

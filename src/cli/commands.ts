@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import * as core from '../protocol/core.js';
-import { cryptoEnabled, parseSessionPolicy, type GatewayConfig } from '../config.js';
+import { cryptoEnabled, effectiveIterations, parseSessionPolicy, type GatewayConfig } from '../config.js';
 import {
   ensureProfileDir,
   loadConfigOrDefaults,
@@ -59,6 +59,12 @@ async function cmdEnable(): Promise<void> {
   // auto-generate a fresh token and re-open the gateway (index.ts bootstrap).
   cfg.enabled = true;
 
+  // Effective KDF tier (v9 D25): cfg.token still reads 'auto' in random-token
+  // mode → TOKEN tier (100k); custom passphrase → configured cfg.iterations.
+  // Must be taken before cfg.token is replaced by the generated random string
+  // (effectiveIterations keys on token === 'auto').
+  const iterations = effectiveIterations(cfg);
+
   let token: string;
   if (cfg.token !== 'auto') {
     // Custom passphrase mode (D9): keep the configured phrase. It must stay
@@ -83,7 +89,7 @@ async function cmdEnable(): Promise<void> {
     await saveGatewayConfigFile(cfg);
   }
 
-  await generateVerifier(token, cfg.iterations);
+  await generateVerifier(token, iterations);
 
   const scheme = cfg.tls !== 'off' ? 'https' : 'http';
   console.log('网关已启用');
@@ -134,7 +140,9 @@ async function cmdToken(args: string[]): Promise<void> {
     const token = core.b64(core.randomBytes(32));
     cfg.token = token;
     await saveGatewayConfigFile(cfg);
-    await generateVerifier(token, cfg.iterations);
+    // Rotation always issues a fresh random 32B token → TOKEN tier (100k),
+    // regardless of cfg.iterations (same rule as the gateway token/rotate).
+    await generateVerifier(token, core.PBKDF2_ITERATIONS_TOKEN);
     console.log('令牌已轮换');
     console.log(`  新令牌:  ${token}`);
     console.log('  旧会话将在下次请求时全部失效（网关验证器指纹监视会杀死全部活跃会话）。');

@@ -32,7 +32,9 @@ import panelCss from './panel.css';
 import { installDataPlaneWrapper, setPadding } from './transport.js';
 
 const PLUGIN_ID = '@dsh1/dsh-remote-gateway';
-const PBKDF2_ITERATIONS_MIN = 100_000;
+// Front-end mirror of PBKDF2_ITERATIONS_MIN (src/protocol/core.js) — the v9
+// hard floor for custom-passphrase mode, raised from 100k to 300k.
+const PBKDF2_ITERATIONS_MIN = 300_000;
 
 const API_STATE = '/api/remote-gateway/state';
 const API_CONFIG = '/api/remote-gateway/config';
@@ -124,11 +126,11 @@ const zh = {
   'config.knownProxy': '已知反向代理',
   'config.knownProxyHint': '逗号分隔的代理地址，其 X-Forwarded-For 用于限流',
   'config.iterations': 'PBKDF2 迭代数',
-  'config.iterationsHint': '自定义口令模式必须 ≥ 100,000',
+  'config.iterationsHint': '自定义口令模式必须 ≥ 300,000',
   'config.save': '保存配置',
   'config.saving': '保存中…',
   'config.saved': '配置已保存。',
-  'config.iterationsError': 'PBKDF2 迭代数必须 ≥ 100,000。',
+  'config.iterationsError': 'PBKDF2 迭代数必须 ≥ 300,000。',
   'config.reloaded': '监听器已热重载（端口 / TLS / 加密 / 填充变更已生效）。',
   'config.reloadFailed': '配置保存失败，已自动回滚到之前的配置。',
   'config.sessionsKilled': '加密或 TLS 模式已切换，所有会话已被终止，需要重新登录。',
@@ -189,11 +191,11 @@ const en = {
   'config.knownProxy': 'Known reverse proxies',
   'config.knownProxyHint': 'Comma-separated proxy addresses trusted for X-Forwarded-For rate limiting',
   'config.iterations': 'PBKDF2 iterations',
-  'config.iterationsHint': 'Must be ≥ 100,000 in custom-passphrase mode',
+  'config.iterationsHint': 'Must be ≥ 300,000 in custom-passphrase mode',
   'config.save': 'Save configuration',
   'config.saving': 'Saving…',
   'config.saved': 'Configuration saved.',
-  'config.iterationsError': 'PBKDF2 iterations must be ≥ 100,000.',
+  'config.iterationsError': 'PBKDF2 iterations must be ≥ 300,000.',
   'config.reloaded': 'Listener hot-reloaded (port / TLS / encryption / padding changes are live).',
   'config.reloadFailed': 'Configuration save failed and was rolled back.',
   'config.sessionsKilled': 'Encryption or TLS mode changed: all sessions were terminated, sign in again.',
@@ -483,7 +485,7 @@ function RemoteAccessPanel() {
   const saveConfig = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!cfg || !form || busy) return;
-    // Hard validation before submit: PBKDF2 iterations must be >= 100k.
+    // Hard validation before submit: PBKDF2 iterations must be >= 300k.
     const iterations = parseInt(form.iterations, 10);
     if (!Number.isFinite(iterations) || iterations < PBKDF2_ITERATIONS_MIN) {
       setNotice({ kind: 'error', text: t('config.iterationsError') });

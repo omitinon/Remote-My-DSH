@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import z from '@deepseek-ai/schemastery';
 import yaml from 'js-yaml';
-import { PBKDF2_ITERATIONS_DEFAULT, PBKDF2_ITERATIONS_MIN } from './protocol/core.js';
+import { PBKDF2_ITERATIONS_DEFAULT, PBKDF2_ITERATIONS_MIN, PBKDF2_ITERATIONS_TOKEN } from './protocol/core.js';
 
 export interface AuditOptions {
   /** Single audit log file cap in bytes before rotation (v8). */
@@ -39,7 +39,7 @@ export interface GatewayConfig {
   padding: 'off' | '4k' | '16k';
   /** Optional IP allow-list (applied on the gateway itself). */
   allowIps: string[];
-  /** PBKDF2 iterations; custom-passphrase mode must stay >= 100_000 (hard check). */
+  /** PBKDF2 iterations; custom-passphrase mode must stay >= 300_000 (hard check). */
   iterations: number;
   /** Known reverse proxies whose X-Forwarded-For is trusted for rate limiting. */
   knownProxy: string[];
@@ -135,6 +135,21 @@ export function validateConfig(cfg: GatewayConfig): void {
   if (!Number.isFinite(cfg.maxBackoffMs) || cfg.maxBackoffMs <= 0) {
     throw new Error('gateway: maxBackoffMs must be a positive number');
   }
+}
+
+/**
+ * Effective PBKDF2 iteration count for a given config (v9, D25).
+ * - Random-token mode (token === 'auto', a 32B random token has no dictionary
+ *   attack surface): TOKEN tier (100k) — a sufficient stretch that keeps the
+ *   pure-JS PBKDF2 fast.
+ * - Custom-passphrase mode: the configured cfg.iterations (default 600k; the
+ *   >= 300k floor is guaranteed by validateConfig).
+ * Callers that have already materialised a fresh random token into cfg.token
+ * must evaluate this helper *before* the swap (or use PBKDF2_ITERATIONS_TOKEN
+ * directly for unconditional random-token generation like token/rotate).
+ */
+export function effectiveIterations(cfg: GatewayConfig): number {
+  return cfg.token === 'auto' ? PBKDF2_ITERATIONS_TOKEN : cfg.iterations;
 }
 
 /** Effective crypto decision for the data plane (v7, D1). */

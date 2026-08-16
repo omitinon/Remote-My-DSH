@@ -671,9 +671,33 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
     assert.equal(r.status, 200);
     assert.ok(r.json.salt && r.json.challenge && r.json.preSessionId && r.json.serverPub);
     assert.equal(r.json.cryptoOff, false);
-    assert.equal(r.json.iterations, TEST_ITERATIONS);
+    // bootEnv boots token:'auto' -> the gateway bootstraps a random 32B token,
+    // so the verifier is stretched at the TOKEN tier (v9 D25), not cfg.iterations.
+    assert.equal(r.json.iterations, core.PBKDF2_ITERATIONS_TOKEN);
     assert.equal(core.unb64(r.json.challenge).length, 32);
     assert.equal(core.unb64(r.json.serverPub).length, 65);
+  });
+
+  test('custom-passphrase mode: params.iterations = cfg.iterations; login round-trip', async () => {
+    const passphrase = 'a-strong-test-passphrase';
+    const passEnv = await bootEnv({
+      crypto: 'on',
+      extra: { token: passphrase, iterations: 300_000 },
+    });
+    try {
+      const passGw = `http://127.0.0.1:${passEnv.gwPort}`;
+      const r = await httpJson(passGw, '/remote/login-params');
+      assert.equal(r.status, 200);
+      assert.equal(r.json.iterations, 300_000, 'passphrase mode advertises the configured iterations');
+      // The client derives k with params.iterations; the gateway verifier was
+      // written with the same tier — the full round-trip proves all three
+      // (derive / verifier / params) agree.
+      const lg = await login(passGw, passphrase);
+      assert.equal(lg.res.status, 200);
+      assert.equal(lg.res.json.ok, true);
+    } finally {
+      await passEnv.close();
+    }
   });
 
   test('POST /login returns a verifiable Ks conf frame + HttpOnly cookie', async () => {

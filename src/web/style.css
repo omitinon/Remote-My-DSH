@@ -176,32 +176,6 @@ button.primary:disabled {
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
 }
 
-/* P0 Secure Contexts gate: blocks the login flow when window.crypto.subtle is
- * unavailable (plaintext non-loopback origin). Built on DSW alias state tokens
- * only — same treatment as .error, no hand-rolled palette. */
-.crypto-block {
-  color: var(--dsw-alias-state-error-primary);
-  background: var(--dsw-alias-state-error-tertiary);
-  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, transparent);
-}
-
-.crypto-block-title {
-  font-weight: 600;
-  margin-bottom: 6px;
-}
-
-.crypto-block-desc {
-  margin-bottom: 8px;
-}
-
-.crypto-block-list {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
 .success {
   color: var(--dsw-alias-state-success-primary);
   background: var(--dsw-alias-state-success-tertiary);

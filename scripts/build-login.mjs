@@ -1,15 +1,18 @@
 // Build the login page bundle (src/web/login.js + protocol core + noble) into
 // lib/web/login.bundle.js with esbuild (PLAN.md v9 §3 / v8 ⑧).
 //
-// Wave 1 contract: login.html still references /remote/login.js (the wave 2
-// behavior rework flips it to login.bundle.js); this script only proves the
-// bundle build chain works. The bundle inlines the protocol core, the noble
-// engine (browser-engine.js) and every noble module reachable from it; the
-// node-engine branch of core.js's engine selector is also inlined (esbuild
-// resolves the relative dynamic import) but its `import('node:crypto')` is
-// marked external so the browser bundle never fails to resolve it — that
-// branch is dead code at runtime (`typeof window !== 'undefined'` picks the
-// noble engine).
+// Current contract (wave 2): login.html references /remote/login.bundle.js;
+// the login KDF worker is built separately by build-worker.mjs into
+// lib/web/login-worker.js (/remote/login-worker.js). This bundle inlines the
+// protocol core, the noble engine (browser-engine.js) and every noble module
+// reachable from it — one copy, de-duplicated with the main-thread PBKDF2
+// fallback import (src/web/login.js imports browser-engine.js directly, which
+// esbuild resolves to the same module the core's engine selector dynamic-
+// imports). The node-engine branch of core.js's engine selector is also
+// inlined (esbuild resolves the relative dynamic import) but its
+// `import('node:crypto')` is marked external so the browser bundle never
+// fails to resolve it — that branch is dead code at runtime
+// (`typeof window !== 'undefined'` picks the noble engine).
 import { build } from 'esbuild';
 import { mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';

@@ -717,7 +717,7 @@ export async function apply(ctx: Context): Promise<void> {
         }
         // Everything else (data plane, /api/remote-gateway/* proxied to the
         // inner webServer, static reverse proxy, SPA) -> proxy seam.
-        const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions };
+        const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
         const decision = decideAuth(req, proxyCtx, pathname);
         if (decision === 'deny') {
           writeJson(res, 401, { ok: false, error: 'unauthorized' });
@@ -784,7 +784,7 @@ export async function apply(ctx: Context): Promise<void> {
         socket.destroy();
         return;
       }
-      const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions };
+      const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
       if (decideAuth(req, proxyCtx, pathname) !== 'ok') {
         socket.destroy(); // unauthenticated upgrade: never touch the inner layer
         return;

@@ -68,10 +68,10 @@ export interface ProxyContext {
   crypto: boolean;
   sessions: SessionManager;
   /**
-   * Audit sink for §6 frame-error / upgrade-reject events. Deliberately
-   * optional: index.ts still constructs ProxyContext literals without it
-   * (integration task wires the real Audit instance in here); every emit site
-   * guards with `?.` so the proxy stays a pure seam when absent.
+   * Audit sink for §6 frame-error / upgrade-reject events. Optional so the
+   * proxy stays a pure seam when absent; index.ts wires the real Audit
+   * instance into both request and upgrade contexts. Every emit site guards
+   * with `?.` for the absent case.
    */
   audit?: Audit;
 }

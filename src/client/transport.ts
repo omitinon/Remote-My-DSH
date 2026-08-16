@@ -1153,16 +1153,6 @@ export function installDataPlaneWrapper() {
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.
   const rec = readSession();
   const hasPotentialSession = !!(rec && rec.v === 1 && typeof rec.sessionId === 'string' && typeof rec.ks === 'string');
-  // IndexedDB "remember this device" also implies a gateway session.
-  if (!hasPotentialSession) {
-    // The presence probe is sync; the IDB read is async. If there is no
-    // sessionStorage record we still need to check IDB, which is async — so
-    // treat this tab as needing a boot, and only skip the boot when we know
-    // neither source has a key. We cannot know synchronously for IDB, so a
-    // lightweight async probe decides. To keep the gate correct either way,
-    // install the gated wrappers only when a record exists; the IDB path runs
-    // a silent async boot that installs real wrappers if a key is found.
-  }
 
   const origFetch = globalThis.fetch.bind(globalThis);
   const OrigWebSocket = globalThis.WebSocket;

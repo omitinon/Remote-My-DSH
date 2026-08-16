@@ -1,0 +1,48 @@
+# =============================================================================
+# DSH 远程网关 — 场景模板：内网直连（默认零步骤）
+# 对齐 PLAN.md §7「公司大内网（半可信）」示例；与 src/config.ts 全部默认值一致。
+#
+# 用法：
+#   1. 复制为 <profile>/gateway.yml
+#      （<profile> = $DSH_HOME/profiles/web，默认 ~/.dsh/profiles/web；
+#        DSH 设置面板「远程访问」分区读写的是同一文件，二选一即可）
+#   2. 重启 DSH 后 `dsh-remote enable` 启用（或 DSH 设置→远程访问面板启用）
+#
+# 零步骤语义（重要，P0 平台限制）：
+#   - 本机 http://localhost:3443 零安装零配置即可登录：回环地址是浏览器安全
+#     上下文，WebCrypto 可用，登录握手与数据面加密全部工作。
+#   - 局域网内其它设备经非回环 IP 明文 HTTP（如 http://192.168.1.5:3443）访问时，
+#     浏览器按 Secure Contexts 规范禁用 WebCrypto（crypto.subtle 不可用），
+#     登录页会显示「当前页面环境无法执行加密登录」的引导——这是平台限制而非 bug。
+#     局域网/远程访问必须先开 TLS，见 examples/gateway-ipv6.yml（tls: auto）。
+# =============================================================================
+
+gateway:
+  # 主开关：false = 网关不监听、拒绝远程访问（配置保留在盘上）
+  enabled: true
+
+  # 监听地址：'::' 双栈（IPv4 + IPv6），IPv6 不可用时自动回退 0.0.0.0
+  host: '::'
+
+  # 监听端口（内层 dsh web 固定绑 127.0.0.1:<webServer.port>，网关是唯一对外入口）
+  port: 3443
+
+  # 内网场景不开 TLS —— 数据面自加密（crypto）已覆盖被动嗅探/DPI/日志
+  tls: off
+
+  # crypto: auto —— 自加密默认开启；仅 tls:<证书路径>（真证书在网关自身终结）才让位。
+  # 本模板 tls: off，实际生效值 = 开启。
+  crypto: auto
+
+  # token: auto —— 首次启动自动生成 32B 随机令牌，仅打印一次（附二维码）；
+  # 之后用 `dsh-remote token` 查看 / `dsh-remote token --rotate` 轮换。
+  token: auto
+
+  # 会话策略：浏览器使用期 + 12h 宽限；也可用 fixed:8h 固定时长（8h/8m/8s）
+  session: browser+12h
+
+  # --- 以下均为可选加固项，按需取消注释 --------------------------------
+  # allowIps:                 # IP 白名单：精确 IP 或 CIDR，作用于网关直接对端
+  #   - 192.168.1.0/24
+  # padding: off              # 帧填充：off | 4k | 16k（抹平长度/时序元数据）
+  # iterations: 600000        # PBKDF2 迭代数；自定义口令模式必须 >= 100000

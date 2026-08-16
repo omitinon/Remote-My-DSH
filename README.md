@@ -1,0 +1,209 @@
+# DSH 远程网关（@dsh1/dsh-remote-gateway）
+
+为 DeepSeek Harness 的 Web UI（`dsh --profile web`）提供远程访问的网关插件：随 DSH 安装、随 DSH 启停、在 DSH 设置界面内提供配置入口。穿透工具（FRP 等）只解决"通"，本插件解决"安全 + 认证 + 会话 + 审计 + 移动端适配"这最后一公里。
+
+覆盖场景：内网直连（零步骤）、公司大内网（半可信）、家庭 IPv6 外出访问、有中转服务器 + 域名的公网访问。
+
+## 特性
+
+- **挑战-应答认证，token 永不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，绝不写入网络链路或落盘。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
+- **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 AES-GCM 加密；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。
+- **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
+- **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 12h 宽限"（可配固定时长）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换，token 轮换/禁用立即杀全部活跃会话。
+- **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
+- **设置面板 + CLI**：DSH 设置内"远程访问"分区（DSH 设计系统外观、明暗主题跟随系统、zh/en 文案）与 `dsh-remote` 命令行共用同一份 `gateway.yml`，行为一致。
+- **DSH 设计令牌 UI**：登录页与设置面板使用 DSH 官方设计令牌（tokens.css），中性字标，手机适配（单列居中、44px 触控目标）。
+- **单 token 管理员制**：访问凭据为单一管理令牌（多 token 多人分发列为后续演进）。
+
+## 安装与启用
+
+本地安装为主（分发策略，见"发布"一节）。以 tarball 为例：
+
+```bash
+# 1. 构建并打包（产出 <包名>.tgz）
+npm run build
+npm pack
+
+# 2. 安装到 DSH web profile（pnpm 装入 $DSH_HOME/profiles/web，默认 ~/.dsh/profiles/web）
+dsh plugin --profile web add <上一步的 .tgz 路径>
+
+# 3. 在 profile 的 cordis.patch.yml 中插入插件行（挂载）
+#    <profile>/cordis.patch.yml 追加：
+#    - id: remote-gateway
+#      name: '@dsh1/dsh-remote-gateway'
+```
+
+也可用本地目录 / file: 依赖方式安装（`dsh plugin add` 支持任意包名）。之后：
+
+```bash
+# 4. 启动 DSH（插件 seam-probe 通过后随 DSH 加载）
+dsh --profile web
+
+# 5. 启用网关：CLI 或设置面板二选一
+dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
+```
+
+首次启用自动生成 32B 随机 token、验证器与 pepper，并打印访问地址与二维码。注意：在默认 `token: auto` 模式下，`dsh-remote enable` **每次运行都会生成新的随机 token**（无沿用分支，重复执行等于轮换）；自定义口令模式（`token` 设为口令）则沿用已配置口令——详见 CLI 一节。
+
+> **Windows 防火墙**：首次监听局域网口会触发系统防火墙询问——OS 强制行为，插件无法代码绕过，请放行一次（属"零步骤"承诺的唯一例外）。
+
+## 默认场景（P0 平台限制，务必先读）
+
+- **默认零步骤 = 本机 `http://localhost:3443`**：回环地址是浏览器安全上下文，WebCrypto 可用，登录与数据面加密全部工作，零安装零配置。
+- **局域网 / 远程访问必须先开 TLS**（非回环 IP 明文 HTTP 无法登录，见下）：
+  - `tls: auto` 自签证书：`dsh-remote ca` 导出根证书可选安装（安装后浏览器无告警）；不安装根证书则首次访问点一次"继续访问"，加密功能仍然完整可用——HTTPS 本身就是安全上下文。
+  - 或 `tls: <证书路径>` 使用真证书（如 Let's Encrypt）。
+- **真机验证结论（P0）**：非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`）下，浏览器按 Secure Contexts 规范禁用 WebCrypto（`window.crypto.subtle` 不可用），登录握手与数据面均无法工作。登录页已做 fail-loud 引导：显示"当前页面环境无法执行加密登录"并给出两条解决路径（本机回环 / 开 TLS）。**这是平台限制，不是 bug**；且即使配置 `crypto: off`（数据面明文），登录握手本身仍依赖 WebCrypto，该地址下同样无法登录。
+
+## 访问流程
+
+1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。
+2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 默认存 sessionStorage，非导出 CryptoKey）。
+3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 cookie 授权明文反代。
+4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 持久化到 IndexedDB，浏览器重开可恢复会话；多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。
+
+> **"记住此设备"剩余风险（risk 17）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接**调用**（非导出只防"偷"不防"用"）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
+
+## CLI
+
+`dsh-remote` 随包安装为伴侣二进制（全局 bin 或 `npx dsh-remote`）。DSH 命令行无第三方扩展点（web-startup 私有解析，外来参数直接报错），故 CLI 以独立二进制提供；若上游未来提供扩展点再迁回 `dsh remote`。
+
+| 命令 | 说明 |
+|---|---|
+| `dsh-remote enable` | 一键启用：写入 gateway.yml、生成验证器、打印访问地址与二维码；默认 `token: auto` 模式下**每次运行都生成新的随机 token**（自定义口令模式沿用口令） |
+| `dsh-remote token` | 查看当前 token |
+| `dsh-remote token --rotate` | 轮换 token（新验证器落盘，旧会话全部失效） |
+| `dsh-remote token --disable` | 禁用 token（删除验证器与 pepper，关闭网关认证入口） |
+| `dsh-remote status` | 运行状态：监听地址、加密模式、会话策略、最近审计 |
+| `dsh-remote ca` | 导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装指引 |
+| `dsh-remote help` | 显示帮助 |
+
+示例输出：
+
+```
+$ dsh-remote enable
+网关已启用
+  访问地址:  http://localhost:3443
+  局域网访问: http://192.168.1.5:3443   (防火墙首启会询问，请放行一次)
+  访问令牌:  <32B 随机 base64>
+  ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  （二维码）
+  令牌仅在首次启用时完整显示；以后可用 `dsh-remote token` 查看
+
+$ dsh-remote status
+  监听:      [::]:3443 (tls: auto)
+  加密模式:  crypto: auto → 开启 (仅 tls:path 真证书让位)
+  会话策略:  browser+12h (浏览器使用期 + 12h 宽限)
+  最近审计:
+  1755...  login-ok    192.168.1.5
+  1755...  session-create 192.168.1.5
+```
+
+- **与设置面板共用 `gateway.yml`**：CLI 与设置面板读写同一文件、同一校验逻辑。
+- **生效语义**：CLI 改动落盘、下次启动生效，**token 类除外**——CLI 侧 `enable`/`--rotate`/`--disable` 都会改写验证器文件：默认 `token: auto` 模式下 `enable` **每次运行都会生成新的随机 token**（无沿用分支，重复 `enable` 即轮换）；自定义口令模式则沿用已配置口令，但同样以新 salt 重写验证器；`--rotate` 轮换 token；`--disable` 删除验证器与 pepper。运行中的网关经验证器指纹监视（30 秒轮询）检测到文件变化后**立即杀死全部活跃会话**（token 变化即刻作废）。注意：这是当前既有行为——若你期望"已存在 token 则沿用"的幂等语义，本版本未实现（文档如实描述，行为改动超出收尾范围）。
+- `status` 优先读取网关在 `127.0.0.1:<controlPort>` 暴露的只读状态端点（token 永不出进程）；端点不可达时回退为配置视图 + 审计日志尾部。
+
+## 配置参考
+
+配置位于 `<profile>/gateway.yml`（`<profile>` = `$DSH_HOME/profiles/web`，默认 `~/.dsh/profiles/web`）。完整字段表：
+
+| 字段 | 类型 | 默认值 | 说明 |
+|---|---|---|---|
+| `enabled` | boolean | `true` | 主开关；`false` = 网关不监听、拒绝远程访问，配置保留在盘上 |
+| `host` | string | `'::'` | 监听地址；`::` 双栈（IPv4+IPv6），`EADDRNOTAVAIL` 时回退 `0.0.0.0` |
+| `port` | integer 1–65535 | `3443` | 监听端口 |
+| `tls` | `off` / `auto` / 证书路径 | `off` | `auto` = 自签（SAN 自动枚举本机地址）；路径 = 真证书（PEM bundle，或目录 `cert.pem`+`key.pem`，或 key 文件 + 旁路 `.crt`/`.cert.pem`） |
+| `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
+| `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
+| `session` | `browser+<dur>` / `fixed:<dur>` | `browser+12h` | 会话策略；`<dur>` 如 `12h`/`8h`/`30m`/`45s`；`browser+` = 浏览器使用期 + 宽限，`fixed:` = 固定时长 |
+| `padding` | `off` / `4k` / `16k` | `off` | 帧填充：每帧密文长度取整到固定块，抹平长度/时序元数据 |
+| `allowIps` | string[] | `[]` | IP 白名单：精确 IP 或 CIDR（IPv4/IPv6），作用于网关直接对端；空 = 允许所有 |
+| `knownProxy` | string[] | `[]` | 可信中转代理 IP 列表：XFF 只信已知代理，登录退避/限流按真实来源键控（relay 必配） |
+| `iterations` | integer | `600000` | PBKDF2-SHA256 迭代数（可配）；自定义口令模式下限 100000（硬校验） |
+| `controlPort` | integer 1–65535 / null | `null` | `127.0.0.1:<port>` 只读状态端点（供 `dsh-remote status` 取实时状态） |
+| `audit` | object | `{maxBytes: 10485760, keep: 3}` | 审计轮转：`maxBytes` 单文件上限、`keep` 保留历史份数（1–10） |
+| `maxBackoffMs` | integer | `300000` | 登录失败指数退避上限（ms） |
+
+**自定义口令模式**：将 `token` 设为自定义口令时，PBKDF2 迭代数必须 ≥ 100000，否则网关启动与 CLI `enable` 一律拒绝（防误配把口令模式裸奔）；随机 32B token 无字典攻击面、不依赖拉伸，迭代数可调低。注意自定义口令存在离线暴力面（录下 salt/challenge/proof 可离线试猜），600k 拉伸是缓解不是消除——默认随机 token 无此面。
+
+**`crypto: off` 显式降级（D8）**：数据面退化为 HttpOnly + SameSite=Strict 会话 cookie 认证（含 WS upgrade），明文可被嗅探/冒用，属用户显式降级。且非回环明文 HTTP 下登录握手因 WebCrypto 不可用仍无法完成——`crypto: off` 只适合本机回环或已开 TLS 的减层场景。`crypto: off` 与 `tls:<真证书路径>` 同时配置会被拒绝（冗余双层）。
+
+**场景模板**：仓库 `examples/` 下提供三份逐字段对齐 PLAN §7 的配置模板（内网直连 / 家庭 IPv6 / relay 中转），可直接复制修改。
+
+## 安全边界（诚实声明）
+
+**防（默认配置）：**
+
+| 威胁 | 结论 |
+|---|---|
+| 被动嗅探/抓包/DPI/日志（用户内容与指令） | 防——数据面全 AEAD |
+| 会话劫持（窃取明文 cookie） | 防——数据面以 Ks 持有为认证，cookie 不承载身份（D13） |
+| 存储泄露（验证器/数据库） | 防——验证器 pepper 加密，无 pepper 不可登录（D2/D7） |
+| 登录 proof 重放 | 防——challenge 一次性 + 60s TTL + 成功即作废（D2） |
+| 密文重放/篡改 | 防——AEAD + 会话级 seq 窗口（跨重连延续） |
+| 录流量 + 日后窃取 token/pepper 回解历史会话 | 防——ECDHE 前向保密（D17） |
+
+**不防（诚实声明）：**
+
+- **页面级主动 MITM（含"第二次起"）**：不防也不检测。明文 HTTP 下页面内任何验签/完整性检测代码可被在路攻击者连同整页一起替换，无证明力（v7 已否决 TOFU 类方案）；后果限于骗取本次输入的 token 与假 UI，数据面凭 Ks 绑定不可被冒用。**要防 = 开 TLS**（`tls: auto/path`）。
+- **应用 XSS = 在线冒用会话**：Ks 在页面内存中，页面脚本可读；DSH 渲染 AI 输出，XSS 面真实，无法根治（TLS 也救不了）。缓解：Ks 用非导出 CryptoKey（可用不可偷）+ 默认 sessionStorage（离线盗取窗口缩到标签页存活期）+ 严格 CSP + 引导脚本与数据面分离。
+- **DoS（掐线/延迟）**：任何传输层都无法防，接受。
+- **relay 场景不配 `knownProxy`**：登录退避退化为会话维度，攻击者可无限换 sessionId 绕过退避（risk 16）——relay 模板已强制写明必配。
+- **元数据泄露**：静态资产（公开代码）明文可见、密文长度与时序可见；请求路径不可见（D18）；`padding` 可进一步抹平长度/时序；字面"全量密文" = 开 TLS。
+
+## tls: auto 自签说明
+
+- 首次生成 2048-bit RSA 根 CA（10 年）+ 叶子证书对（1 年），存于 `<profile>/tls/`（`root-ca.pem` / `server-cert.pem` / `server-key.pem`）。
+- **SAN 自动枚举**本机全部非内网 IPv4/IPv6 接口地址 + `127.0.0.1`/`::1` + `localhost` + 主机名。
+- **换网络自动重签**：叶子到期或 SAN 不再覆盖当前地址时，下次启动/`dsh-remote ca` 自动重新生成（30 天续期宽限）。
+- `dsh-remote ca` 导出根证书 PEM 与平台安装指引（Windows `certmgr.msc` / macOS 钥匙串"始终信任" / Linux `update-ca-certificates`）。安装后浏览器零告警，TLS 成为可验证层。
+- **有固定域名**：自签证书不含域名 SAN，须用 `tls: <证书路径>` 配真证书（如 Let's Encrypt）。
+
+## 审计与轮转
+
+- **位置**：`<profile>/remote-audit.log`（JSONL 结构化日志）。
+- **事件**：`login-ok` / `login-fail` / `ratelimit` / `session-create` / `session-close` / `rotate`（含 verifier-changed 轮换检测）/ `resume` / `frame-error` / `upgrade-reject` / `config-read` / `config-write` / `enable` / `token-rotate` / `token-disable` / `logout-all`。
+- **轮转**：默认单文件 10MB 上限，超出轮转保留 3 份历史（`audit.maxBytes` / `audit.keep` 可配，keep 1–10）。
+- **不记录**：token、proof、密文内容。
+
+## 升级与回归
+
+- **基线**：DSH `0.1.0-rc.6`（启动时 seam-probe 对对接面做最小断言，不兼容即 fail-loud 报"与 DSH <版本> 不兼容"，不静默降级）。
+- **风险 19（内层 webServer 必须绑 127.0.0.1）**：网关是唯一网络入口、`/api` 信任围栏以回环 Host 为前提；若内层 webServer 被配置为 `0.0.0.0`，`/api/remote-gateway/*` 设置 API 会直接暴露到局域网。seam-probe 启动断言 `webServer.host === '127.0.0.1'`，不满足即 fail-loud 拒绝启动——文档明示，不要改内层监听地址。
+- **对接面清单**（升级回归测试面）：① webServer 服务契约（`register`/`registerUpgrade`/`registerFallback`/`tapIndex`/`host`/`port`）② `/api` 围栏语义（Host/Origin/sec-fetch-site 匹配）③ `/api` 事件路径与 JSON 信封格式 ④ 客户端模块机制（`dsh.client` 声明、`__DSH_BOOT__` 引导图、`/plugins/<id>/client.js` 路由）⑤ webStartup 端口解析 ⑥ 插件安装流 ⑦ 设置插槽契约（`settings.section`）。
+- **风险 18 残余边界（客户端模块加载失败网关侧不可感知）**：`client.js` 模块自身加载失败时网关侧无法感知——官方加载器时序为先于应用挂载，且没有客户端探针回传；升级 DSH 时按上面对接面清单第④条回归。
+- **升级流程建议**：先 `dsh-remote status` 冒烟（看 seam-probe 结果）→ 跑四态回归（crypto on/off × tls off/path/auto）→ 端到端抓包验证。
+- **热重载**（DSH 设置面板改动，尽量热生效）：端口 / TLS / crypto 改动重建网关监听器（失败自动回滚旧监听、不静默降级）；**crypto/TLS 切换杀全部会话**（客户端重新登录，属预期）；padding 对后续帧即时生效（不重建监听器，当前活动连接的帧填充不回溯）；会话策略对后续会话即时生效；`allowIps` / `knownProxy` / `iterations` / `audit` / `maxBackoffMs` 无需重建立即生效。CLI 改动则下次启动生效（token 类除外，见 CLI 一节）。
+
+## 发布
+
+- **本地安装为主**：`npm pack` tarball + `dsh plugin --profile web add <tgz>`，或本地目录 / file: 依赖。
+- **npm publish**（需要时）：① 把 `package.json` 的 `name` 换成真实个人 scope（当前为占位 scope）② `npm run build` ③ 确认 `files` 白名单只含 `lib`（`README.md`/`LICENSE`/`package.json` 自动包含；`examples/` 等仓库内容不随包发布，供仓库内参考）④ `npm publish`。
+
+## 性能基准
+
+阶段 3 的简单性能基准（并发请求吞吐、大文件分帧耗时、PBKDF2 600k 低端设备耗时估算，不设硬指标）见 `benchmarks/BENCHMARK.md`。
+
+## 开发
+
+```bash
+npm run build       # tsc 编译 + 拷贝 web 资源 + 构建客户端 bundle（esbuild）
+npm test            # 104 个用例：协议 / 登录 / 限流 / 会话 / crypto:off / 热重载 / 端到端
+npm run test:protocol   # 仅协议用例
+```
+
+目录结构：
+
+```
+src/
+  index.ts           # Cordis 插件入口：seam-probe、配置引导、网关监听器、热重载、设置 API
+  config.ts          # gateway.yml schema（schemastery）与校验、默认值、文件 I/O
+  protocol/core.js   # 密码学原语（PBKDF2/AES-GCM/HKDF/ECDH/分帧/seq），浏览器与 Node 共用
+  auth/              # 验证器（pepper 加密存储）、challenge、登录处理、限流、审计
+  session/manager.ts # 会话：方向子密钥、seq 窗口、24h 轮换、验证器指纹监视
+  server/            # TLS/自签、反代与数据面解密、WS 升级拦截、seam-probe
+  web/               # 登录页（DSH 设计令牌、明暗主题、zh/en）
+  client/            # 客户端模块（数据面包装 + 设置面板）
+  cli/               # dsh-remote 伴侣二进制
+tests/               # 协议/登录/限流/会话/TLS/配置/端到端测试
+examples/            # 场景配置模板（内网直连 / 家庭 IPv6 / relay 中转）
+```

@@ -759,6 +759,39 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
     assert.equal(replay.body.toString('utf8'), 'stale frame');
   });
 
+  test('tampered MAC frame -> 400 and frame-error audit line', async () => {
+    // A valid frame with one ciphertext byte flipped after the header: AEAD
+    // authentication must fail (MAC), the request is dropped with 400 and the
+    // gateway records a frame-error audit event (wired through ProxyContext.audit).
+    const lg = await login(gw, env.token);
+    const s = await sessionFromLogin(lg);
+    const frame = await core.encodeFrame(
+      s.c2sKey,
+      s.sessionId,
+      core.DIR_C2S,
+      s.seq.take(),
+      core.jsonPayload(pingReq('tampered')),
+    );
+    const tampered = Buffer.from(frame);
+    tampered[core.HEADER_LEN + 3] ^= 0xff; // flip one ciphertext byte
+    const res = await httpRequest(gw, '/api/rpc', {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: tampered,
+    });
+    assert.equal(res.status, 400);
+    assert.equal(res.body.toString('utf8'), 'bad frame');
+
+    // The audit log (temp DSH_HOME) now carries the frame-error event.
+    const auditPath = path.join(env.home, 'profiles', 'web', 'remote-audit.log');
+    const tail = fs.readFileSync(auditPath, 'utf8').trim().split('\n').slice(-10);
+    const errors = tail.map((l) => JSON.parse(l)).filter((a) => a.event === 'frame-error');
+    const err = errors[errors.length - 1]; // the latest frame-error is this tampered frame
+    assert.ok(err, 'frame-error audit line present');
+    assert.equal(err.level, 'warn');
+    assert.equal(err.reason, 'mac');
+  });
+
   test('WS /api/rpc upgrade with a connect frame -> 101 + evt frame', async () => {
     const lg = await login(gw, env.token);
     const s = await sessionFromLogin(lg);
@@ -892,6 +925,59 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(lo.json.ok, true);
     const dead = await rpcStatus(gw, s, pingReq('post-logout-all'));
     assert.equal(dead.httpStatus, 401);
+  });
+
+  test('POST token/disable -> verifier+pepper deleted, enabled:false, sessions killed', async () => {
+    // Establish a live session first so "old sessions die" is observable.
+    const lg = await login(gw, env.token);
+    const s = await sessionFromLogin(lg);
+    const beforeRes = await rpcStatus(gw, s, pingReq('pre-disable'));
+    assert.equal(beforeRes.status, 200);
+
+    const dis = await httpJson(innerBase, '/api/remote-gateway/token/disable', {
+      method: 'POST',
+    });
+    assert.equal(dis.status, 200);
+    assert.equal(dis.json.ok, true);
+
+    // Verifier + pepper files are gone.
+    const profile = path.join(env.home, 'profiles', 'web');
+    assert.ok(!fs.existsSync(path.join(profile, 'remote-verifier.json')), 'verifier deleted');
+    assert.ok(!fs.existsSync(path.join(profile, 'remote-pepper.key')), 'pepper deleted');
+
+    // Gateway disabled, listener gone, sessions killed.
+    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    assert.equal(st.json.enabled, false);
+    assert.equal(st.json.listening, false);
+    assert.equal(st.json.activeSessions, 0, 'all sessions killed on disable');
+    assert.equal(st.json.token, 'auto', 'token reset to auto placeholder');
+
+    // Old session can no longer reach the gateway (listener released).
+    const released = await waitFor(() => connectRejected(env.gwPort), 5000);
+    assert.equal(released, true, 'gateway port released after disable');
+  });
+
+  test('POST enable -> fresh token generated, listener back up, old token rejected', async () => {
+    const en = await httpJson(innerBase, '/api/remote-gateway/enable', {
+      method: 'POST',
+    });
+    assert.equal(en.status, 200);
+    assert.equal(en.json.ok, true);
+    const fresh = en.json.token;
+    assert.ok(fresh && fresh.length > 0 && fresh !== env.token, 'new random token generated');
+
+    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    assert.equal(st.json.enabled, true);
+    assert.equal(st.json.listening, true);
+    assert.equal(st.json.token, fresh, 'state reflects the fresh token');
+
+    // Fresh token logs in; the pre-disable token is rejected.
+    const lg = await login(gw, fresh);
+    assert.equal(lg.res.status, 200);
+    const bad = await login(gw, env.token);
+    assert.equal(bad.res.status, 401, 'old token rejected after re-enable');
+
+    env.token = fresh; // keep the rest of the suite consistent
   });
 });
 

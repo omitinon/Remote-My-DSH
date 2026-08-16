@@ -35,6 +35,15 @@ import {
   DIR_S2C,
 } from '../protocol/core.js';
 
+// --- Secure Contexts probe (P0, must run before any crypto call) ------------
+// http://<LAN-IP>:<port> (non-loopback, plaintext) is NOT a secure context per
+// the Secure Contexts spec: window.crypto.subtle is unavailable there, which
+// breaks the whole WebCrypto login handshake (PBKDF2/ECDH/AES-GCM) and the
+// data-plane AEAD. Probed here at module load, before any crypto use; when
+// unavailable we refuse to start the login flow and show remediation instead
+// of a silent dead end.
+const subtleAvailable = !!(globalThis.crypto && globalThis.crypto.subtle);
+
 const SESSION_KEY = 'dsh_remote_ks';
 const IDB_NAME = 'dsh-remote';
 const IDB_STORE = 'ks';
@@ -70,6 +79,17 @@ const I18N = {
     errIncomplete: '登录响应不完整。',
     errConf: '会话建立失败。',
     errGeneric: '登录失败，请重试。',
+    // Secure Contexts gate (P0): shown instead of the login form when
+    // window.crypto.subtle is unavailable (plaintext non-loopback origin).
+    cryptoBlockTitle: '当前页面环境无法执行加密登录',
+    cryptoBlockDesc:
+      '浏览器只在本机回环地址（localhost）或 HTTPS 页面中启用 WebCrypto 加密。当前地址无法执行登录，请改用以下任一方式：',
+    cryptoBlockLocal: '本机访问：使用 http://localhost:{port}（回环地址为安全上下文，可直接登录）',
+    cryptoBlockTls:
+      '局域网/远程访问：先在网关配置中开启 TLS（tls: auto 自签证书，或 tls: <证书路径>），再访问 https://<网关IP>:{port}。' +
+      'HTTPS 即使使用自签证书也是安全上下文；自签证书首次访问需在浏览器中点击「继续访问」一次。',
+    cryptoBlockOff:
+      '说明：即使配置 crypto: off（数据面明文），登录握手本身仍依赖 WebCrypto，因此上述地址下 crypto: off 也无法登录。',
   },
   en: {
     title: 'DSH Remote Gateway · Sign in',
@@ -100,6 +120,17 @@ const I18N = {
     errIncomplete: 'Incomplete sign-in response.',
     errConf: 'Could not establish the session.',
     errGeneric: 'Sign-in failed. Please try again.',
+    // Secure Contexts gate (P0): shown instead of the login form when
+    // window.crypto.subtle is unavailable (plaintext non-loopback origin).
+    cryptoBlockTitle: 'Encrypted sign-in is unavailable on this page',
+    cryptoBlockDesc:
+      'Browsers enable WebCrypto only on localhost (loopback) or HTTPS pages. Sign-in cannot proceed on this address. Use one of the following instead:',
+    cryptoBlockLocal: 'On this machine: open http://localhost:{port} (loopback is a secure context)',
+    cryptoBlockTls:
+      'LAN / remote access: enable TLS in the gateway config first (tls: auto self-signed, or tls: <cert path>), then open https://<gateway-ip>:{port}. ' +
+      'HTTPS is a secure context even with a self-signed certificate; click "Continue" once when the browser warns about it.',
+    cryptoBlockOff:
+      'Note: even with crypto: off (plaintext data plane), the sign-in handshake itself still requires WebCrypto, so it cannot work on this address either.',
   },
 };
 
@@ -391,6 +422,8 @@ async function doLogin(token, remember) {
 // --- form wiring ------------------------------------------------------------
 form.addEventListener('submit', async (ev) => {
   ev.preventDefault();
+  // P0 gate: crypto.subtle unavailable → the flow never started; stay inert.
+  if (!subtleAvailable) return;
   clearError();
 
   if (loadFailed || !params) {
@@ -422,5 +455,33 @@ form.addEventListener('submit', async (ev) => {
   }
 });
 
+// --- Secure Contexts gate: start the login flow only when WebCrypto works ---
+// Fail-loud (P0): with crypto.subtle unavailable the login handshake cannot
+// run, so we never fetch /remote/login-params and never accept a submit. The
+// #crypto-block section (already filled by the data-i18n pass above) is shown
+// with the port placeholder resolved; the "verify the address" notice below it
+// stays visible. No session, cookie or plaintext fallback is attempted.
+function showCryptoBlock() {
+  console.error(
+    '[dsh-remote] WebCrypto (window.crypto.subtle) is unavailable — this origin is not a secure context. ' +
+      'On this machine use http://localhost:' + (location.port || '') + '; for LAN/remote access enable TLS and open https://<IP>:' + (location.port || '') + '.',
+  );
+  const block = document.getElementById('crypto-block');
+  if (block) {
+    // The static data-i18n copy already rendered above; only resolve {port}.
+    for (const el of block.querySelectorAll('[data-i18n]')) {
+      const key = el.getAttribute('data-i18n');
+      const text = t[key];
+      if (typeof text === 'string') el.textContent = text.split('{port}').join(location.port || '');
+    }
+    block.hidden = false;
+  }
+  // Never start the login flow (no params fetch, form stays inert).
+}
+
 // Start.
-loadParams();
+if (subtleAvailable) {
+  loadParams();
+} else {
+  showCryptoBlock();
+}

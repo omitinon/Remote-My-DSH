@@ -52,6 +52,19 @@
 
       <p id="error" class="state-msg error" role="alert" hidden></p>
 
+      <!-- P0 Secure Contexts gate: shown by login.js only when
+           window.crypto.subtle is unavailable (plaintext non-loopback origin).
+           Static markup + data-i18n only — no inline scripts or styles (CSP). -->
+      <div id="crypto-block" class="state-msg crypto-block" role="alert" hidden>
+        <p class="crypto-block-title" data-i18n="cryptoBlockTitle">当前页面环境无法执行加密登录</p>
+        <p class="crypto-block-desc" data-i18n="cryptoBlockDesc">浏览器只在本机回环地址（localhost）或 HTTPS 页面中启用 WebCrypto 加密。当前地址无法执行登录，请改用以下任一方式：</p>
+        <ul class="crypto-block-list">
+          <li data-i18n="cryptoBlockLocal">本机访问：使用 http://localhost:{port}（回环地址为安全上下文，可直接登录）</li>
+          <li data-i18n="cryptoBlockTls">局域网/远程访问：先在网关配置中开启 TLS（tls: auto 自签证书，或 tls: &lt;证书路径&gt;），再访问 https://&lt;网关IP&gt;:{port}。HTTPS 即使使用自签证书也是安全上下文；自签证书首次访问需在浏览器中点击「继续访问」一次。</li>
+          <li data-i18n="cryptoBlockOff">说明：即使配置 crypto: off（数据面明文），登录握手本身仍依赖 WebCrypto，因此上述地址下 crypto: off 也无法登录。</li>
+        </ul>
+      </div>
+
       <p class="notice" data-i18n="notice">
         请核对地址：确认浏览器地址栏中的主机名与端口与本网关的访问地址一致。
         登录页与登录过程为明文，页面可被在途攻击者替换（后果仅限骗取本次输入的令牌）；数据面传输采用端到端加密。

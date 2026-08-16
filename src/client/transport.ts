@@ -1055,6 +1055,85 @@ async function logout(origFetch, state) {
 }
 
 // ---------------------------------------------------------------------------
+// Secure Contexts gate (P0) — fail-loud, no plaintext fallback
+// ---------------------------------------------------------------------------
+// A plaintext non-loopback origin (http://<LAN-IP>:<port>) is not a secure
+// context: window.crypto.subtle is unavailable, so a stored gateway session
+// cannot be resumed or used here (restore, rotate, encode/decode all run on
+// WebCrypto). Decisions:
+//   - clear the dead session records (sessionStorage Ks + remembered IDB key);
+//   - fail loud via console.error + a visible hint bar and the tab title;
+//   - do NOT install any wrapper (nothing could encrypt anyway) and do NOT
+//     location.replace('/login') — the login page cannot boot in this context
+//     either, that would just loop (risk 18: never silent plaintext, never a
+//     redirect loop). The DSH app still loads; its data-plane requests simply
+//     401, which is the correct "sign in elsewhere" signal.
+// Locale: plain string branch on navigator.language (transport module has no
+// i18n dictionary by design; login.js owns the full bilingual copy).
+function clientLocaleIsZh() {
+  try {
+    const lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : '';
+    return String(lang).toLowerCase().startsWith('zh');
+  } catch {
+    return false;
+  }
+}
+
+const NO_CRYPTO_HINT = clientLocaleIsZh()
+  ? 'DSH 远程网关：此页面无法启用加密（非安全上下文）。本机请用 http://localhost；局域网/远程请开启 TLS（tls: auto）后经 https://<IP> 访问。'
+  : 'DSH remote gateway: encryption is unavailable on this page (not a secure context). On this machine use http://localhost; for LAN/remote access enable TLS (tls: auto) and open https://<IP>.';
+
+function injectCryptoHintBar(msg) {
+  const mount = () => {
+    if (!document.body) return;
+    const bar = document.createElement('div');
+    bar.textContent = msg;
+    bar.style.position = 'fixed';
+    bar.style.top = '0';
+    bar.style.left = '0';
+    bar.style.right = '0';
+    bar.style.zIndex = '2147483647';
+    bar.style.padding = '10px 16px';
+    bar.style.background = '#8b1e1e';
+    bar.style.color = '#ffffff';
+    bar.style.font = '14px/1.5 sans-serif';
+    bar.style.boxShadow = '0 2px 8px rgba(0,0,0,0.35)';
+    document.body.prepend(bar);
+  };
+  try {
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', mount, { once: true });
+    } else {
+      mount();
+    }
+  } catch (err) {
+    console.error('[dsh-remote] failed to show crypto-unavailable hint:', err);
+  }
+}
+
+function failLoudNoCrypto() {
+  console.error(
+    '[dsh-remote] WebCrypto (window.crypto.subtle) is unavailable on this origin — not a secure context. ' +
+      'The stored gateway session is unusable here and was cleared. On this machine use http://localhost; ' +
+      'for LAN/remote access enable TLS and open https://<IP>.',
+  );
+  try {
+    sessionStorage.removeItem(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+  idbClear().catch(() => {});
+  if (typeof document !== 'undefined') {
+    try {
+      document.title = '[DSH 加密不可用] ' + document.title;
+    } catch {
+      // ignore
+    }
+    injectCryptoHintBar(NO_CRYPTO_HINT);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Install (called from the plugin apply): session probe + gated install.
 // ---------------------------------------------------------------------------
 export function installDataPlaneWrapper() {
@@ -1062,6 +1141,13 @@ export function installDataPlaneWrapper() {
   // (v8 ships no injected bootstrap script), so a second install means the
   // bundle was re-evaluated — returning here prevents double-wrapping.
   if (globalThis.__dshRemoteWrapped === true) return;
+
+  // P0 probe before any crypto use: no crypto.subtle → no wrapper, no plaintext
+  // fallback, no /login loop — clear the dead session and fail loud instead.
+  if (!(globalThis.crypto && globalThis.crypto.subtle)) {
+    failLoudNoCrypto();
+    return;
+  }
 
   // Session probe (v8): sessionStorage Ks record = gateway session present.
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.

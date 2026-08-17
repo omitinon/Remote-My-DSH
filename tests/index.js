@@ -22,3 +22,5 @@ import './tls.test.js';
 import './integration.test.js';
 import './security.test.js';
 import './package.test.js';
+import './wsutil.test.js';
+import './transport.test.js';

@@ -65,6 +65,8 @@ const KEY_GRACE_MS = 5 * 60 * 1000;
 // Bootstrap is deliberately bounded: a wedged IndexedDB or resume request must
 // never leave the gates installed forever (which would hang every fetch/WS).
 const BOOT_TIMEOUT_MS = 15 * 1000;
+const MAX_WS_PENDING_MESSAGES = 256;
+const MAX_WS_PENDING_BYTES = 8 * 1024 * 1024;
 
 function withTimeout(promise, ms, label, onTimeout) {
   let timer;
@@ -269,11 +271,14 @@ class SessionState {
     this.remember = remember;
   }
 
-  /** Sender side: reserve the next c2s seq and persist it. */
+  /** Sender side: reserve the next c2s seq. */
   takeC2s() {
-    const seq = this.c2sSeq.take();
+    return this.c2sSeq.take();
+  }
+
+  /** Persist only after the caller has handed the frame to the transport. */
+  commitC2s() {
     this.persist();
-    return seq;
   }
 
   /** Receiver side: SeqState check+accept for one s2c seq. 'ok'|'dup'|'stale'|'ahead'. */
@@ -613,9 +618,18 @@ function wrapFetch(origFetch, state, paddingBytes) {
         body: frame,
         signal: meta.signal,
       });
+      state.commitC2s();
 
       if (rpcRes.status === 401) {
         // Explicit "no such session" — only this clears the session (PLAN §5.2).
+        state.invalidate();
+        location.replace('/login');
+        return rpcRes;
+      }
+      if (rpcRes.status === 409) {
+        // A persisted sender counter can be ahead of the gateway after a tab
+        // was killed between reservation and delivery. This session cannot
+        // resynchronise safely at the application layer, so fail closed.
         state.invalidate();
         location.replace('/login');
         return rpcRes;
@@ -707,52 +721,63 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
     return new Response(null, { status, headers });
   }
 
-  // Streaming response: keep the underlying reader open and push frames into a
-  // fresh ReadableStream (critical for SSE-style long-lived bodies).
+  // Streaming response: let ReadableStream.pull drive the upstream reader so
+  // a slow application cannot make the gateway response queue grow forever.
+  let pending = firstP;
+  let finished = false;
+  let pulling = null;
   const stream = new ReadableStream({
-    async start(controller) {
-      try {
-        const emit = (p) => {
-          if (p.body) controller.enqueue(unb64(p.body));
-        };
-        emit(firstP);
-        for await (const raw of frames) {
-          let p;
-          try {
-            p = await decodeS2c(state, raw);
-          } catch (err) {
-            controller.error(err);
-            return;
-          }
-          if (!p) continue; // dup/stale/ahead — skip
-          if (p.t === 'rot') continue; // applied inside decodeS2c
-          if (p.t === 'res') {
-            if (expectedRpcId && p.rpcId && p.rpcId !== expectedRpcId) continue;
-            emit(p);
-            if (p.done === true) {
+    async pull(controller) {
+      if (finished) return;
+      if (pulling) return pulling;
+      pulling = (async () => {
+        try {
+          for (;;) {
+            let p = pending;
+            pending = null;
+            if (!p) {
+              const next = await frames.next();
+              if (next.done) {
+                finished = true;
+                controller.close();
+                return;
+              }
+              p = await decodeS2c(state, next.value);
+            }
+            if (!p) continue; // dup/stale/ahead — skip
+            if (p.t === 'rot') continue; // applied inside decodeS2c
+            if (p.t === 'res') {
+              if (expectedRpcId && p.rpcId && p.rpcId !== expectedRpcId) continue;
+              if (p.body) controller.enqueue(unb64(p.body));
+              if (p.done === true) {
+                finished = true;
+                controller.close();
+              }
+              return;
+            }
+            if (p.t === 'close') {
+              finished = true;
               controller.close();
               return;
             }
-            continue;
+            // Unknown frame type mid-stream: fail loud, never silently skip.
+            throw new Error(`dsh-remote: unknown streaming frame type "${p.t}"`);
           }
-          if (p.t === 'close') {
-            controller.close();
-            return;
+        } catch (err) {
+          finished = true;
+          try {
+            controller.error(err);
+          } catch {
+            // controller already closed
           }
-          // Unknown frame type mid-stream: fail loud, never silently skip.
-          controller.error(new Error(`dsh-remote: unknown streaming frame type "${p.t}"`));
-          return;
+        } finally {
+          pulling = null;
         }
-        controller.close();
-      } catch (err) {
-        try {
-          controller.error(err);
-        } catch {
-          // controller already closed
-        }
-      }
+      })();
+      return pulling;
     },
     async cancel() {
+      finished = true;
       try {
         await reader.cancel();
       } catch {
@@ -767,8 +792,7 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
 // WebSocket wrapper: /api/events.mux|host rewired to the generic WS endpoint
 // (v8 D18), downlink only (client→server sends nothing but close).
 // ---------------------------------------------------------------------------
-function wrapWebSocket(state, paddingBytes) {
-  const OrigWebSocket = globalThis.WebSocket;
+function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
 
   class DshWebSocket {
     static CONNECTING = 0;
@@ -785,6 +809,8 @@ function wrapWebSocket(state, paddingBytes) {
       this._binaryType = 'blob';
       this._closed = false;
       this._msgChain = Promise.resolve();
+      this._msgPending = 0;
+      this._msgPendingBytes = 0;
 
       let parsed = null;
       try {
@@ -813,23 +839,38 @@ function wrapWebSocket(state, paddingBytes) {
       const wsUrl = new URL(WS_ENDPOINT, location.origin);
       wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       this._raw = new OrigWebSocket(wsUrl.href);
+      try {
+        // The carrier is internal; use ArrayBuffer to avoid Blob ->
+        // ArrayBuffer copies before frame authentication.
+        this._raw.binaryType = 'arraybuffer';
+      } catch {
+        // ignore non-browser test doubles
+      }
       this._raw.addEventListener('open', () => {
         this._handleRawOpen();
       });
       this._raw.addEventListener('message', (ev) => {
+        const size = messageByteLength(ev.data);
+        if (
+          this._msgPending >= MAX_WS_PENDING_MESSAGES ||
+          this._msgPendingBytes + size > MAX_WS_PENDING_BYTES
+        ) {
+          this._failRawSocket('inbound WebSocket queue limit exceeded');
+          return;
+        }
+        this._msgPending++;
+        this._msgPendingBytes += size;
         this._msgChain = this._msgChain
-          .then(() => this._handleRawMessage(ev))
+          .then(() => (this._closed ? undefined : this._handleRawMessage(ev)))
           .catch((err) => {
             console.error('[dsh-remote] ws frame processing failed:', err);
             if (!this._closed) {
-              this._closed = true;
-              this._emit('error', new Event('error'));
-              try {
-                this._raw.close();
-              } catch {
-                // ignore
-              }
+              this._failRawSocket('frame processing failed');
             }
+          })
+          .finally(() => {
+            this._msgPending--;
+            this._msgPendingBytes -= size;
           });
       });
       this._raw.addEventListener('close', (ev) => {
@@ -861,6 +902,13 @@ function wrapWebSocket(state, paddingBytes) {
     }
     set binaryType(v) {
       this._binaryType = v;
+      if (!this._wrapped) {
+        try {
+          this._raw.binaryType = v;
+        } catch {
+          // ignore
+        }
+      }
     }
 
     send(data) {
@@ -940,6 +988,7 @@ function wrapWebSocket(state, paddingBytes) {
         };
         const frame = await encodeFrame(state.c2sKey, state.sessionId, DIR_C2S, seq, jsonPayload(payload), paddingBytes);
         this._raw.send(frame);
+        state.commitC2s();
         if (!this._closed) this._emit('open', new Event('open'));
       } catch (err) {
         console.error('[dsh-remote] ws connect frame failed:', err);
@@ -1037,6 +1086,18 @@ function wrapWebSocket(state, paddingBytes) {
       }
     }
 
+    _failRawSocket(reason) {
+      if (this._closed) return;
+      this._closed = true;
+      this._emit('error', new Event('error'));
+      this._emit('close', new CloseEvent('close', { code: 1013, reason, wasClean: false }));
+      try {
+        this._raw.close(1013, reason.slice(0, 123));
+      } catch {
+        // ignore
+      }
+    }
+
     _handleRawClose(ev) {
       if (this._closed) return;
       this._closed = true;
@@ -1067,6 +1128,13 @@ function wrapWebSocket(state, paddingBytes) {
 
 function isEventPath(pathname) {
   return pathname === '/api/events.mux' || pathname === '/api/events.host';
+}
+
+function messageByteLength(data) {
+  if (typeof data === 'string') return data.length * 2;
+  if (data && typeof data.byteLength === 'number') return data.byteLength;
+  if (data && typeof data.size === 'number') return data.size;
+  return 0;
 }
 
 /** Split one binary WS message (u32 BE len ‖ frame per frame). */
@@ -1150,6 +1218,7 @@ export function installDataPlaneWrapper() {
       this._args = args;
       this._listeners = [];
       this._raw = null;
+      this._closed = false;
       this._url = String(args[0]);
       this._binaryType = 'blob';
       this._onopen = null;
@@ -1160,11 +1229,9 @@ export function installDataPlaneWrapper() {
 
     _install() {
       if (this._raw) return this._raw;
-      const Ctor = globalThis.WebSocket;
-      // A failed boot must remain fail-closed; never fall back to native.
-      const ctor = Ctor === GatedWebSocket ? OrigWebSocket : Ctor;
-      if (typeof ctor !== 'function') throw new Error('WebSocket unavailable');
-      const raw = new ctor(...this._args);
+      if (this._closed) return null;
+      if (typeof OrigWebSocket !== 'function') throw new Error('WebSocket unavailable');
+      const raw = new OrigWebSocket(...this._args);
       this._raw = raw;
       try {
         raw.binaryType = this._binaryType;
@@ -1188,7 +1255,7 @@ export function installDataPlaneWrapper() {
     }
 
     get readyState() {
-      return this._raw ? this._raw.readyState : GatedWebSocket.CONNECTING;
+      return this._raw ? this._raw.readyState : (this._closed ? GatedWebSocket.CLOSED : GatedWebSocket.CONNECTING);
     }
 
     get bufferedAmount() {
@@ -1263,11 +1330,21 @@ export function installDataPlaneWrapper() {
     }
 
     send(data) {
-      this._ready().then((raw) => raw.send(data)).catch(() => {});
+      this._ready().then((raw) => {
+        if (raw && !this._closed) raw.send(data);
+      }).catch(() => {});
     }
 
     close(code, reason) {
-      this._ready().then((raw) => raw.close(code, reason)).catch(() => {});
+      if (this._closed) return;
+      this._closed = true;
+      if (this._raw) {
+        try {
+          this._raw.close(code, reason);
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 
@@ -1287,7 +1364,7 @@ export function installDataPlaneWrapper() {
     if (state) {
       finalFetch = wrapFetch(origFetch, state, paddingBytes);
       globalThis.fetch = finalFetch;
-      globalThis.WebSocket = wrapWebSocket(state, paddingBytes);
+      globalThis.WebSocket = wrapWebSocket(state, paddingBytes, OrigWebSocket);
       globalThis.__dshRemoteLogout = () => logout(origFetch, state);
     } else {
       // No gateway session on this origin: pure passthrough (direct loopback).

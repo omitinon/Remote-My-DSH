@@ -107,6 +107,8 @@ export class WsEndpoint {
   private maskOutgoing: boolean;
   private buffer: Buffer;
   private closed = false;
+  private closing = false;
+  private sendQueue: Promise<void> = Promise.resolve();
   private fragmented: { opcode: number; chunks: Buffer[]; total: number } | null = null;
   private onMessageCbs: ((msg: WsMessage) => void)[] = [];
   private onCloseCbs: (() => void)[] = [];
@@ -143,12 +145,12 @@ export class WsEndpoint {
     this.onCloseCbs.push(cb);
   }
 
-  sendBinary(data: Uint8Array): void {
-    this.sendFrame(OP_BINARY, Buffer.from(data));
+  sendBinary(data: Uint8Array): Promise<void> {
+    return this.sendFrame(OP_BINARY, Buffer.from(data));
   }
 
-  sendText(text: string): void {
-    this.sendFrame(OP_TEXT, Buffer.from(text, 'utf8'));
+  sendText(text: string): Promise<void> {
+    return this.sendFrame(OP_TEXT, Buffer.from(text, 'utf8'));
   }
 
   /**
@@ -159,16 +161,13 @@ export class WsEndpoint {
    * the peer acknowledges or after a short grace period.
    */
   close(code = 1000): void {
-    if (this.closed) return;
+    if (this.closed || this.closing) return;
+    this.closing = true;
     const payload = Buffer.alloc(2);
     payload.writeUInt16BE(code, 0);
-    this.sendFrame(0x8, payload);
-    try {
-      this.socket.end();
-    } catch {
-      this.destroy();
-      return;
-    }
+    void this.sendFrame(0x8, payload).then(() => {
+      if (!this.closed) this.socket.end();
+    }).catch(() => this.destroy());
     const timer = setTimeout(() => this.destroy(), 5000);
     if (typeof timer.unref === 'function') timer.unref();
     this.socket.once('close', () => clearTimeout(timer));
@@ -185,11 +184,31 @@ export class WsEndpoint {
     return this.closed;
   }
 
+  /** Apply transport backpressure to a Node-side peer without dropping data. */
+  pauseInput(): void {
+    const socket = this.socket as Duplex & { pause?: () => void };
+    socket.pause?.();
+  }
+
+  resumeInput(): void {
+    const socket = this.socket as Duplex & { resume?: () => void };
+    socket.resume?.();
+  }
+
   // --- framing -------------------------------------------------------------
 
-  private sendFrame(opcode: number, payload: Buffer): void {
-    if (this.closed || this.socket.destroyed) return;
-    this.socket.write(encodeWsFrame(opcode, payload, this.maskOutgoing));
+  private sendFrame(opcode: number, payload: Buffer): Promise<void> {
+    const p = this.sendQueue.then(async () => {
+      if (this.closed || this.socket.destroyed) return;
+      const accepted = this.socket.write(encodeWsFrame(opcode, payload, this.maskOutgoing));
+      if (accepted) return;
+      await waitForSocketDrain(this.socket);
+    });
+    this.sendQueue = p.catch(() => {
+      // Keep later teardown writes from inheriting a rejected queue. The
+      // individual caller still receives the original rejection.
+    });
+    return p;
   }
 
   private onData(d: Buffer): void {
@@ -222,8 +241,9 @@ export class WsEndpoint {
   private handleFrame(fin: boolean, opcode: number, payload: Buffer): void {
     if (opcode === 0x8) {
       // Peer asked to close: echo and destroy.
-      this.sendFrame(0x8, payload.length >= 2 ? payload : Buffer.from([0x03, 0xe8]));
-      this.destroy();
+      void this.sendFrame(0x8, payload.length >= 2 ? payload : Buffer.from([0x03, 0xe8]))
+        .then(() => this.destroy())
+        .catch(() => this.destroy());
       return;
     }
     if (opcode === 0x9) {
@@ -262,8 +282,9 @@ export class WsEndpoint {
       return;
     }
     // Unknown/unsupported opcode -> protocol error close.
-    this.sendFrame(0x8, Buffer.from([0x03, 0xea]));
-    this.destroy();
+    void this.sendFrame(0x8, Buffer.from([0x03, 0xea]))
+      .then(() => this.destroy())
+      .catch(() => this.destroy());
   }
 
   private emitMessage(data: Buffer, opcode: number): void {
@@ -280,6 +301,31 @@ export class WsEndpoint {
   private emitCloseCallbacks(): void {
     for (const cb of this.onCloseCbs) cb();
   }
+}
+
+function waitForSocketDrain(socket: Duplex): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const cleanup = (): void => {
+      socket.removeListener('drain', onDrain);
+      socket.removeListener('error', onError);
+      socket.removeListener('close', onClose);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      reject(err);
+    };
+    const onClose = (): void => {
+      cleanup();
+      reject(new Error('WebSocket closed while draining'));
+    };
+    socket.once('drain', onDrain);
+    socket.once('error', onError);
+    socket.once('close', onClose);
+  });
 }
 
 /**

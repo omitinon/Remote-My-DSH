@@ -46,6 +46,10 @@ const SESSION_COOKIE = 'dsh_remote_session';
 const STREAM_CHUNK_BYTES = 64 * 1024;
 /** Responses up to this size are buffered into a single frame. */
 const BUFFERED_FRAME_MAX = 256 * 1024;
+const EVENT_QUEUE_MAX_FRAMES = 128;
+const EVENT_QUEUE_MAX_BYTES = 8 * 1024 * 1024;
+const EVENT_QUEUE_PAUSE_FRAMES = 32;
+const EVENT_QUEUE_RESUME_FRAMES = 8;
 /** Strict CSP for gateway-owned responses only (PLAN.md §5.4/§6). */
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
@@ -292,22 +296,71 @@ async function startEventPump(
     return;
   }
   const innerEp = new WsEndpoint(inner.socket, true, inner.head);
+  const eventQueue: { data: Buffer; opcode: number }[] = [];
+  let eventQueueBytes = 0;
+  let pumping = false;
+  let innerEnded = false;
+  let stopped = false;
+
+  const stopForBackpressure = (): void => {
+    if (stopped) return;
+    stopped = true;
+    eventQueue.length = 0;
+    eventQueueBytes = 0;
+    innerCtx.audit?.audit('warn', 'upgrade-reject', {
+      path: realPath,
+      reason: 'event-backpressure',
+    });
+    innerEp.destroy();
+    outer.close(1013);
+  };
+
+  const pumpEvents = async (): Promise<void> => {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (!stopped && !outer.isClosed && eventQueue.length > 0) {
+        const msg = eventQueue.shift()!;
+        eventQueueBytes -= msg.data.length;
+        if (eventQueue.length <= EVENT_QUEUE_RESUME_FRAMES) innerEp.resumeInput();
+        await sendWsEvent(innerCtx, outer, session, msg);
+      }
+    } finally {
+      pumping = false;
+      if (innerEnded && eventQueue.length === 0 && !stopped && !outer.isClosed) {
+        stopped = true;
+        await sendWsClose(innerCtx, outer, session);
+        outer.close(1000);
+      }
+    }
+  };
+
   // Downlink-only carrier (matches the host's close(1008) rule).
   outer.onMessage(() => {
+    stopped = true;
+    eventQueue.length = 0;
     outer.close(1008);
   });
   outer.onClose(() => {
+    stopped = true;
+    eventQueue.length = 0;
     inner.socket.destroy();
   });
   innerEp.onMessage((msg) => {
-    void sendWsEvent(innerCtx, outer, session, msg);
+    if (stopped || outer.isClosed) return;
+    const nextBytes = eventQueueBytes + msg.data.length;
+    if (eventQueue.length >= EVENT_QUEUE_MAX_FRAMES || nextBytes > EVENT_QUEUE_MAX_BYTES) {
+      stopForBackpressure();
+      return;
+    }
+    eventQueue.push(msg);
+    eventQueueBytes = nextBytes;
+    if (eventQueue.length >= EVENT_QUEUE_PAUSE_FRAMES) innerEp.pauseInput();
+    void pumpEvents();
   });
   innerEp.onClose(() => {
-    // Send the evt close frame first — outer.close() destroys the socket and
-    // would drop a still-pending encrypted close frame.
-    void sendWsClose(innerCtx, outer, session).then(() => {
-      outer.close(1000);
-    });
+    innerEnded = true;
+    void pumpEvents();
   });
 }
 
@@ -904,7 +957,7 @@ async function sendWsEvent(
         ? { t: 'evt', v: 1, data: core.b64(msg.data), text: true }
         : { t: 'evt', v: 1, data: core.b64(msg.data) };
     const parts = await innerCtx.sessions.sendFrameParts(session, DIR_S2C, payload);
-    for (const part of parts) outer.sendBinary(prefixLen(part));
+    for (const part of parts) await outer.sendBinary(prefixLen(part));
   } catch {
     // Encryption failure (e.g. session killed mid-stream) — drop this event.
   }
@@ -914,7 +967,7 @@ async function sendWsEvent(
 async function sendWsClose(innerCtx: ProxyContext, outer: WsEndpoint, session: Session): Promise<void> {
   try {
     const parts = await innerCtx.sessions.sendFrameParts(session, DIR_S2C, { t: 'close', v: 1 });
-    for (const part of parts) outer.sendBinary(prefixLen(part));
+    for (const part of parts) await outer.sendBinary(prefixLen(part));
   } catch {
     /* outer teardown below still happens */
   }

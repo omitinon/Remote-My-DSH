@@ -70,6 +70,16 @@ function injectStyles() {
 // require shims (html-level smoke tests).
 injectStyles();
 
+// Install the transport gate while the client module is being evaluated.
+// DSH's runtime may start its ConnectionController before calling plugin
+// apply(), so waiting until apply() can let the first WebSocket escape as a
+// native, unencrypted connection. The installer is idempotent and the
+// apply() path below keeps the explicit lifecycle hook for hosts that invoke
+// modules in a different order.
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  installDataPlaneWrapper();
+}
+
 // ---------------------------------------------------------------------------
 // i18n (bundled dictionaries; zh default fallback, same rule as DSH locales)
 // ---------------------------------------------------------------------------
@@ -835,14 +845,24 @@ function RemoteAccessPanel() {
 // ---------------------------------------------------------------------------
 // Plugin entry (export surface of the dsh.client bundle)
 // ---------------------------------------------------------------------------
-export const inject = [];
+export const inject = ['slots'];
 
 export function apply(ctx) {
   // 1. Data plane wrapper (session probe + gated install; fail-loud inside).
   try {
     installDataPlaneWrapper();
   } catch (err) {
-    console.error('[dsh-remote] data-plane wrapper installation failed:', err);
+    // Data-plane installation is a security boundary. Do not mount the UI if
+    // its synchronous setup failed; send the host through the login path and
+    // rethrow so the plugin host also observes a failed apply().
+    try {
+      if (typeof location !== 'undefined' && typeof location.replace === 'function') {
+        location.replace('/login');
+      }
+    } catch {
+      // Preserve the original installation error if navigation is unavailable.
+    }
+    throw err;
   }
 
   // 2. Styles (idempotent — the module-level injection already ran).
@@ -858,8 +878,10 @@ export function apply(ctx) {
             name: 'settings.section',
             id: 'remote-access',
             order: 50,
-            label: { zh: '远程访问', en: 'Remote Access' },
-            locale: 'remote-access',
+            // DSH list slots accept a string or a locale-aware label thunk;
+            // the panel owns its dictionaries, so it must not claim a host
+            // locale namespace that it never registers.
+            label: () => (detectBrowserLocale() === 'en' ? 'Remote Access' : '远程访问'),
           },
           RemoteAccessPanel,
         ),

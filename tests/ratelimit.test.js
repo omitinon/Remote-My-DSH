@@ -134,15 +134,32 @@ test('rateKeyFor: multi-hop XFF keeps only the first (client) hop', () => {
   assert.equal(rateKeyFor(multi, pre, ['127.0.0.1']), 'ip:198.51.100.4');
 });
 
-test('rateKeyFor: no knownProxy + XFF present -> per-attempt (preSessionId) key', () => {
+test('rateKeyFor: no knownProxy + XFF present -> per-attempt key', () => {
   const pre = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   const req = { socket: { remoteAddress: '203.0.113.9' }, headers: { 'x-forwarded-for': '203.0.113.9' } };
   assert.equal(rateKeyFor(req, pre, []), 'pre:' + Buffer.from(pre).toString('hex'));
-  // a different attempt gets a different key -> no cross-session lockout
   const pre2 = new Uint8Array(16).fill(9);
   assert.notEqual(rateKeyFor(req, pre2, []), rateKeyFor(req, pre, []));
 });
 
+test('untrusted XFF uses bounded per-attempt buckets', () => {
+  const req = { socket: { remoteAddress: '198.51.100.77' }, headers: { 'x-forwarded-for': '203.0.113.9' } };
+  assert.equal(rateKeyFor(req, new Uint8Array(16).fill(1), []), 'pre:' + Buffer.from(new Uint8Array(16).fill(1)).toString('hex'));
+  assert.equal(rateKeyFor(req, new Uint8Array(16).fill(1), []), rateKeyFor(req, new Uint8Array(16).fill(1), []));
+});
+
+test('rate limiter evicts old keys and expires stale entries', (t) => {
+  t.mock.timers.enable({ apis: ['Date'] });
+  try {
+    const rl = new RateLimiter({ maxEntries: 2, entryTtlMs: 1000 });
+    rl.recordFailure('a'); rl.recordFailure('b'); rl.recordFailure('c');
+    assert.equal(rl.check('a'), 0);
+    assert.ok(rl.check('b') > 0 || rl.check('c') > 0);
+    t.mock.timers.tick(1001);
+    assert.equal(rl.check('b'), 0);
+    assert.equal(rl.check('c'), 0);
+  } finally { t.mock.timers.reset(); }
+});
 test('rateKeyFor: no XFF -> socket peer address', () => {
   const pre = new Uint8Array(16).fill(7);
   const req = { socket: { remoteAddress: '10.1.1.1' }, headers: {} };

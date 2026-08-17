@@ -7,11 +7,19 @@
 ## [0.1.0] - 2026-08-16（未发布）
 
 > **未发布**：本项目当前以本地安装为主（`npm pack` + `dsh plugin add`），尚未发布到 npm（发布步骤见 README「发布」一节）。
-> 本版本自零开始完整实施 v8 方案（PLAN.md v8）+ v9 加密后端方案（PLAN.md v9，三波全部完成），此前**无任何发布历史**，[0.1.0] 为当前唯一版本节。
+> 本版本代码与自动化测试已完成；真实浏览器、真实 DSH loader/client.js 加载及 relay 拓扑现场验收待完成。历史章节中的“全部完成”仅为当时记录。
 > 对应提交：`7931954`（v8 波2 五模块）→ `f06a55c`（v8 波3 审查修复 + tls:auto）→ `fcc1cd0`（v8 P0 处置）→ `560ff85`（v8 波4 文档/基准收尾）→ `36909d6`（v9 波1 引擎层）→ `421f67e`（v9 波2 消费方）→ `282fd87`（v9 波3 审查修复）→ `586074b`（v9 波3 文档收尾），另含实施前期存量编译修复。
-> 测试：135/135 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / security / tls）。
+> 测试：138/138 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / security / tls）。
 
-### 波1：存量编译修复（实施前期）
+### 本批次文档审查修正（当前实现边界）
+
+- 明确 token proof 不上线仅指登录网络链路；管理员 token 会明文写入受限 `gateway.yml`，CLI 与 loopback 设置 API 可读取。
+- 明确 `token: auto` 首次物化后复用，只有显式 rotate 换 token；CLI rotate/disable 通过文件 watcher 通常 ≤30 秒影响运行中会话，面板端点可即时执行。
+- 明确 `PROTOCOL_VERSION=2` 是算法/实现隔离常量，帧头没有版本字段；payload `v:1` 是业务信封版本。
+- 明确 `crypto:on` 静态资源 cookie 是 presence gate，不是有效会话认证；node/browser 原语后端分工已在 README 记录。
+- **验收状态修正**：自动化构建/测试完成；真实浏览器、真实 DSH loader/client.js 与 relay 现场验收待完成。历史章节中的“全部完成”保留为历史记录，不代表当前真实验收已完成。
+
+
 
 #### Fixed
 

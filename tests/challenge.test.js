@@ -116,14 +116,21 @@ test('TTL: challenges created at different times expire independently', async (t
 // 3. table cap + sweeper
 // ---------------------------------------------------------------------------
 
-test('table cap: creating beyond max throws RateLimitedError; consuming frees a slot', async () => {
+test('concurrent creates never exceed the table capacity', async () => {
+  const t = new ChallengeTable(2);
+  const results = await Promise.allSettled([t.create(), t.create(), t.create(), t.create()]);
+  assert.equal(results.filter((r) => r.status === 'fulfilled').length, 2);
+  assert.equal(results.filter((r) => r.status === 'rejected' && r.reason instanceof RateLimitedError).length, 2);
+  assert.equal(t.size, 2);
+});
+
+ test('table cap: creating beyond max throws RateLimitedError; consuming frees a slot', async () => {
   const t = new ChallengeTable(2);
   const a = await t.create();
   const b = await t.create();
   assert.equal(t.size, 2);
   await assert.rejects(t.create(), RateLimitedError);
   await assert.rejects(t.create(), (e) => e instanceof RateLimitedError && /full/.test(e.message));
-  // consume one -> a new challenge fits again
   t.verify(a.preSessionId);
   assert.equal(t.size, 1);
   const c = await t.create();

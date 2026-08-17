@@ -6,7 +6,7 @@
 
 ## 特性
 
-- **挑战-应答认证，token 永不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，绝不写入网络链路或落盘。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
+- **挑战-应答认证，token proof 不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，proof 不携带 token，绝不写入网络链路。**但管理员 token 会以明文保存在受限权限的 `gateway.yml` 中**，并可由本机 CLI `dsh-remote token` 或受保护的 loopback 设置 API 读取；因此必须保护 profile 目录、文件权限与本机管理员权限。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
 - **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
 - **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 12h 宽限"（可配固定时长）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换，token 轮换/禁用立即杀全部活跃会话。
@@ -29,9 +29,14 @@ dsh plugin --profile web add <上一步的 .tgz 路径>
 
 # 3. 在 profile 的 cordis.patch.yml 中插入插件行（挂载）
 #    <profile>/cordis.patch.yml 追加：
-#    - id: remote-gateway
-#      name: '@dsh1/dsh-remote-gateway'
+#    insert:
+#      - id: '@dsh1/dsh-remote-gateway'
+#        name: '@dsh1/dsh-remote-gateway'
 ```
+
+注意：`dsh plugin --profile web add <tgz>` 安装成功后，插件仍只是 plain dependency，不会自动挂载。必须在 profile 的 `cordis.patch.yml` 使用上面的 `insert` 结构，并将 `id` 与 `name` 都写成完整包名 `@dsh1/dsh-remote-gateway`。不能使用顶层 `- id: remote-gateway`（会报 `patch entry not found`），也不能把 `id` 写成 `remote-gateway`；rc.6 的 client-modules 会按包名读取 `package.json`，否则 `__DSH_BOOT__` 不会包含客户端模块。
+
+发布包的 `package.json` `exports` 必须包含 `./package.json`（同时保留 `./client`），供 DSH rc.6 的 client-modules 读取 `dsh.client` 声明。
 
 也可用本地目录 / file: 依赖方式安装（`dsh plugin add` 支持任意包名）。之后：
 
@@ -43,7 +48,7 @@ dsh --profile web
 dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 ```
 
-首次启用自动生成 32B 随机 token、验证器与 pepper，并打印访问地址与二维码。注意：在默认 `token: auto` 模式下，`dsh-remote enable` **每次运行都会生成新的随机 token**（无沿用分支，重复执行等于轮换）；自定义口令模式（`token` 设为口令）则沿用已配置口令——详见 CLI 一节。
+首次启用自动生成 32B 随机 token、验证器与 pepper，并打印访问地址与二维码。默认 `token: auto` 在首次物化后会把随机 token 写入受限的 `gateway.yml` 并复用；重复 `enable` 不会轮换。只有显式 `dsh-remote token --rotate`（或面板轮换）才生成新 token。管理员可通过 CLI 或 loopback 设置 API 读取该明文 token；请按管理员凭据保护 profile 目录。
 
 > **Windows 防火墙**：首次监听局域网口会触发系统防火墙询问——OS 强制行为，插件无法代码绕过，请放行一次（属"零步骤"承诺的唯一例外）。
 
@@ -60,7 +65,7 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 
 1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。
 2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 为 JS 字节，默认存 sessionStorage）。
-3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 cookie 授权明文反代。
+3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 **cookie presence gate** 明文反代。`crypto:on` 时该 cookie 只证明浏览器完成过登录并允许取公开资源，不是有效会话认证；有效数据面认证仍由 Ks/AEAD 完成（`crypto:off` 才以会话 cookie 作为数据面身份）。
 4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 持久化到 IndexedDB，浏览器重开可恢复会话；多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。
 
 > **"记住此设备"剩余风险（risk 17，v9 措辞升级）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接读取（v9 起 Ks 为 JS 字节，**可用且可偷**，不再有"非导出只防偷"的平台限制）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
@@ -71,7 +76,7 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 
 | 命令 | 说明 |
 |---|---|
-| `dsh-remote enable` | 一键启用：写入 gateway.yml、生成验证器、打印访问地址与二维码；默认 `token: auto` 模式下**每次运行都生成新的随机 token**（自定义口令模式沿用口令） |
+| `dsh-remote enable` | 一键启用：写入 gateway.yml、生成验证器、打印访问地址与二维码；默认 `token: auto` 首次物化后复用现有随机 token，需显式 `token --rotate` 才轮换 |
 | `dsh-remote token` | 查看当前 token |
 | `dsh-remote token --rotate` | 轮换 token（新验证器落盘，旧会话全部失效） |
 | `dsh-remote token --disable` | 禁用 token（删除验证器与 pepper，关闭网关认证入口） |
@@ -100,8 +105,8 @@ $ dsh-remote status
 ```
 
 - **与设置面板共用 `gateway.yml`**：CLI 与设置面板读写同一文件、同一校验逻辑。
-- **生效语义**：CLI 改动落盘、下次启动生效，**token 类除外**——CLI 侧 `enable`/`--rotate`/`--disable` 都会改写验证器文件：默认 `token: auto` 模式下 `enable` **每次运行都会生成新的随机 token**（无沿用分支，重复 `enable` 即轮换）；自定义口令模式则沿用已配置口令，但同样以新 salt 重写验证器；`--rotate` 轮换 token；`--disable` 删除验证器与 pepper。运行中的网关经验证器指纹监视（30 秒轮询）检测到文件变化后**立即杀死全部活跃会话**（token 变化即刻作废）。注意：这是当前既有行为——若你期望"已存在 token 则沿用"的幂等语义，本版本未实现（文档如实描述，行为改动超出收尾范围）。
-- `status` 优先读取网关在 `127.0.0.1:<controlPort>` 暴露的只读状态端点（token 永不出进程）；端点不可达时回退为配置视图 + 审计日志尾部。
+- **生效语义**：CLI 改动落盘；普通配置按下次启动生效。CLI `enable`/`--rotate`/`--disable` 不与运行中的网关进程直接通信：`rotate`/`disable` 写入文件后，运行中网关通常由验证器指纹 watcher 在 ≤30 秒内发现并杀死全部活跃会话；因此 CLI 的会话失效不是严格即时。设置面板的 token rotate/disable 端点在网关进程内执行，可即时杀死会话。默认 `token: auto` 首次物化后由 `enable` 复用，只有 `--rotate` 换 token。
+- `status` 优先读取网关在 `127.0.0.1:<controlPort>` 暴露的只读状态端点。管理员 token 不经该 control 端点返回；CLI `token` 与面板 state API 按管理员/loopback 信任边界可读取配置中的明文 token；control 端点不可达时回退为配置视图 + 审计日志尾部。
 
 ## 配置参考
 
@@ -126,7 +131,7 @@ $ dsh-remote status
 
 **自定义口令模式**：将 `token` 设为自定义口令时，PBKDF2 迭代数必须 ≥ 300000，否则网关启动与 CLI `enable` 一律拒绝（防误配把口令模式裸奔）；随机 32B token 无字典攻击面、不依赖拉伸，v9 起迭代档位降至 100k（`PBKDF2_ITERATIONS_TOKEN`）。注意自定义口令存在离线暴力面（录下 salt/challenge/proof 可离线试猜），600k 拉伸是缓解不是消除——默认随机 token 无此面。
 
-**`crypto: off` 显式降级（D8）**：数据面退化为 HttpOnly + SameSite=Strict 会话 cookie 认证（含 WS upgrade），明文可被嗅探/冒用，属用户显式降级。v9 起登录握手不再依赖 WebCrypto，非回环明文 HTTP 下也可完成登录（`crypto: off` 适合低风险网络的减层或诊断场景）。`crypto: off` 与 `tls:<真证书路径>` 同时配置会被拒绝（冗余双层）。
+**协议版本说明**：`PROTOCOL_VERSION = 2` 的实际隔离是算法/实现隔离（v2 使用 ChaCha20-Poly1305，v1 为历史 AES-GCM 实现），用于拒绝新旧实现互解；**帧头没有版本字段**，21B 帧头仍只有 `sessionId + dir + seq`。业务 payload 内的 `v: 1` 是业务信封版本，不能当作协议版本或帧头版本。
 
 **场景模板**：仓库 `examples/` 下提供三份逐字段对齐 PLAN §7 的配置模板（内网直连 / 家庭 IPv6 / relay 中转），可直接复制修改。
 
@@ -137,7 +142,7 @@ $ dsh-remote status
 | 威胁 | 结论 |
 |---|---|
 | 被动嗅探/抓包/DPI/日志（用户内容与指令） | 防——数据面全 AEAD |
-| 会话劫持（窃取明文 cookie） | 防——数据面以 Ks 持有为认证，cookie 不承载身份（D13） |
+| 会话劫持（窃取明文 cookie） | 防（`crypto:on`）——静态资源 cookie 只是 presence gate，不承载有效数据面身份；数据面以 Ks/AEAD 持有即认证。`crypto:off` 为显式降级，cookie 即数据面身份 |
 | 存储泄露（验证器/数据库） | 防——验证器 pepper 加密，无 pepper 不可登录（D2/D7） |
 | 登录 proof 重放 | 防——challenge 一次性 + 60s TTL + 成功即作废（D2） |
 | 密文重放/篡改 | 防——AEAD + 会话级 seq 窗口（跨重连延续） |
@@ -206,6 +211,8 @@ src/
   config.ts          # gateway.yml schema（schemastery）与校验、默认值、文件 I/O、KDF 档位接线
   protocol/core.js   # 协议核心：帧格式/PBKDF2/HKDF/ECDH 原语（引擎无关）
   protocol/engines/  # v9 双引擎：node-engine（node:crypto 原生）/ browser-engine（noble 纯 JS）
+                         # node:crypto：ChaCha20-Poly1305=OpenSSL 原生，PBKDF2/HKDF/P-256 ECDH=Node 内置 WebCrypto
+                         # browser：@noble/ciphers/@noble/hashes/@noble/curves 纯 JS；engine.test.js 验证逐字节一致
   auth/              # 验证器（pepper 加密存储）、challenge、登录处理、限流、审计
   session/manager.ts # 会话：方向子密钥、seq 窗口、24h 轮换、验证器指纹监视
   server/            # TLS/自签、反代与数据面解密、WS 升级拦截、seam-probe

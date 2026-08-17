@@ -13,16 +13,24 @@ export interface RateLimiterOptions {
   maxBackoffMs?: number;
   /** Initial (level-1) backoff in ms. */
   baseBackoffMs?: number;
+  /** Maximum retained keys. */
+  maxEntries?: number;
+  /** Maximum retention for inactive backoff records. */
+  entryTtlMs?: number;
 }
 
 export class RateLimiter {
-  private state = new Map<string, { level: number; until: number }>();
+  private state = new Map<string, { level: number; until: number; touched: number }>();
   private baseBackoffMs: number;
   private maxBackoffMs: number;
+  private maxEntries: number;
+  private entryTtlMs: number;
 
   constructor(opts: RateLimiterOptions = {}) {
     this.baseBackoffMs = opts.baseBackoffMs ?? 1000;
     this.maxBackoffMs = opts.maxBackoffMs ?? 300_000;
+    this.maxEntries = opts.maxEntries ?? 4096;
+    this.entryTtlMs = opts.entryTtlMs ?? this.maxBackoffMs;
   }
 
   /** Update the backoff ceiling at runtime (settings-panel config writes). */
@@ -34,7 +42,12 @@ export class RateLimiter {
   check(key: string): number {
     const st = this.state.get(key);
     if (!st) return 0;
-    const wait = st.until - Date.now();
+    const now = Date.now();
+    if (now - st.touched > this.entryTtlMs) {
+      this.state.delete(key);
+      return 0;
+    }
+    const wait = st.until - now;
     if (wait <= 0) {
       this.state.delete(key);
       return 0;
@@ -44,10 +57,17 @@ export class RateLimiter {
 
   /** Record a failed attempt: double the backoff for this key. */
   recordFailure(key: string): void {
+    const now = Date.now();
     const prev = this.state.get(key);
-    const level = prev ? prev.level + 1 : 1;
+    const level = prev && now - prev.touched <= this.entryTtlMs ? prev.level + 1 : 1;
     const backoffMs = Math.min(this.baseBackoffMs * 2 ** (level - 1), this.maxBackoffMs);
-    this.state.set(key, { level, until: Date.now() + backoffMs });
+    this.state.delete(key);
+    this.state.set(key, { level, until: now + backoffMs, touched: now });
+    while (this.state.size > this.maxEntries) {
+      const oldest = this.state.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.state.delete(oldest);
+    }
   }
 
   /** Reset after a successful login. */

@@ -287,6 +287,7 @@ async function startEventPump(
       headers: innerUpgradeHeaders(req, innerCtx.innerPort),
     });
   } catch {
+    innerCtx.audit?.audit('warn', 'upgrade-reject', { path: realPath, reason: 'inner-upgrade' });
     outer.close(1008);
     return;
   }

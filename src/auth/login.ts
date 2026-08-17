@@ -280,17 +280,34 @@ export class LoginHandler {
     };
   }
 
-  /** POST /remote/logout — kill the session; no auth required (PLAN.md §5.1). */
-  async handleLogout(body: string): Promise<LoginResponse> {
+  /** POST /remote/logout — only the authenticated current session may log out. */
+  async handleLogout(req: IncomingMessage, body: string): Promise<LoginResponse> {
     let parsed: Record<string, unknown>;
     try {
       parsed = JSON.parse(body) as Record<string, unknown>;
     } catch {
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
-    const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId : '';
-    if (sessionId && this.sessions.kill(sessionId)) {
-      this.audit.audit('info', 'session-close', { sessionId, reason: 'logout' });
+    const cookie = sessionCookie(req);
+    if (!cookie) return { status: 401, json: { ok: false, error: 'unauthorized' } };
+
+    let session;
+    if (this.crypto) {
+      // crypto:on: the body id is only accepted when the authenticated session
+      // cookie owns that exact session. A body-only id is never authoritative.
+      const sessionId = typeof parsed.sessionId === 'string' ? parsed.sessionId : '';
+      session = sessionId ? this.sessions.get(sessionId) : undefined;
+      if (!session || session.cookieValue !== cookie) {
+        return { status: 401, json: { ok: false, error: 'unauthorized' } };
+      }
+    } else {
+      // crypto:off: the cookie is the sole data-plane identity; ignore any id
+      // supplied in the body, including ids belonging to another session.
+      session = this.sessions.findByCookie(cookie);
+      if (!session) return { status: 401, json: { ok: false, error: 'unauthorized' } };
+    }
+    if (this.sessions.kill(session.idB64)) {
+      this.audit.audit('info', 'session-close', { sessionId: session.idB64, reason: 'logout' });
     }
     return { status: 200, json: { ok: true } };
   }
@@ -319,6 +336,19 @@ export class LoginHandler {
     if (this.cfg.tls === 'off') return false;
     return (req.socket as { encrypted?: boolean }).encrypted === true;
   }
+}
+
+function sessionCookie(req: IncomingMessage): string | null {
+  const raw = req.headers.cookie;
+  if (!raw) return null;
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0 && part.slice(0, i).trim() === 'dsh_remote_session') {
+      const value = part.slice(i + 1).trim();
+      return value || null;
+    }
+  }
+  return null;
 }
 
 function clientIp(req: IncomingMessage): string {

@@ -12,11 +12,16 @@
     },
     "./client": {
       "default": "./lib/client.js"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "dsh": {
     "client": {
       "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime",
+        "@deepseek-ai/dsh-client-ui-settings"
+      ],
       "immediately": true
     }
   },
@@ -30,12 +35,16 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node scripts/copy-web.mjs && node scripts/build-client.mjs && node scripts/build-login.mjs && node scripts/build-worker.mjs",
+    "clean": "node scripts/clean.mjs",
+    "build": "npm run clean && tsc -p tsconfig.json && node scripts/copy-web.mjs && node scripts/build-client.mjs && node scripts/build-login.mjs && node scripts/build-worker.mjs",
+    "build:clean": "npm run build",
     "build:client": "node scripts/build-client.mjs",
     "build:login": "node scripts/build-login.mjs",
     "build:worker": "node scripts/build-worker.mjs",
+    "pretest": "npm run build",
     "test": "node --test tests/",
-    "test:protocol": "node --test tests/protocol.test.js"
+    "test:protocol": "node --test tests/protocol.test.js",
+    "pack:smoke": "npm run build && npm pack --dry-run"
   },
   "dependencies": {
     "@deepseek-ai/schemastery": "^3.18.1",

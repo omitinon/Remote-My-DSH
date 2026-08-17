@@ -488,12 +488,11 @@ export async function apply(ctx: Context): Promise<void> {
     logger.info(`remote-gateway listening on ${scheme}://${hostLabel}:${bound.port}`);
     for (const addr of accessAddresses(c)) logger.info(`  ${addr}`);
     logger.info('Windows 防火墙: 首次监听局域网口会触发系统询问，请放行一次（D11）。');
-    // P0 hint: plaintext http + crypto still on → browsers cannot run WebCrypto
-    // on a non-loopback origin (Secure Contexts), so LAN/remote sign-in needs
-    // TLS while localhost stays zero-step usable.
+    // P0 hint: plaintext HTTP is usable on LAN; TLS is optional when the user
+    // wants to prevent page-level active MITM and obtain browser trust.
     if (c.tls === 'off' && cryptoEnabled(c)) {
       logger.info(
-        `  提示：局域网/远程访问需开启 TLS 才能在浏览器中启用加密（https://<IP>:${c.port} 或 tls: auto 自签证书）；本机可直接访问 http://localhost:${c.port}。`,
+        `  提示：明文 LAN 可用；如需防范页面级主动 MITM 并获得浏览器信任，请配置 tls:path（或按项目支持方式启用 TLS）。`,
       );
     }
   }
@@ -777,7 +776,7 @@ export async function apply(ctx: Context): Promise<void> {
         }
         if (pathname === '/remote/logout' && req.method === 'POST') {
           const body = await readBody(req, BODY_LIMIT);
-          writeLoginResponse(res, await st.login.handleLogout(body));
+          writeLoginResponse(res, await st.login.handleLogout(req, body));
           return;
         }
         if (pathname.startsWith('/remote/')) {
@@ -1111,7 +1110,7 @@ export async function apply(ctx: Context): Promise<void> {
   // --- registration & startup ------------------------------------------------
   const unregisterApi = ctx.webServer.register({
     kind: 'prefix',
-    path: '/api/remote-gateway/',
+    path: '/api/remote-gateway',
     handler: (req, res) => {
       void handleApi(req, res);
     },

@@ -196,10 +196,9 @@ async function startInnerServer() {
     res.end('inner 404');
   });
   // Inner WS endpoint for /api/events.mux: answer the handshake, emit one
-  // event and leave the socket open — the gateway pumps the evt frame down to
-  // the outer client; the test tears the outer socket down afterwards and the
-  // top-level after() destroys the tracked inner socket (sending a close frame
-  // here would race the event frame through the gateway's async pump).
+  // event in the same packet as the 101 response, and leave the socket open.
+  // Real DSH can do this when its first event is ready immediately; the
+  // gateway must drain the HTTP upgrade `head` instead of losing the event.
   server.on('upgrade', (req, socket) => {
     rec.wsPaths.push(new URL(req.url ?? '/', 'http://x').pathname);
     const key = String(req.headers['sec-websocket-key'] ?? '');
@@ -212,12 +211,7 @@ async function startInnerServer() {
         '\r\n',
     );
     trackSocket(socket);
-    // Emit the event shortly AFTER the 101 so it arrives as new socket data
-    // (a frame sent synchronously with the handshake would be folded into the
-    // upgrade `head`, which the gateway's WsEndpoint does not re-parse).
-    setTimeout(() => {
-      socket.write(encodeWsFrame(0x1, Buffer.from('data: hello from inner\n\n', 'utf8'), false));
-    }, 30);
+    socket.write(encodeWsFrame(0x1, Buffer.from('data: hello from inner\n\n', 'utf8'), false));
     socket.on('error', () => {});
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));

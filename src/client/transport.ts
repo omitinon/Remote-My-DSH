@@ -62,6 +62,22 @@ const CARRIER_PATHS = new Set([RPC_ENDPOINT, '/api/ws']);
 // Rotation grace for s2c frames already in flight (PLAN §5.2, mirrors the
 // server's KEY_GRACE_MS).
 const KEY_GRACE_MS = 5 * 60 * 1000;
+// Bootstrap is deliberately bounded: a wedged IndexedDB or resume request must
+// never leave the gates installed forever (which would hang every fetch/WS).
+const BOOT_TIMEOUT_MS = 15 * 1000;
+
+function withTimeout(promise, ms, label, onTimeout) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      if (onTimeout) onTimeout();
+      const err = new Error(`${label} timed out`);
+      err.code = 'DSH_BOOT_TIMEOUT';
+      reject(err);
+    }, ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 // hop-by-hop + authority headers never travel inside the AEAD body (PLAN §5.2).
 const HOP_BY_HOP = new Set([
@@ -335,17 +351,32 @@ async function restoreFromRecord(rec) {
 
 async function resumeHandshake(origFetch, idb) {
   const tabNonce = randomBytes(32);
-  const res = await origFetch('/remote/resume', {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const request = origFetch('/remote/resume', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ sessionId: idb.sessionId, tabNonce: b64(tabNonce) }),
+    ...(controller ? { signal: controller.signal } : {}),
+  });
+  const res = await withTimeout(request, BOOT_TIMEOUT_MS, 'remote resume', () => {
+    try {
+      if (controller) controller.abort();
+    } catch {
+      // ignore
+    }
   });
   if (!res.ok) {
     const err = new Error(`resume failed: HTTP ${res.status}`);
     err.httpStatus = res.status;
     throw err;
   }
-  const data = await res.json();
+  const data = await withTimeout(res.json(), BOOT_TIMEOUT_MS, 'remote resume response', () => {
+    try {
+      if (controller) controller.abort();
+    } catch {
+      // ignore
+    }
+  });
   if (
     !data ||
     typeof data.tabSessionId !== 'string' ||
@@ -403,15 +434,21 @@ async function restoreSession(origFetch) {
   // No sessionStorage record → try the remember-this-device resume handshake.
   let idb = null;
   try {
-    idb = await idbGet();
+    idb = await withTimeout(idbGet(), BOOT_TIMEOUT_MS, 'IndexedDB read');
   } catch (err) {
     console.error('[dsh-remote] IndexedDB read failed:', err);
+    // A timeout is not equivalent to "no remembered session": allowing the
+    // passthrough path here would downgrade a crypto-on tab to plaintext.
+    if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
   }
   if (idb && idb.v === 2 && idb.remember === true && typeof idb.ks === 'string') {
     try {
       return await resumeHandshake(origFetch, idb);
     } catch (err) {
       console.error('[dsh-remote] resume handshake failed:', err);
+      // A wedged resume is a boot failure, not an absent session: do not
+      // release the gates into plaintext passthrough.
+      if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       if (err && err.httpStatus === 401) {
         idbClear().catch(() => {});
       }
@@ -1083,12 +1120,13 @@ export function installDataPlaneWrapper() {
     typeof rec.sessionId === 'string' &&
     typeof rec.ks === 'string'
   );
-
   const origFetch = globalThis.fetch.bind(globalThis);
   const OrigWebSocket = globalThis.WebSocket;
   let bootResolve;
-  const bootReady = new Promise((resolve) => {
+  let bootReject;
+  const bootReady = new Promise((resolve, reject) => {
     bootResolve = resolve;
+    bootReject = reject;
   });
   let finalFetch = null;
 
@@ -1099,87 +1137,141 @@ export function installDataPlaneWrapper() {
   };
 
   // --- gated WebSocket (deferred construction until boot completes) ---------
-  const gatedWebSocket = new Proxy(function GatedWebSocket() {}, {
-    construct(_target, args) {
-      const stateObj = {
-        listeners: [],
-        onopen: null,
-        onmessage: null,
-        onclose: null,
-        onerror: null,
-        binaryType: 'blob',
-        raw: null,
-        url: String(args[0]),
-      };
-      const install = () => {
-        if (stateObj.raw) return stateObj.raw;
-        const Ctor = globalThis.WebSocket;
-        // If boot never finished, the global is still us — fall back to native.
-        const ctor = Ctor === gatedWebSocket ? OrigWebSocket : Ctor;
-        const raw = new ctor(...args);
-        stateObj.raw = raw;
-        try {
-          raw.binaryType = stateObj.binaryType;
-        } catch {
-          // ignore
-        }
-        for (const l of stateObj.listeners) raw.addEventListener(l.type, l.fn, l.opts);
-        for (const prop of ['open', 'message', 'close', 'error']) {
-          const fn = stateObj['on' + prop];
-          if (typeof fn === 'function') raw['on' + prop] = fn;
-        }
-        return raw;
-      };
-      bootReady.then(install).catch(() => {});
-      const proxy = {
-        addEventListener(type, fn, opts) {
-          stateObj.listeners.push({ type, fn, opts });
-          if (stateObj.raw) stateObj.raw.addEventListener(type, fn, opts);
-        },
-        removeEventListener(type, fn, opts) {
-          stateObj.listeners = stateObj.listeners.filter((l) => !(l.type === type && l.fn === fn));
-          if (stateObj.raw) stateObj.raw.removeEventListener(type, fn, opts);
-        },
-        send(data) {
-          bootReady.then(install).then((raw) => raw.send(data)).catch(() => {});
-        },
-        close(code, reason) {
-          bootReady.then(install).then((raw) => raw.close(code, reason)).catch(() => {});
-        },
-      };
-      return new Proxy(proxy, {
-        get(t, prop) {
-          if (prop in t) return t[prop];
-          if (stateObj.raw && prop in stateObj.raw) {
-            const v = stateObj.raw[prop];
-            return typeof v === 'function' ? v.bind(stateObj.raw) : v;
-          }
-          if (prop === 'readyState') return 0;
-          if (prop === 'url') return stateObj.url;
-          if (prop === 'binaryType') return stateObj.binaryType;
-          return undefined;
-        },
-        set(t, prop, value) {
-          if (prop === 'binaryType') {
-            stateObj.binaryType = value;
-            if (stateObj.raw) stateObj.raw.binaryType = value;
-            return true;
-          }
-          if (prop === 'onopen' || prop === 'onmessage' || prop === 'onclose' || prop === 'onerror') {
-            stateObj[prop] = value;
-            if (stateObj.raw) stateObj.raw[prop] = value;
-            return true;
-          }
-          t[prop] = value;
-          return true;
-        },
-      });
-    },
-  });
-  gatedWebSocket.CONNECTING = 0;
-  gatedWebSocket.OPEN = 1;
-  gatedWebSocket.CLOSING = 2;
-  gatedWebSocket.CLOSED = 3;
+  // Use a real constructable class for the gate. A Proxy-backed object can
+  // satisfy basic event calls but is not a faithful WebSocket instance for
+  // runtimes that inspect the constructor, prototype, or static constants.
+  class GatedWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+
+    constructor(...args) {
+      this._args = args;
+      this._listeners = [];
+      this._raw = null;
+      this._url = String(args[0]);
+      this._binaryType = 'blob';
+      this._onopen = null;
+      this._onmessage = null;
+      this._onclose = null;
+      this._onerror = null;
+    }
+
+    _install() {
+      if (this._raw) return this._raw;
+      const Ctor = globalThis.WebSocket;
+      // A failed boot must remain fail-closed; never fall back to native.
+      const ctor = Ctor === GatedWebSocket ? OrigWebSocket : Ctor;
+      if (typeof ctor !== 'function') throw new Error('WebSocket unavailable');
+      const raw = new ctor(...this._args);
+      this._raw = raw;
+      try {
+        raw.binaryType = this._binaryType;
+      } catch {
+        // ignore
+      }
+      for (const l of this._listeners) raw.addEventListener(l.type, l.fn, l.opts);
+      for (const prop of ['open', 'message', 'close', 'error']) {
+        const fn = this['_on' + prop];
+        if (typeof fn === 'function') raw['on' + prop] = fn;
+      }
+      return raw;
+    }
+
+    _ready() {
+      return bootReady.then(() => this._install());
+    }
+
+    get url() {
+      return this._raw ? this._raw.url : this._url;
+    }
+
+    get readyState() {
+      return this._raw ? this._raw.readyState : GatedWebSocket.CONNECTING;
+    }
+
+    get bufferedAmount() {
+      return this._raw ? this._raw.bufferedAmount : 0;
+    }
+
+    get extensions() {
+      return this._raw ? this._raw.extensions : '';
+    }
+
+    get protocol() {
+      return this._raw ? this._raw.protocol : '';
+    }
+
+    get binaryType() {
+      return this._binaryType;
+    }
+
+    set binaryType(value) {
+      this._binaryType = value;
+      if (this._raw) this._raw.binaryType = value;
+    }
+
+    get onopen() {
+      return this._onopen;
+    }
+
+    set onopen(value) {
+      this._onopen = typeof value === 'function' ? value : null;
+      if (this._raw) this._raw.onopen = this._onopen;
+    }
+
+    get onmessage() {
+      return this._onmessage;
+    }
+
+    set onmessage(value) {
+      this._onmessage = typeof value === 'function' ? value : null;
+      if (this._raw) this._raw.onmessage = this._onmessage;
+    }
+
+    get onclose() {
+      return this._onclose;
+    }
+
+    set onclose(value) {
+      this._onclose = typeof value === 'function' ? value : null;
+      if (this._raw) this._raw.onclose = this._onclose;
+    }
+
+    get onerror() {
+      return this._onerror;
+    }
+
+    set onerror(value) {
+      this._onerror = typeof value === 'function' ? value : null;
+      if (this._raw) this._raw.onerror = this._onerror;
+    }
+
+    addEventListener(type, fn, opts) {
+      this._listeners.push({ type, fn, opts });
+      if (this._raw) this._raw.addEventListener(type, fn, opts);
+    }
+
+    removeEventListener(type, fn, opts) {
+      this._listeners = this._listeners.filter((l) => !(l.type === type && l.fn === fn));
+      if (this._raw) this._raw.removeEventListener(type, fn, opts);
+    }
+
+    dispatchEvent(event) {
+      return this._raw ? this._raw.dispatchEvent(event) : false;
+    }
+
+    send(data) {
+      this._ready().then((raw) => raw.send(data)).catch(() => {});
+    }
+
+    close(code, reason) {
+      this._ready().then((raw) => raw.close(code, reason)).catch(() => {});
+    }
+  }
+
+  const gatedWebSocket = GatedWebSocket;
 
   // Install the gates immediately so no data-plane byte can escape while the
   // async session restore is running.
@@ -1211,13 +1303,15 @@ export function installDataPlaneWrapper() {
         return await restoreSession(origFetch);
       } catch (err) {
         console.error('[dsh-remote] session restore failed:', err);
-        return null;
+        // A recognized crypto session must never become plaintext because
+        // restoration stalled or failed unexpectedly.
+        throw err;
       }
     }
     return restoreSession(origFetch); // IDB resume path (async probe)
   };
 
-  boot()
+  withTimeout(boot(), BOOT_TIMEOUT_MS, 'data-plane boot')
     .then((state) => {
       if (state) {
         finalize(state);
@@ -1227,22 +1321,20 @@ export function installDataPlaneWrapper() {
         // own cookie gate redirects the app to /login; never silently wrap.
         finalize(null);
       }
+      bootResolve();
     })
     .catch((err) => {
       console.error('[dsh-remote] data-plane boot failed:', err);
-      // Fail loud (risk 18): an unusable gateway session must not degrade to a
-      // silent plaintext fallback. Restore the native globals and re-login.
+      // Fail closed: keep the gates installed so fetch/WebSocket cannot fall
+      // back to native plaintext while the application is redirected.
       try {
         sessionStorage.removeItem(SESSION_KEY);
       } catch {
         // ignore
       }
-      finalize(null);
+      bootReject(err);
       if (typeof location !== 'undefined') {
         location.replace('/login');
       }
-    })
-    .finally(() => {
-      bootResolve();
     });
 }

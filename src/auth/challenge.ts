@@ -28,6 +28,8 @@ export interface ChallengeEntry {
 export class ChallengeTable {
   private map = new Map<string, { entry: ChallengeEntry; createdAt: number }>();
   private max: number;
+  /** Reservations made before async ECDH generation completes. */
+  private pendingCreates = 0;
 
   constructor(max = MAX_CHALLENGES) {
     this.max = max;
@@ -39,17 +41,22 @@ export class ChallengeTable {
     preSessionId: Uint8Array;
     serverPub: Uint8Array;
   }> {
-    if (this.map.size >= this.max) {
+    if (this.map.size + this.pendingCreates >= this.max) {
       throw new RateLimitedError('challenge table full');
     }
-    const preSessionId = core.randomBytes(PRE_SESSION_LEN);
-    const challenge = core.randomBytes(CHALLENGE_LEN);
-    const { publicKey, privateKey } = await core.generateEcdhKeyPair();
-    this.map.set(core.b64(preSessionId), {
-      entry: { challenge, serverPub: publicKey, privateKey },
-      createdAt: Date.now(),
-    });
-    return { challenge, preSessionId, serverPub: publicKey };
+    this.pendingCreates++;
+    try {
+      const preSessionId = core.randomBytes(PRE_SESSION_LEN);
+      const challenge = core.randomBytes(CHALLENGE_LEN);
+      const { publicKey, privateKey } = await core.generateEcdhKeyPair();
+      this.map.set(core.b64(preSessionId), {
+        entry: { challenge, serverPub: publicKey, privateKey },
+        createdAt: Date.now(),
+      });
+      return { challenge, preSessionId, serverPub: publicKey };
+    } finally {
+      this.pendingCreates--;
+    }
   }
 
   /**

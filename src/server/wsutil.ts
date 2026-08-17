@@ -120,6 +120,19 @@ export class WsEndpoint {
     socket.on('error', () => {
       /* surface via close */
     });
+
+    // `http.ClientRequest` exposes bytes received with the 101 response as
+    // `head`, and DSH can send the first event in that same packet. Defer the
+    // drain by one microtask so callers can attach their message/close
+    // listeners immediately after constructing the endpoint.
+    if (this.buffer.length > 0) {
+      queueMicrotask(() => {
+        if (this.closed || this.buffer.length === 0) return;
+        const buffered = this.buffer;
+        this.buffer = Buffer.alloc(0);
+        this.onData(buffered);
+      });
+    }
   }
 
   onMessage(cb: (msg: WsMessage) => void): void {

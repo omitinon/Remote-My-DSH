@@ -261,15 +261,13 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         // Plaintext error from the gateway (e.g. 403/401 body). Treat as fatal
         // for this socket but keep the session.
         if (!this._closed) {
-          this._closed = true;
-          this._teardown();
-          this._emit('error', new Event('error'));
-          this._emit('close', new CloseEvent('close', { code: 1006, reason: data, wasClean: false }));
-        }
-        try {
-          this._raw.close();
-        } catch {
-          // ignore
+          this._terminate(1006, data, false, true);
+        } else {
+          try {
+            this._raw.close();
+          } catch {
+            // ignore
+          }
         }
         return;
       }
@@ -284,28 +282,14 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         } catch {
           // MAC failure: the server dropped this connection but the session
           // survives (PLAN §5.2). Close the socket, keep the session.
-          this._closed = true;
-          this._teardown();
-          this._emit('close', new CloseEvent('close', { code: 1006, reason: 'authentication failure', wasClean: false }));
-          try {
-            this._raw.close();
-          } catch {
-            // ignore
-          }
+          this._terminate(1006, 'authentication failure', false, false);
           return;
         }
         if (!p) continue; // replay / stale / ahead — drop
         if (p.t === 'rot') continue; // applied inside decodeS2c
         if (p.t === 'evt') {
           if (p.close === true) {
-            this._closed = true;
-            this._teardown();
-            this._emit('close', new CloseEvent('close', { code: 1000, reason: '', wasClean: true }));
-            try {
-              this._raw.close();
-            } catch {
-              // ignore
-            }
+            this._terminate(1000, '', true, false);
             return;
           }
           if (typeof p.data === 'string') {
@@ -327,30 +311,28 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
             }));
           }
         } else if (p.t === 'close') {
-          this._closed = true;
-          this._teardown();
-          this._emit('close', new CloseEvent('close', { code: 1000, reason: '', wasClean: true }));
-          try {
-            this._raw.close();
-          } catch {
-            // ignore
-          }
+          this._terminate(1000, '', true, false);
           return;
         }
       }
     }
 
-    _failRawSocket(reason) {
-      if (this._closed) return;
+    _terminate(code, reason, wasClean, emitError, rawCode, rawReason) {
       this._closed = true;
       this._teardown();
-      this._emit('error', new Event('error'));
-      this._emit('close', new CloseEvent('close', { code: 1013, reason, wasClean: false }));
+      if (emitError) this._emit('error', new Event('error'));
+      this._emit('close', new CloseEvent('close', { code, reason, wasClean }));
       try {
-        this._raw.close(1013, reason.slice(0, 123));
+        if (rawCode === undefined) this._raw.close();
+        else this._raw.close(rawCode, rawReason);
       } catch {
         // ignore
       }
+    }
+
+    _failRawSocket(reason) {
+      if (this._closed) return;
+      this._terminate(1013, reason, false, true, 1013, reason.slice(0, 123));
     }
 
     _handleRawClose(ev) {

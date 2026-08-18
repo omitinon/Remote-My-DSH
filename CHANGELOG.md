@@ -2,6 +2,24 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：客户端去冗余重构（2026-08-18）｜✅ 已同步
+
+#### Changed
+
+- `src/client/fetch-wrapper.ts`：提取请求元数据组装函数，合并 `readRequestMeta()` 的标准输入分支；保留带 body 的 `Request` 特殊重建、body 限制、hop-by-hop 过滤和 401/409 fail-closed 语义。
+- `src/client/panel.ts`：合并初始加载与 `refresh()` 的重复请求逻辑，保留卸载取消保护；启用/禁用提示改用刷新后的状态，避免异步旧闭包状态造成反向提示。
+- `src/client/transport.ts`：缓存同一安装作用域内的 `injectedConfig()` 结果，不改变配置快照、gate 安装、恢复链和 crypto fail-closed 行为。
+- `src/client/ws-wrapper.ts`：抽取严格等价的终止清理辅助函数；close code、reason、事件顺序、raw close 行为以及 MAC、协议、队列和 bfcache 防护保持不变。
+
+#### Verification
+
+- `npm test`：211/211（15 套件）通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：并发重构 Agent，主 Agent 复核；已同步到 README.md、PROJECT.md 与 AGENTS.md。）
+
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。语言为中文（对外文档中文原则）。
 
 > **统一变更记录入口**：任何主/Sub Agent 改完一批文件后，只在「### 本批次：…」节追加记录（文件路径 + 详细改动 + 来源），不直接改 README 等其他文档；git 提交前由整理 Agent 读本文件未同步节，统一同步到 README.md / PROJECT.md / archive/ACCEPTANCE_STATUS.md / archive/REMOTE_PARITY_PLAN.md / AGENTS.md 批次索引等，再将节标题标记为「✅ 已同步」（未同步为「⏳ 未同步」），同步后内容保留、兼作完整变更史。流程细则见 `AGENTS.md`「任务编排与文档流程」。

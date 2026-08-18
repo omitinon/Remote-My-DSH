@@ -46,6 +46,7 @@
 
 ### 3.2 已实现能力
 
+- **客户端维护性**：客户端包装层已完成一次去冗余重构：请求元数据组装、设置面板刷新请求、安装作用域配置缓存和 WebSocket 终止清理逻辑分别集中到对应辅助实现；保持原有请求重建、取消保护、配置快照、协议/事件顺序和 crypto fail-closed 语义不变。
 - **认证**：挑战-应答 + ECDHE 前向保密；默认随机 32B token（可自定义口令），验证器由 PBKDF2 派生密钥 + pepper 加密保护、分离存放；登录 proof 不携带 token（token 明文落盘于受限 `gateway.yml`）。
 - **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble / 网关 node:crypto）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。
 - **会话**：默认 `browser+2h` 滑动续期（数据帧驱动 `touch()`、无心跳帧），`fixed:<dur>` 固定到期不滑动；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。

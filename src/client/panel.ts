@@ -135,31 +135,31 @@ export function RemoteAccessPanel() {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const loadPanelData = useCallback(async (isCancelled = () => false) => {
     const [s, c] = await Promise.all([fetchJson(API_STATE), fetchJson(API_CONFIG)]);
-    if (s.ok && s.data) setRun(s.data);
-    if (c.ok && c.data && c.data.config) {
+    if (isCancelled()) return { state: s, config: c };
+
+    const sOk = s.ok && s.data;
+    const cOk = c.ok && c.data && c.data.config;
+    if (sOk) setRun(s.data);
+    if (cOk) {
       syncConfig(c.data.config);
-      if (s.ok && s.data) setQrToken(s.data.qrcodeData || s.data.token || null);
+      if (sOk) setQrToken(s.data.qrcodeData || s.data.token || null);
     }
-    return { state: s, config: c };
+    return { state: s, config: c, stateOk: sOk, configOk: cOk };
   }, [syncConfig]);
+
+  const refresh = useCallback(() => loadPanelData(), [loadPanelData]);
 
   // --- initial load ---------------------------------------------------------
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [s, c] = await Promise.all([fetchJson(API_STATE), fetchJson(API_CONFIG)]);
-        if (cancelled) return;
-        const sOk = s.ok && s.data;
-        const cOk = c.ok && c.data && c.data.config;
-        if (sOk) {
-          setRun(s.data);
-          setQrToken(s.data.qrcodeData || s.data.token || null);
-        }
-        if (cOk) syncConfig(c.data.config);
-        if (!sOk && !cOk) {
+        const result = await loadPanelData(() => cancelled);
+        if (cancelled || !result) return;
+        if (!result.stateOk && !result.configOk) {
+          const { state: s, config: c } = result;
           setLoadError(
             (s.data && s.data.error) || (c.data && c.data.error) || t('state.error'),
           );
@@ -173,7 +173,7 @@ export function RemoteAccessPanel() {
     return () => {
       cancelled = true;
     };
-  }, [syncConfig, t]);
+  }, [loadPanelData, t]);
 
   // --- QR code rendering ----------------------------------------------------
   useEffect(() => {
@@ -202,10 +202,11 @@ export function RemoteAccessPanel() {
   // --- enable / disable switch (disable keeps config; §4.6) -----------------
   const toggleEnabled = async () => {
     if (!cfg || !run || busy) return;
+    const wasEnabled = !!run.enabled;
     setBusy(true);
     setNotice(null);
     try {
-      if (run.enabled) {
+      if (wasEnabled) {
         // Disable = gateway stops listening, config retained → PUT enabled:false.
         const res = await putJson(API_CONFIG, { ...cfg, enabled: false });
         if (!res.ok) {
@@ -219,8 +220,9 @@ export function RemoteAccessPanel() {
           return;
         }
       }
-      await refresh();
-      setNotice({ kind: 'ok', text: run.enabled ? t('enable.offDone') : t('enable.onDone') });
+      const refreshed = await refresh();
+      const enabledAfter = refreshed.stateOk && refreshed.state.data ? !!refreshed.state.data.enabled : !wasEnabled;
+      setNotice({ kind: 'ok', text: enabledAfter ? t('enable.onDone') : t('enable.offDone') });
     } catch (err) {
       setNotice({ kind: 'error', text: (err && err.message) || String(err) });
     } finally {

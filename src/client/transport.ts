@@ -301,8 +301,9 @@ export function installDataPlaneWrapper() {
   globalThis.WebSocket = gatedWebSocket;
   globalThis.__dshRemoteWrapped = true;
 
+  const config = injectedConfig();
   const paddingBytes = normalizePadding(
-    injectedConfig().padding ?? injectedConfig().paddingBytes ?? 0,
+    config.padding ?? config.paddingBytes ?? 0,
   );
 
   const finalize = (state) => {

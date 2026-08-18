@@ -85,37 +85,33 @@ function pickHeaders(headers) {
  * TypeError for that combination (bootstrap.js bug, fixed). A Request input
  * with a body-bearing init is rebuilt from the init parts instead.
  */
-async function readRequestMeta(input, init) {
-  if (input instanceof Request) {
-    if (init && typeof init.body !== 'undefined' && init.body !== null) {
-      const req = new Request(input.url, {
-        method: init.method ?? input.method,
-        headers: init.headers ?? input.headers,
-        signal: init.signal ?? input.signal,
-        body: init.body,
-      });
-      return {
-        method: req.method,
-        headers: pickHeaders(req.headers),
-        signal: req.signal,
-        bodyBytes: await readBody(req),
-      };
-    }
-    const req = new Request(input, init); // allowed: init carries no body
-    return {
-      method: req.method,
-      headers: pickHeaders(req.headers),
-      signal: req.signal,
-      bodyBytes: await readBody(req),
-    };
-  }
-  const req = new Request(input, init);
+async function requestMeta(req) {
   return {
     method: req.method,
     headers: pickHeaders(req.headers),
     signal: req.signal,
     bodyBytes: await readBody(req),
   };
+}
+
+async function readRequestMeta(input, init) {
+  if (input instanceof Request) {
+    if (init && typeof init.body !== 'undefined' && init.body !== null) {
+      // Preserve this reconstruction: browsers throw when a Request object is
+      // combined with an init that supplies a body.
+      const req = new Request(input.url, {
+        method: init.method ?? input.method,
+        headers: init.headers ?? input.headers,
+        signal: init.signal ?? input.signal,
+        body: init.body,
+      });
+      return requestMeta(req);
+    }
+    const req = new Request(input, init); // allowed: init carries no body
+    return requestMeta(req);
+  }
+  const req = new Request(input, init);
+  return requestMeta(req);
 }
 
 // ---------------------------------------------------------------------------

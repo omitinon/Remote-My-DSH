@@ -5,13 +5,43 @@
 // All protocol crypto goes through src/protocol/core.js.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import * as core from '../protocol/core.js';
 
 const PEPPER_LEN = 32;
 const VERIFIER_FILE = 'remote-verifier.json';
 const PEPPER_FILE = 'remote-pepper.key';
 const VERIFIER_NONCE_INFO = 'dsh-remote-verifier';
+// Refresh credential layout (REMOTE_AUTH_REFRESH_PLAN §3.2): the 88-byte blob
+// b64( rid(32) ‖ fp(32) ‖ exp_be(8) ‖ tag(16) ) is verified on the server only.
+const RID_LEN = 32;
+const FP_LEN = 32;
+const EXP_LEN = 8;
+const TAG_LEN = 16;
+const R_LEN = RID_LEN + FP_LEN + EXP_LEN + TAG_LEN;
+
+/**
+ * Absolute expiry (ms since epoch) for a refresh credential minted at `now`.
+ * This mirrors config.ts parseRefreshExp exactly, kept local so this module
+ * stays importable from type-stripped test entry points (no runtime dependency
+ * on the .ts-only config module — the two must stay in lockstep).
+ * 'once'/'permanent' carry exp=0 (never time-expire; 'once' is enforced by the
+ * single-use consumed set, 'permanent' by token-rotation fp matching only).
+ */
+function refreshExpMs(refresh: string, now: number): number {
+  const mult: Record<string, number> = {
+    '10m': 600_000,
+    '30m': 1_800_000,
+    '1h': 3_600_000,
+    '3h': 10_800_000,
+    '6h': 21_600_000,
+    '12h': 43_200_000,
+    '1d': 86_400_000,
+  };
+  const ms = mult[refresh];
+  if (ms === undefined) return 0; // 'once' | 'permanent' (or unknown -> never time-expire)
+  return now + ms;
+}
 
 export interface VerifierRecord {
   salt: Uint8Array;
@@ -130,4 +160,92 @@ export class VerifierStore {
       // On Windows chmod is often a no-op; the startup path logs an ACL hint.
     }
   }
+}
+
+// --- refresh credentials (REMOTE_AUTH_REFRESH_PLAN §3.2) ---------------------
+// R = b64( rid(32) ‖ fp(32) ‖ exp_be(8) ‖ tag(16) ); tag = HMAC-SHA256(pepper,
+// rid ‖ fp ‖ exp_be)[0:16]. The server mints R at login (remember=true) and
+// verifies it on /remote/refresh, where it mints a brand-new main session from
+// Ks = HKDF(rid, 'refresh' ‖ serverRandom) — no verifier PBKDF2, no persisted
+// session, works across a gateway restart. fp pins R to the current verifier
+// file, so a token rotation revokes every outstanding R.
+
+/** Current verifier file fingerprint as raw 32 bytes (fp field of R). */
+async function currentFingerprint(verifier: VerifierStore): Promise<Uint8Array> {
+  const fpHex = await verifier.verifyFileFingerprint();
+  return new Uint8Array(Buffer.from(fpHex, 'hex'));
+}
+
+/** 8-byte big-endian expiry timestamp (ms since epoch; 0 = never expires). */
+function expToBytes(exp: number): Uint8Array {
+  const out = new Uint8Array(EXP_LEN);
+  new DataView(out.buffer).setBigInt64(0, BigInt(exp), false);
+  return out;
+}
+
+/**
+ * Mint a refresh credential for the current verifier + refresh policy.
+ * Returns the base64 R blob handed to the client on login (remember=true).
+ */
+export async function issueRefresh(verifier: VerifierStore, refreshCfg: string): Promise<string> {
+  const rid = core.randomBytes(RID_LEN);
+  const fp = await currentFingerprint(verifier);
+  const exp = expToBytes(refreshExpMs(refreshCfg, Date.now()));
+  const pepper = await verifier.getPepper();
+  const mac = createHmac('sha256', Buffer.from(pepper))
+    .update(Buffer.from(rid))
+    .update(Buffer.from(fp))
+    .update(Buffer.from(exp))
+    .digest()
+    .subarray(0, TAG_LEN);
+  const blob = new Uint8Array(R_LEN);
+  blob.set(rid, 0);
+  blob.set(fp, RID_LEN);
+  blob.set(exp, RID_LEN + FP_LEN);
+  blob.set(mac, RID_LEN + FP_LEN + EXP_LEN);
+  return core.b64(blob);
+}
+
+export type RefreshVerifyResult =
+  | { ok: true; rid: Uint8Array }
+  | { ok: false; reason: 'bad-refresh' | 'expired' | 'rotated' };
+
+/**
+ * Verify an R blob: length, HMAC tag (pepper), time expiry and verifier
+ * fingerprint binding. Returns the embedded rid on success so the caller can
+ * derive Ks = HKDF(rid, 'refresh' ‖ serverRandom) without touching the token.
+ */
+export async function verifyRefresh(
+  verifier: VerifierStore,
+  blob: string,
+): Promise<RefreshVerifyResult> {
+  let raw: Uint8Array;
+  try {
+    raw = core.unb64(blob);
+  } catch {
+    return { ok: false, reason: 'bad-refresh' };
+  }
+  if (raw.length !== R_LEN) return { ok: false, reason: 'bad-refresh' };
+  const rid = raw.slice(0, RID_LEN);
+  const fp = raw.slice(RID_LEN, RID_LEN + FP_LEN);
+  const exp = raw.slice(RID_LEN + FP_LEN, RID_LEN + FP_LEN + EXP_LEN);
+  const tag = raw.slice(RID_LEN + FP_LEN + EXP_LEN);
+  // Constant-time tag compare; a length mismatch is already bad-refresh.
+  const pepper = await verifier.getPepper();
+  const expect = createHmac('sha256', Buffer.from(pepper))
+    .update(Buffer.from(rid))
+    .update(Buffer.from(fp))
+    .update(Buffer.from(exp))
+    .digest()
+    .subarray(0, TAG_LEN);
+  if (!timingSafeEqual(Buffer.from(tag), Buffer.from(expect))) {
+    return { ok: false, reason: 'bad-refresh' };
+  }
+  const expMs = Number(new DataView(exp.buffer, exp.byteOffset, EXP_LEN).getBigInt64(0, false));
+  if (expMs !== 0 && Date.now() > expMs) return { ok: false, reason: 'expired' };
+  const nowFp = await currentFingerprint(verifier);
+  if (!timingSafeEqual(Buffer.from(fp), Buffer.from(nowFp))) {
+    return { ok: false, reason: 'rotated' };
+  }
+  return { ok: true, rid };
 }

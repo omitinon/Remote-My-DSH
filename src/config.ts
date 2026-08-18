@@ -43,6 +43,12 @@ export interface GatewayConfig {
   iterations: number;
   /** Known reverse proxies whose X-Forwarded-For is trusted for rate limiting. */
   knownProxy: string[];
+  /**
+   * Refresh-credential lifetime (REMOTE_AUTH_REFRESH_PLAN §3.2):
+   * 'once'|'10m'|'30m'|'1h'|'3h'|'6h'|'12h'|'1d'|'permanent'. 'once' mints a
+   * single-use R, 'permanent' an R with exp=0 (usable until token rotation).
+   */
+  refresh: string;
   /** Optional read-only control endpoint on 127.0.0.1 for `dsh-remote status`. */
   controlPort: number | null;
 }
@@ -62,6 +68,7 @@ export function defaultConfig(): GatewayConfig {
     allowIps: [],
     iterations: PBKDF2_ITERATIONS_DEFAULT,
     knownProxy: [],
+    refresh: '12h',
     controlPort: null,
   };
 }
@@ -85,6 +92,7 @@ export const GatewaySchema = z.object({
   allowIps: z.array(z.string()).default([]),
   iterations: z.natural().default(PBKDF2_ITERATIONS_DEFAULT),
   knownProxy: z.array(z.string()).default([]),
+  refresh: z.string().default('12h'),
   // schemastery 3.18 has no .nullable(); .required(false) marks null/undefined
   // input as optional and .default(null) supplies the fallback value.
   controlPort: z.natural().max(65535).required(false).default(null as unknown as number),
@@ -106,6 +114,13 @@ export function validateConfig(cfg: GatewayConfig): void {
   }
   if (!/^browser\+(\d+[hdms])$/.test(cfg.session) && !/^fixed:(\d+[hdms])$/.test(cfg.session)) {
     throw new Error('gateway: session must be "browser+<dur>" or "fixed:<dur>" (e.g. browser+12h, fixed:8h)');
+  }
+  if (!(REFRESH_POLICIES as readonly string[]).includes(cfg.refresh)) {
+    throw new Error(
+      'gateway: refresh must be one of ' +
+        REFRESH_POLICIES.map((p) => `"${p}"`).join(', ') +
+        ` (got "${cfg.refresh}")`,
+    );
   }
   // Iteration floor applies to genuine custom-passphrase mode only. A random
   // token — 'auto' placeholder or its materialised b64-32B form — has no
@@ -205,6 +220,29 @@ export function parseSessionPolicy(s: string): SessionPolicy {
   if (!m) throw new Error(`gateway: bad session policy "${s}"`);
   const mult = { h: 3600_000, d: 86400_000, m: 60_000, s: 1000 }[m[2]]!;
   return { fixed, durationMs: Number(m[1]) * mult };
+}
+
+/** Refresh-credential lifetime policies (cfg.refresh, REMOTE_AUTH_REFRESH_PLAN §3.2). */
+export const REFRESH_POLICIES = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'] as const;
+
+/**
+ * Absolute expiry (ms since epoch) for a refresh credential minted at `now`.
+ * 'once'/'permanent' carry exp=0 (never time-expire; 'once' is enforced by the
+ * single-use consumed set, 'permanent' by token-rotation fp matching only).
+ */
+export function parseRefreshExp(refresh: string, now: number): number {
+  const mult: Record<string, number> = {
+    '10m': 600_000,
+    '30m': 1_800_000,
+    '1h': 3_600_000,
+    '3h': 10_800_000,
+    '6h': 21_600_000,
+    '12h': 43_200_000,
+    '1d': 86_400_000,
+  };
+  const ms = mult[refresh];
+  if (ms === undefined) return 0; // 'once' | 'permanent' (or an unknown value -> never time-expire)
+  return now + ms;
 }
 
 // --- gateway.yml file helpers (used by index.ts startup and the dsh-remote CLI) ----

@@ -779,8 +779,23 @@ export async function apply(ctx: Context): Promise<void> {
           writeLoginResponse(res, await st.login.handleLogout(req, body));
           return;
         }
+        if (pathname === '/remote/refresh' && req.method === 'POST') {
+          const body = await readBody(req, BODY_LIMIT);
+          writeLoginResponse(res, await st.login.handleRefresh(req, body));
+          return;
+        }
         if (pathname.startsWith('/remote/')) {
           serveRemoteAsset(res, pathname);
+          return;
+        }
+        // Double-guard (REMOTE_AUTH_REFRESH_PLAN §3.1): on the REMOTE (gateway)
+        // path the settings API is read-only. The client panel hides itself when
+        // remote, but a forged remote request must not be able to mutate the
+        // gateway config/token through the inner webServer. GET /state and
+        // GET /config stay reachable (read-only); PUT /config and the POST
+        // mutation endpoints are refused here before the proxy seam is hit.
+        if (pathname.startsWith('/api/remote-gateway/') && req.method !== 'GET') {
+          writeJson(res, 403, { ok: false, error: 'remote-mutations-disabled' });
           return;
         }
         // Everything else (data plane, /api/remote-gateway/* proxied to the
@@ -920,6 +935,7 @@ export async function apply(ctx: Context): Promise<void> {
       crypto: st.cfg.crypto,
       cryptoEnabled: cryptoEnabled(st.cfg),
       session: st.cfg.session,
+      refresh: st.cfg.refresh,
       activeSessions: activeSessionCount(sessions),
       auditTail: auditTailLines(10),
       // Token in the clear is allowed on this endpoint: the security boundary

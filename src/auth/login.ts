@@ -11,7 +11,7 @@ import * as core from '../protocol/core.js';
 import { DIR_S2C, NONCE_LEN } from '../protocol/core.js';
 import type { GatewayConfig } from '../config.js';
 import type { VerifierStore } from './verifier.js';
-import { recoverK } from './verifier.js';
+import { recoverK, issueRefresh, verifyRefresh } from './verifier.js';
 import type { ChallengeTable } from './challenge.js';
 import type { RateLimiter } from './ratelimit.js';
 import { rateKeyFor } from './ratelimit.js';
@@ -21,6 +21,13 @@ import type { Audit } from './audit.js';
 const MAX_CONCURRENT_LOGINS = 8;
 const ECDH_PUB_LEN = 65; // P-256 raw uncompressed public key
 const SESSION_SALT_LEN = 16;
+/** dsh_remote_session cookie persistence (REMOTE_AUTH_REFRESH_PLAN §3.1):
+ * 2h so a closed-and-reopened browser skips re-login without carrying the
+ * data-plane identity past the R TTL. Applied uniformly to login/resume/refresh. */
+const COOKIE_PERSIST_S = 2 * 60 * 60;
+/** Cap for the 'once' consumed-rid set; the oldest entries are evicted first
+ * so a refresh flood can never grow the in-memory set unboundedly. */
+const CONSUMED_ONCE_MAX = 4096;
 
 export interface LoginResponse {
   status: number;
@@ -48,6 +55,10 @@ export class LoginHandler {
   private cfg: GatewayConfig;
   private crypto: boolean;
   private inFlight = 0;
+  /** Consumed single-use refresh rids (ridHex -> ts), only consulted when
+   * cfg.refresh === 'once'. Bounded; the oldest entries are dropped at the cap
+   * (a restart clears it — the same trust boundary that clears sessions). */
+  private consumedOnce = new Map<string, number>();
 
   constructor(opts: LoginHandlerOptions) {
     this.verifier = opts.verifier;
@@ -57,6 +68,18 @@ export class LoginHandler {
     this.audit = opts.audit;
     this.cfg = opts.cfg;
     this.crypto = opts.crypto;
+  }
+
+  /** Mark a rid consumed (refresh 'once') with a bounded, oldest-first eviction. */
+  private markConsumed(ridHex: string): void {
+    this.consumedOnce.set(ridHex, Date.now());
+    if (this.consumedOnce.size > CONSUMED_ONCE_MAX) {
+      // Map iteration order is insertion order — evict the oldest entries first.
+      for (const key of this.consumedOnce.keys()) {
+        this.consumedOnce.delete(key);
+        if (this.consumedOnce.size <= CONSUMED_ONCE_MAX) break;
+      }
+    }
   }
 
   /** GET /remote/login-params — salt + one-time challenge + server ECDH pub. */
@@ -97,6 +120,10 @@ export class LoginHandler {
       const preSessionId = typeof parsed.preSessionId === 'string' ? parsed.preSessionId : '';
       const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : '';
       const proof = typeof parsed.proof === 'string' ? parsed.proof : '';
+      // remember=true asks the gateway to mint a refresh credential R so the
+      // client can auto-login later (REMOTE_AUTH_REFRESH_PLAN §3.2). Absent
+      // defaults to false — a plain login mints no R.
+      const remember = parsed.remember === true;
       if (!preSessionId || !nonce || !proof) {
         return { status: 400, json: { ok: false, error: 'bad-request' } };
       }
@@ -178,9 +205,16 @@ export class LoginHandler {
       this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
       const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
 
+      // remember=true: mint a refresh credential R, returned in the login body
+      // for the client to persist. R works across a gateway restart / session
+      // expiry (it is minted from the verifier fingerprint + pepper, not the
+      // in-memory session), so it is independent of the crypto mode.
+      const r = remember ? await issueRefresh(this.verifier, this.cfg.refresh) : null;
+
       if (!this.crypto) {
-        // crypto:off — the cookie is the data-plane identity.
-        return { status: 200, json: { ok: true, cryptoOff: true }, setCookie };
+        // crypto:off — the cookie is the data-plane identity; R still enables
+        // cross-cookie-expiry auto-login.
+        return { status: 200, json: { ok: true, cryptoOff: true, ...(r ? { r } : {}) }, setCookie };
       }
 
       // v7 key confirmation: the first Ks_s2c frame (seq=0) travels in this
@@ -199,6 +233,7 @@ export class LoginHandler {
           salt: core.b64(sessionSalt),
           ttlMs: session.expiresAt - Date.now(),
           frame: core.b64(frame),
+          ...(r ? { r } : {}),
         },
         setCookie,
       };
@@ -280,6 +315,107 @@ export class LoginHandler {
     };
   }
 
+  /** POST /remote/refresh — exchange a refresh credential R for a brand-new
+   * main session (REMOTE_AUTH_REFRESH_PLAN §3.2/§3.3). R is stateless (pepper
+   * HMAC + verifier fingerprint + rid), so this works even after a gateway
+   * restart / main-session expiry that wiped the in-memory session resume
+   * depended on. Ks = HKDF(rid, 'refresh' ‖ serverRandom) — rid is a random
+   * device key inside R, never the access token.
+   *
+   * Rate-limited like resume but keyed on the rid hex: a refresh flood is bound
+   * to one credential. Failures back off (exp. doubling); a success resets the
+   * key. cfg.refresh === 'once' additionally enforces single-use via the
+   * in-memory consumed set (bound 4096, oldest-first eviction). */
+  async handleRefresh(req: IncomingMessage, body: string): Promise<LoginResponse> {
+    let parsed: Record<string, unknown>;
+    try {
+      parsed = JSON.parse(body) as Record<string, unknown>;
+    } catch {
+      return { status: 400, json: { ok: false, error: 'bad-request' } };
+    }
+    const r = typeof parsed.r === 'string' ? parsed.r : '';
+    if (!r) {
+      return { status: 400, json: { ok: false, error: 'bad-request' } };
+    }
+    // The verifier (and its pepper) is the R authority; a missing verifier
+    // means the token was disabled/rotated away — refuse rather than mint.
+    if (!(await this.verifier.load())) {
+      return { status: 401, json: { ok: false, error: 'no-verifier' } };
+    }
+    // Rate-limit key = refresh:<ridHex>, bound to one credential (mirrors
+    // resume's sessionId key). The rid prefix is extracted from the blob up
+    // front so a structurally valid-but-forged R still backs off; an
+    // unparseable blob carries no rid and is dropped with 401 only.
+    let key: string | null = null;
+    try {
+      const raw = core.unb64(r);
+      if (raw.length >= 32) key = `refresh:${Buffer.from(raw.slice(0, 32)).toString('hex')}`;
+    } catch {
+      // unparseable base64 -> 401 below, no backoff key
+    }
+    const verified = await verifyRefresh(this.verifier, r);
+    if (!verified.ok) {
+      if (key) this.limiter.recordFailure(key);
+      this.audit.audit('warn', 'refresh', { reason: verified.reason, ip: clientIp(req) });
+      return { status: 401, json: { ok: false, error: verified.reason } };
+    }
+    const rid = verified.rid;
+    const rateKey = key ?? `refresh:${Buffer.from(rid).toString('hex')}`;
+    const backoff = this.limiter.check(rateKey);
+    if (backoff > 0) {
+      this.audit.audit('warn', 'ratelimit', { reason: 'refresh', ip: clientIp(req), retryAfterMs: backoff });
+      return { status: 429, json: { ok: false, error: 'rate-limited', retryAfterMs: backoff } };
+    }
+    // Single-use mode: a consumed rid is refused (and marked again — a replay
+    // of a consumed rid stays consumed, never rolls the backoff backwards).
+    if (this.cfg.refresh === 'once') {
+      const ridHex = Buffer.from(rid).toString('hex');
+      if (this.consumedOnce.has(ridHex)) {
+        this.limiter.recordFailure(rateKey);
+        this.audit.audit('warn', 'refresh', { reason: 'consumed', ip: clientIp(req) });
+        return { status: 401, json: { ok: false, error: 'consumed' } };
+      }
+      this.markConsumed(ridHex);
+    }
+
+    // Mint a fresh main session exactly like a login (parentId=null): new
+    // sessionId (anti fixation), new cookie, Ks = HKDF(rid, 'refresh' ‖ random).
+    const sessionId = core.randomSessionId();
+    const cookieValue = core.b64(core.randomBytes(32));
+    const serverRandom = core.randomBytes(32);
+    const ks = await core.deriveRefreshKey(rid, serverRandom);
+    const session = await this.sessions.create(sessionId, this.crypto ? ks : null, { cookieValue });
+    this.limiter.reset(rateKey);
+    this.audit.audit('info', 'refresh', { sessionId: core.b64(sessionId), ip: clientIp(req) });
+    this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
+    const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
+
+    if (!this.crypto) {
+      // crypto:off — the cookie is the data-plane identity.
+      return { status: 200, json: { ok: true, cryptoOff: true }, setCookie };
+    }
+
+    // v7 key confirmation under the fresh Ks, same shape as login so the client
+    // reuses the identical conf-verification path.
+    const frame = await this.sessions.sendFrame(session, DIR_S2C, {
+      t: 'conf',
+      v: 1,
+      sessionId: core.b64(sessionId),
+    });
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        cryptoOff: false,
+        sessionId: core.b64(sessionId),
+        salt: core.b64(serverRandom),
+        ttlMs: session.expiresAt - Date.now(),
+        frame: core.b64(frame),
+      },
+      setCookie,
+    };
+  }
+
   /** POST /remote/logout — only the authenticated current session may log out. */
   async handleLogout(req: IncomingMessage, body: string): Promise<LoginResponse> {
     let parsed: Record<string, unknown>;
@@ -323,7 +459,13 @@ export class LoginHandler {
   }
 
   private cookieHeader(value: string, secure: boolean): string {
-    const parts = [`dsh_remote_session=${value}`, 'HttpOnly', 'SameSite=Strict', 'Path=/'];
+    const parts = [
+      `dsh_remote_session=${value}`,
+      `Max-Age=${COOKIE_PERSIST_S}`,
+      'HttpOnly',
+      'SameSite=Strict',
+      'Path=/',
+    ];
     if (secure) parts.push('Secure');
     return parts.join('; ');
   }

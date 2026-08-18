@@ -87,6 +87,14 @@
   color: var(--dsw-alias-label-tertiary);
 }
 
+.dsh-remote-remote-locked {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+  opacity: 0.85;
+}
+
 .dsh-remote-error {
   margin: 0;
   font-size: 12px;

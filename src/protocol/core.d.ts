@@ -19,6 +19,7 @@ export const INFO: {
   c2s: string;
   s2c: string;
   tab: string;
+  refresh: string;
   rotate: string;
 };
 
@@ -65,6 +66,7 @@ export function deriveTabKey(
   tabNonce: Uint8Array,
   serverRandom: Uint8Array,
 ): Promise<Uint8Array>;
+export function deriveRefreshKey(rid: Uint8Array, serverRandom: Uint8Array): Promise<Uint8Array>;
 
 export function seqNonce(seq: number): Uint8Array;
 export function encodeFrame(

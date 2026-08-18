@@ -32,6 +32,7 @@ import {
   deriveDirectionKeys,
   deriveTabKey,
   deriveRotatedKey,
+  deriveRefreshKey,
   aeadKeyFromBytes,
   encodeFrame,
   decodeFrame,
@@ -142,6 +143,24 @@ function readSession() {
   }
 }
 
+/**
+ * Is this origin currently running a gateway session? A sessionStorage Ks
+ * record (v1 or v2 — same record shape, b64 Ks bytes) proves the tab was
+ * logged in through the gateway; a session also stored in IndexedDB is
+ * detected asynchronously by installDataPlaneWrapper, so callers that need a
+ * synchronous answer (the settings panel hiding its own section while the
+ * gateway is accessed remotely) use this probe.
+ */
+export function hasGatewaySession() {
+  const rec = readSession();
+  return !!(
+    rec &&
+    (rec.v === 1 || rec.v === 2) &&
+    typeof rec.sessionId === 'string' &&
+    typeof rec.ks === 'string'
+  );
+}
+
 async function readBody(req) {
   if (req.body === null || req.body === undefined) return null;
   try {
@@ -246,6 +265,55 @@ async function idbClear() {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).delete(IDB_KEY);
       tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/** Overwrite the whole remembered record (put with the fixed key). */
+async function idbPutRecord(record) {
+  const db = await openIdb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(record, IDB_KEY);
+      tx.oncomplete = resolve;
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Drop only the Ks part of the remembered record (sessionId + ks + seq),
+ * keeping the refresh credential `r` so a later refresh can still mint a new
+ * session. Called after a resume 401: the remembered Ks is dead weight, but R
+ * (the refresh credential) is independent of the dead in-memory session.
+ */
+async function idbRemoveKs() {
+  const db = await openIdb();
+  try {
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      const req = store.get(IDB_KEY);
+      req.onsuccess = () => {
+        const rec = req.result;
+        if (!rec) {
+          tx.oncomplete = resolve;
+          return;
+        }
+        delete rec.sessionId;
+        delete rec.ks;
+        delete rec.seqC2s;
+        delete rec.seqS2cNext;
+        store.put(rec, IDB_KEY);
+        tx.oncomplete = resolve;
+      };
+      req.onerror = () => reject(req.error);
       tx.onerror = () => reject(tx.error);
     });
   } finally {
@@ -418,6 +486,85 @@ async function resumeHandshake(origFetch, idb) {
   });
 }
 
+/**
+ * Refresh handshake (R credential, PLAN §3.2): the remembered main session is
+ * gone (gateway restart / 12h expiry / token rotation) but the R blob — an
+ * unforgeable, pepper-bound refresh credential minted at login — can still
+ * mint a brand-new main session. Both sides derive Ks from the symmetric
+ * device key rid embedded in R:
+ *
+ *   rid = unb64(rBlob)[0..32)   (client only reads the rid prefix)
+ *   Ks  = deriveRefreshKey(rid, serverRandom)   (= HKDF(rid, 'refresh' ‖ serverRandom))
+ *
+ * The response shape mirrors /login (crypto:on): { ok, sessionId, salt,
+ * ttlMs, frame, setCookie }. `salt` IS the serverRandom — the server names the
+ * field salt to stay symmetric with login. R is multi-use unless the gateway
+ * is configured with refresh==='once' (the server enforces single-use).
+ */
+export async function refreshHandshake(origFetch, rBlob) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const request = origFetch('/remote/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ r: rBlob }),
+    ...(controller ? { signal: controller.signal } : {}),
+  });
+  const res = await withTimeout(request, BOOT_TIMEOUT_MS, 'remote refresh', () => {
+    try {
+      if (controller) controller.abort();
+    } catch {
+      // ignore
+    }
+  });
+  if (!res.ok) {
+    const err = new Error(`refresh failed: HTTP ${res.status}`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+  const data = await withTimeout(res.json(), BOOT_TIMEOUT_MS, 'remote refresh response', () => {
+    try {
+      if (controller) controller.abort();
+    } catch {
+      // ignore
+    }
+  });
+  if (
+    !data ||
+    typeof data.sessionId !== 'string' ||
+    typeof data.salt !== 'string' ||
+    typeof data.frame !== 'string'
+  ) {
+    throw new Error('refresh response incomplete');
+  }
+  // The rid prefix is all the client needs from the R blob — the tag and the
+  // rest of the envelope are for the server to verify.
+  const rid = unb64(rBlob).subarray(0, 32);
+  const ksRefresh = await deriveRefreshKey(rid, unb64(data.salt));
+  const dirs = await deriveDirectionKeys(ksRefresh);
+  const s2cKey = await aeadKeyFromBytes(dirs.s2c);
+  let decoded;
+  try {
+    decoded = await decodeFrame(s2cKey, unb64(data.frame));
+  } catch {
+    throw new Error('refresh conf frame MAC failure');
+  }
+  const conf = parsePayload(decoded.payload);
+  if (decoded.dir !== DIR_S2C || conf.t !== 'conf' || conf.v !== 1 || conf.sessionId !== data.sessionId) {
+    throw new Error('refresh conf mismatch');
+  }
+  const c2sKey = await aeadKeyFromBytes(dirs.c2s);
+  return new SessionState({
+    sessionId: unb64(data.sessionId),
+    sessionIdB64: data.sessionId,
+    ksKey: ksRefresh,
+    c2sKey,
+    s2cKey,
+    c2sNext: 0,
+    s2cNext: decoded.seq + 1,
+    remember: true,
+  });
+}
+
 async function restoreSession(origFetch) {
   const rec = readSession();
   // v9: sessionStorage records v1 (b64 Ks bytes) and v2 both restore cleanly —
@@ -446,6 +593,15 @@ async function restoreSession(origFetch) {
     // passthrough path here would downgrade a crypto-on tab to plaintext.
     if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
   }
+  // Three-tier recovery chain (REMOTE_AUTH_REFRESH_PLAN §3.3):
+  //   1. sessionStorage Ks record (handled above, zero network round-trips)
+  //   2. IndexedDB Ks record → resume handshake (the in-memory main session
+  //      may still be alive)
+  //   3. IndexedDB refresh credential R → refresh handshake (the main session
+  //      is gone but R can mint a brand-new one without the token)
+  // A resume 401 is no longer terminal: the remembered Ks is dead, but R is
+  // independent of the dead in-memory session, so we strip the Ks (keep R) and
+  // fall through to the refresh tier instead of routing straight to /login.
   if (idb && idb.v === 2 && idb.remember === true && typeof idb.ks === 'string') {
     try {
       return await resumeHandshake(origFetch, idb);
@@ -456,14 +612,75 @@ async function restoreSession(origFetch) {
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       if (err && err.httpStatus === 401) {
         // The gateway no longer knows this remembered session (expired /
-        // rotated / gateway restarted). The record is dead weight: clear it
-        // and route to the login page instead of falling into plaintext
-        // passthrough (the old behaviour left the app stuck on an empty page
-        // with the data plane silently unwrapped).
-        idbClear().catch(() => {});
+        // rotated / gateway restarted). The Ks part of the record is dead
+        // weight; the refresh credential `r` — when present — can still mint a
+        // new session without the token, so strip Ks, keep R and fall through
+        // to the refresh tier. Without R there is nothing left to restore:
+        // clear the record and fail closed to /login (never a plaintext
+        // passthrough).
+        if (idb && typeof idb.r === 'string') {
+          try {
+            await idbRemoveKs();
+          } catch {
+            // best-effort
+          }
+          // fall through to the refresh tier below (uses the in-memory `idb`
+          // snapshot we already hold)
+        } else {
+          try {
+            await idbClear();
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+      } else {
+        return null;
+      }
+    }
+  }
+  // ③ Refresh tier: the record carries an R blob (the only data we need).
+  // Crypto-off records have no ks (so tier ② is skipped above) and land here
+  // directly with just { v:2, remember:true, r } — the cookie is the identity
+  // and R is the cross-cookie-expiry backup.
+  if (idb && typeof idb.r === 'string') {
+    try {
+      const refreshed = await refreshHandshake(origFetch, idb.r);
+      // Persist the new session back to IndexedDB (keep `r` — a refresh does
+      // not consume R unless the gateway is configured with refresh==='once',
+      // and the server re-verifies exp on every use, so the same R stays
+      // valid for the next restore).
+      try {
+        await idbPutRecord({
+          v: 2,
+          sessionId: refreshed.sessionIdB64,
+          ks: b64(refreshed.ksKey),
+          seqC2s: refreshed.c2sSeq.next,
+          seqS2cNext: refreshed.s2cSeq.next,
+          remember: true,
+          r: idb.r,
+        });
+      } catch (writeErr) {
+        // Best-effort: a failed write only loses the next-restore convenience.
+        console.error('[dsh-remote] failed to persist refreshed session:', writeErr);
+      }
+      return refreshed;
+    } catch (err) {
+      console.error('[dsh-remote] refresh handshake failed:', err);
+      // A wedged refresh is a boot failure, not an absent session.
+      if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
+      if (err && err.httpStatus === 401) {
+        // The R blob itself was rejected (expired / token-rotated / once-used):
+        // it can no longer mint a session. Clear the record — R included — and
+        // fail closed to the login page.
+        try {
+          await idbClear();
+        } catch {
+          // ignore
+        }
         throw err;
       }
-      return null;
+      throw err;
     }
   }
   // v1 IndexedDB records (CryptoKey-shaped) are unusable in the v9 engine
@@ -1197,13 +1414,7 @@ export function installDataPlaneWrapper() {
   // v9: records v1 (b64 bytes) and v2 both qualify — same record shape. No
   // secure-context gate: the noble engine runs on any origin (plaintext LAN
   // HTTP included), so a stored session is usable wherever this page loads.
-  const rec = readSession();
-  const hasPotentialSession = !!(
-    rec &&
-    (rec.v === 1 || rec.v === 2) &&
-    typeof rec.sessionId === 'string' &&
-    typeof rec.ks === 'string'
-  );
+  const hasPotentialSession = hasGatewaySession();
   const origFetch = globalThis.fetch.bind(globalThis);
   const OrigWebSocket = globalThis.WebSocket;
   let bootResolve;

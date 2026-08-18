@@ -34,7 +34,7 @@ import { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';
 import tokensCss from '../web/tokens.css';
 import panelCss from './panel.css';
-import { installDataPlaneWrapper, setPadding } from './transport.js';
+import { installDataPlaneWrapper, setPadding, hasGatewaySession } from './transport.js';
 
 const PLUGIN_ID = '@dsh1/dsh-remote-gateway';
 // Front-end mirror of PBKDF2_ITERATIONS_MIN (src/protocol/core.js) — the v9
@@ -46,6 +46,11 @@ const API_CONFIG = '/api/remote-gateway/config';
 const API_ENABLE = '/api/remote-gateway/enable';
 const API_TOKEN_ROTATE = '/api/remote-gateway/token/rotate';
 const API_TOKEN_DISABLE = '/api/remote-gateway/token/disable';
+
+// Front-end mirror of the server's refresh-credential TTL enumeration
+// (REMOTE_AUTH_REFRESH_PLAN §3.2). 'once' and 'permanent' both mean exp=0 —
+// the server distinguishes single-use (consumed set) from multi-use.
+const REFRESH_OPTIONS = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'];
 
 // ---------------------------------------------------------------------------
 // Stylesheet injection (claimStyles-compatible, deduplicated)
@@ -136,6 +141,19 @@ const zh = {
   'config.padding.off': '关闭',
   'config.padding.4k': '4KB',
   'config.padding.16k': '16KB',
+  'config.refresh': '凭据刷新时间',
+  'config.refreshHint': '「记住此设备」的刷新凭据有效期；过期后需重新输入访问令牌',
+  'config.refresh.once': '一次性',
+  'config.refresh.10m': '10 分钟',
+  'config.refresh.30m': '30 分钟',
+  'config.refresh.1h': '1 小时',
+  'config.refresh.3h': '3 小时',
+  'config.refresh.6h': '6 小时',
+  'config.refresh.12h': '12 小时',
+  'config.refresh.1d': '1 天',
+  'config.refresh.permanent': '永久',
+  'config.refreshError': '刷新时间取值无效。',
+  'config.remoteLocked': '当前处于远程访问模式，此面板不可用。',
   'config.allowIps': '允许 IP 列表',
   'config.allowIpsHint': '逗号分隔；留空表示允许所有来源',
   'config.knownProxy': '已知反向代理',
@@ -201,6 +219,19 @@ const en = {
   'config.padding.off': 'Off',
   'config.padding.4k': '4KB',
   'config.padding.16k': '16KB',
+  'config.refresh': 'Credential refresh TTL',
+  'config.refreshHint': 'Validity of the "remember this device" refresh credential; re-enter the access token after it expires',
+  'config.refresh.once': 'Once',
+  'config.refresh.10m': '10 minutes',
+  'config.refresh.30m': '30 minutes',
+  'config.refresh.1h': '1 hour',
+  'config.refresh.3h': '3 hours',
+  'config.refresh.6h': '6 hours',
+  'config.refresh.12h': '12 hours',
+  'config.refresh.1d': '1 day',
+  'config.refresh.permanent': 'Permanent',
+  'config.refreshError': 'Invalid refresh TTL value.',
+  'config.remoteLocked': 'Unavailable: this panel is disabled in remote access mode.',
   'config.allowIps': 'Allowed IPs',
   'config.allowIpsHint': 'Comma-separated; empty allows all origins',
   'config.knownProxy': 'Known reverse proxies',
@@ -296,6 +327,7 @@ function formFromConfig(config) {
     tlsPath: isPath ? config.tls : '',
     session: config.session,
     padding: config.padding,
+    refresh: config.refresh,
     allowIps: (config.allowIps || []).join(', '),
     knownProxy: (config.knownProxy || []).join(', '),
     iterations: String(config.iterations),
@@ -315,6 +347,13 @@ function E(type, props, ...children) {
 // ---------------------------------------------------------------------------
 function RemoteAccessPanel() {
   const t = useI18n();
+  // Remote-access backstop (REMOTE_AUTH_REFRESH_PLAN §3.1): if the panel was
+  // registered before the transport wrapper probed a gateway session (fresh-tab
+  // resume is async, so apply() may register the slot before the session is
+  // restored), re-check here and render an "unavailable" placeholder instead of
+  // the gateway's own configuration UI. Always first — the early return must
+  // come after every hook declaration (hooks-order rule).
+  const [remoteLocked] = useState(() => hasGatewaySession());
   const [run, setRun] = useState(null); // GET /state payload
   const [cfg, setCfg] = useState(null); // GET /config → config object
   const [form, setForm] = useState(null); // editable form fields
@@ -506,6 +545,11 @@ function RemoteAccessPanel() {
       setNotice({ kind: 'error', text: t('config.iterationsError') });
       return;
     }
+    // The refresh TTL must be one of the server's enumerated values.
+    if (!REFRESH_OPTIONS.includes(form.refresh)) {
+      setNotice({ kind: 'error', text: t('config.refreshError') });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -517,6 +561,7 @@ function RemoteAccessPanel() {
         tls,
         session: form.session.trim(),
         padding: form.padding,
+        refresh: form.refresh,
         allowIps: splitList(form.allowIps),
         knownProxy: splitList(form.knownProxy),
         iterations,
@@ -553,6 +598,13 @@ function RemoteAccessPanel() {
   };
 
   // --- render ---------------------------------------------------------------
+  if (remoteLocked) {
+    return E(
+      'div',
+      { className: 'dsh-remote-panel' },
+      E('p', { className: 'dsh-remote-remote-locked' }, t('config.remoteLocked')),
+    );
+  }
   if (loading) {
     return E('div', { className: 'dsh-remote-panel' }, E('p', { className: 'dsh-remote-hint' }, t('state.loading')));
   }
@@ -784,6 +836,17 @@ function RemoteAccessPanel() {
         E(
           'div',
           { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-refresh' }, t('config.refresh')),
+          E(
+            'select',
+            { id: 'dsh-remote-refresh', className: 'dsh-remote-select', value: form.refresh, onChange: setField('refresh') },
+            ...REFRESH_OPTIONS.map((value) => E('option', { key: value, value }, t(`config.refresh.${value}`))),
+          ),
+          E('div', { className: 'dsh-remote-field-desc' }, t('config.refreshHint')),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-padding' }, t('config.padding')),
           E(
             'select',
@@ -875,7 +938,15 @@ export function apply(ctx) {
 
   // 3. Settings-section registration (defensive: missing slots → warn + skip,
   //    never fail — the data-plane wrapper must still be installed).
-  if (ctx && ctx.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
+  //    Double lock (REMOTE_AUTH_REFRESH_PLAN §3.1): a gateway session on this
+  //    origin means the user is accessing DSH *through* the gateway — they
+  //    should not see (or operate) the gateway's own config panel remotely, so
+  //    skip registering the section entirely. The panel component carries its
+  //    own backstop for the fresh-tab-resume race where apply() runs before
+  //    the session probe completes.
+  if (hasGatewaySession()) {
+    console.debug('[dsh-remote] gateway session detected — Remote Access settings panel is not registered (remote access mode)');
+  } else if (ctx && ctx.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
     try {
       ctx.slots.inject('settings.section', () =>
         ctx.slots.register(

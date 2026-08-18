@@ -17,6 +17,7 @@ export type AuditEvent =
   | 'session-close'
   | 'rotate'
   | 'resume'
+  | 'refresh'
   | 'frame-error'
   | 'upgrade-reject'
   // v8 settings-panel events (PLAN.md §4.6)

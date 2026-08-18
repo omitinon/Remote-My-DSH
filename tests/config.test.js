@@ -15,6 +15,8 @@ import {
   cryptoEnabled,
   paddingBytes,
   parseSessionPolicy,
+  parseRefreshExp,
+  REFRESH_POLICIES,
   profileDir,
   gatewayConfigPath,
   loadGatewayConfigFile,
@@ -36,7 +38,7 @@ test('defaultConfig: all documented fields present with sane defaults', () => {
   const d = defaultConfig();
   for (const k of [
     'host', 'port', 'tls', 'crypto', 'token', 'session',
-    'padding', 'allowIps', 'iterations', 'knownProxy', 'controlPort',
+    'padding', 'allowIps', 'iterations', 'knownProxy', 'refresh', 'controlPort',
   ]) {
     assert.ok(k in d, `defaultConfig missing field "${k}"`);
   }
@@ -45,6 +47,7 @@ test('defaultConfig: all documented fields present with sane defaults', () => {
   assert.equal(d.iterations, PBKDF2_ITERATIONS_DEFAULT);
   assert.equal(d.crypto, 'auto');
   assert.equal(d.tls, 'off');
+  assert.equal(d.refresh, '12h');
 });
 
 test('parseConfig({}) returns the defaults, including controlPort:null', () => {
@@ -81,6 +84,62 @@ test('session policy: malformed strings throw', () => {
   assert.throws(() => parseConfig({ session: 'browser+12x' }), /session/);
   assert.doesNotThrow(() => parseConfig({ session: 'browser+1h' }));
   assert.doesNotThrow(() => parseConfig({ session: 'fixed:1d' }));
+});
+
+// ---------------------------------------------------------------------------
+// 2b. refresh policy (REMOTE_AUTH_REFRESH_PLAN §3.2)
+// ---------------------------------------------------------------------------
+
+test('parseConfig merges refresh overrides; default is 12h', () => {
+  assert.equal(defaultConfig().refresh, '12h');
+  assert.equal(parseConfig({}).refresh, '12h');
+  assert.equal(parseConfig({ refresh: 'once' }).refresh, 'once');
+  assert.equal(parseConfig({ refresh: 'permanent' }).refresh, 'permanent');
+  assert.equal(parseConfig({ refresh: '1h' }).refresh, '1h');
+  // a config carrying every other field keeps refresh
+  const c = parseConfig({ port: 8080, session: 'fixed:4h', refresh: '1d' });
+  assert.equal(c.refresh, '1d');
+});
+
+test('refresh: every 9-tuple value is accepted; anything else throws with a refresh message', () => {
+  for (const v of REFRESH_POLICIES) {
+    assert.doesNotThrow(() => parseConfig({ refresh: v }), `should accept "${v}"`);
+  }
+  assert.throws(() => parseConfig({ refresh: 'bogus' }), /refresh/);
+  assert.throws(() => parseConfig({ refresh: '2h' }), /refresh/);
+  assert.throws(() => parseConfig({ refresh: '' }), /refresh/);
+  assert.throws(() => validateConfig({ ...defaultConfig(), refresh: '1w' }), /refresh/);
+  assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), refresh: '10m' }));
+});
+
+test('parseRefreshExp maps the 9 policies to expiry timestamps', () => {
+  const now = 1_700_000_000_000;
+  assert.equal(parseRefreshExp('once', now), 0, 'once never time-expires');
+  assert.equal(parseRefreshExp('permanent', now), 0, 'permanent never time-expires');
+  assert.equal(parseRefreshExp('10m', now), now + 600_000);
+  assert.equal(parseRefreshExp('30m', now), now + 1_800_000);
+  assert.equal(parseRefreshExp('1h', now), now + 3_600_000);
+  assert.equal(parseRefreshExp('3h', now), now + 10_800_000);
+  assert.equal(parseRefreshExp('6h', now), now + 21_600_000);
+  assert.equal(parseRefreshExp('12h', now), now + 43_200_000);
+  assert.equal(parseRefreshExp('1d', now), now + 86_400_000);
+});
+
+test('gateway.yml: refresh field round-trips through save/load', () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-cfg-'));
+  const oldHome = process.env.DSH_HOME;
+  try {
+    process.env.DSH_HOME = d;
+    const cfg = parseConfig({ refresh: '1d' });
+    saveGatewayConfigFile(cfg);
+    const loaded = loadGatewayConfigFile();
+    assert.ok(loaded !== null);
+    assert.equal(loaded.refresh, '1d');
+  } finally {
+    if (oldHome === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = oldHome;
+    fs.rmSync(d, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------

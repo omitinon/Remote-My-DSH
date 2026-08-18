@@ -362,6 +362,7 @@ async function doLogin(token, remember) {
         preSessionId: params.preSessionId,
         nonce: b64(proofNonce),
         proof: b64(proof),
+        remember: !!remember,
       }),
     });
   } catch (err) {
@@ -385,8 +386,20 @@ async function doLogin(token, remember) {
 
   const data = await res.json();
 
-  // crypto:off — the server already Set-Cookie; just navigate.
+  // crypto:off — the server already Set-Cookie; the cookie is the identity for
+  // 2h (Max-Age=7200). The response may still carry an R refresh credential as
+  // the cross-cookie-expiry backup: persist it when "remember this device", so
+  // a later tab (cookie already gone) can refresh into a new session without
+  // re-typing the token. No sessionId/ks here — transport.restoreSession
+  // detects the absent ks and jumps straight to the refresh tier.
   if (params.cryptoOff === true) {
+    if (remember && data && typeof data.r === 'string') {
+      try {
+        await idbPut({ v: 2, sessionId: null, remember: true, r: data.r });
+      } catch (err) {
+        console.error('[dsh-remote] failed to persist remembered refresh credential:', err);
+      }
+    }
     location.href = '/';
     return;
   }
@@ -426,6 +439,11 @@ async function doLogin(token, remember) {
   // 4. Store the session (D19). Default: sessionStorage, gone with the tab.
   //    v9: record version 2 stores Ks bytes (b64), same shape transport.ts
   //    reads back (v1 b64-byte sessionStorage records still restore cleanly).
+  //    The record carries the optional `r` refresh credential (R blob) so a
+  //    same-tab reload that no longer finds a sessionStorage Ks can still
+  //    refresh without the token. `r` is inert while the Ks record exists —
+  //    restoreSession only reaches the refresh tier when the Ks tier is empty
+  //    or rejected.
   const record = {
     v: 2,
     sessionId: data.sessionId,
@@ -434,6 +452,7 @@ async function doLogin(token, remember) {
     seqS2cNext,
     remember,
   };
+  if (data && typeof data.r === 'string') record.r = data.r;
   try {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(record));
   } catch (err) {
@@ -441,18 +460,21 @@ async function doLogin(token, remember) {
   }
 
   // Remember-this-device: persist the Ks bytes (b64) so a fresh tab can run
-  // the resume handshake (D19, v7). Best-effort. v9: plain bytes, no
-  // CryptoKey structured clone involved.
+  // the resume handshake (D19, v7); the R blob rides along so a session that
+  // dies while the device is away can still refresh. Best-effort. v9: plain
+  // bytes, no CryptoKey structured clone involved.
   if (remember) {
+    const persisted = {
+      v: 2,
+      sessionId: data.sessionId,
+      ks: b64(ksBytes),
+      seqC2s: 0,
+      seqS2cNext,
+      remember: true,
+    };
+    if (data && typeof data.r === 'string') persisted.r = data.r;
     try {
-      await idbPut({
-        v: 2,
-        sessionId: data.sessionId,
-        ks: b64(ksBytes),
-        seqC2s: 0,
-        seqS2cNext,
-        remember: true,
-      });
+      await idbPut(persisted);
     } catch (err) {
       console.error('[dsh-remote] failed to persist remembered key:', err);
     }

@@ -56,6 +56,7 @@ export const INFO = {
   c2s: 'dsh-remote-c2s', // Ks_c2s
   s2c: 'dsh-remote-s2c', // Ks_s2c
   tab: 'dsh-remote-tab', // Ks_tab = HKDF(Ks, info=tab ‖ tab_nonce ‖ server_random)
+  refresh: 'dsh-remote-refresh', // Ks = HKDF(rid, info='refresh' ‖ server_random)
   rotate: 'dsh-remote-rotate', // Ks' = HKDF(Ks, salt=server_random) chained, never back to k
 };
 
@@ -207,6 +208,19 @@ export function deriveTabKey(ks, tabNonce, serverRandom) {
   info.set(tabNonce, te.encode(INFO.tab).length);
   info.set(serverRandom, te.encode(INFO.tab).length + tabNonce.length);
   return hkdf(ks, info);
+}
+
+/** Refresh-credential (R) session key: Ks = HKDF(rid, info='refresh' ‖ server_random).
+ * Same structure as deriveTabKey — the symmetric ikm is the device key rid
+ * (32B random, minted at login and carried inside the R blob) instead of a
+ * persisted Ks, so refresh works even after the server's in-memory main
+ * session is gone (gateway restart / 12h expiry). rid is a random device key,
+ * never the access token. */
+export function deriveRefreshKey(rid, serverRandom) {
+  const info = new Uint8Array(te.encode(INFO.refresh).length + serverRandom.length);
+  info.set(te.encode(INFO.refresh), 0);
+  info.set(serverRandom, te.encode(INFO.refresh).length);
+  return hkdf(rid, info);
 }
 
 // --- frames --------------------------------------------------------------

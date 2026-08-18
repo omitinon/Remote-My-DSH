@@ -221,7 +221,7 @@ AGENTS.md
 ## 本批次验收（2026-08-18）：会话滑动续期 + tokenLifetime 自动轮换 + bfcache 重连守卫
 
 方案设计见 `archive/REMOTE_SESSION_TOKEN_POLICY_PLAN.md`（该批次已实现）。以下为本批次行为事实与覆盖状态：
-**测试数量（2026-08-18 回填）**：全量 `node --test tests/` 187/187 通过（随 `tests/session.test.js` 与 tokenLifetime 批次；后续批次数量以 CHANGELOG 为准）。
+**测试数量（2026-08-18 更新）**：全量 `node --test tests/` 当前工作树 **211/211** 通过（15 套件；随代码拆分批次 A/B1/B2 与收尾修复，拆分前基线 187/187；逐批数字以 CHANGELOG 为准）。
 
 ### 会话滑动续期
 

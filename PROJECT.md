@@ -23,7 +23,7 @@
 - `AGENTS.md`：面向 Agent 的精简索引，帮助快速定位代码和选择验证入口。
 - `PLAN.md`：设计决策、协议规格、风险和阶段规划（章节编号为代码引用锚点，保持稳定）。
 - `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
-- `拆分方案.md`：代码拆分与重构方案（`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts` 等大文件拆分，批次 A/B）。
+- `拆分方案.md`：代码拆分与重构方案（`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts` 等大文件拆分，批次 A/B；2026-08-18 已全部执行完毕并验收，执行记录见 CHANGELOG）。
 - `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一待批准执行）。
 - `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
@@ -175,7 +175,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ## 8. 当前实现状态与本次整理范围
 
-`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 187/187，2026-08-18 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
+`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 211/211，2026-08-18 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
 
 本次提交会把原工作区全部未提交内容与本文件、`AGENTS.md` 一并纳入版本控制，范围包括：
 
@@ -200,7 +200,7 @@ npm run pack:smoke        # 构建并检查 npm pack 内容
 node scripts/bench.mjs    # 重新生成 benchmarks/BENCHMARK.md
 ```
 
-`lib/` 是构建产物，已被 `.gitignore` 忽略，不应直接修改或提交。修改 `src/protocol/core.js`、客户端传输、认证协议或反代行为时，应至少运行完整 `npm test`；修改 DSH 对接、client metadata 或 WebSocket 时，还应检查 `tests/integration.test.js`、`tests/package.test.js` 与真实 DSH 验收流程。
+`lib/` 是构建产物，已被 `.gitignore` 忽略，不应直接修改或提交。修改 `src/protocol/core.js`、客户端传输、认证协议或反代行为时，应至少运行完整 `npm test`；修改 DSH 对接、client metadata 或 WebSocket 时，还应检查 `tests/integration/`、`tests/package.test.js` 与真实 DSH 验收流程。
 
 ## 10. 发布与安装
 

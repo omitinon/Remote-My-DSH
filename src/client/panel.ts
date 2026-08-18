@@ -1,0 +1,670 @@
+// @ts-nocheck
+// DSH remote gateway — client settings panel ("Remote Access" section).
+//
+// Extracted from src/client/index.ts (A2 split, 拆分方案.md §3): the plain
+// fetch helpers, the JSX helper and the RemoteAccessPanel component moved here
+// verbatim — no string changed, no behavior change. Only the client entry
+// (index.ts) imports this module; i18n comes from ./i18n.js; no cycles.
+//
+// The gateway-facing constants (API paths, PBKDF2_ITERATIONS_MIN and
+// REFRESH_OPTIONS) live here with the panel because they are used exclusively
+// inside this module — keeping them in the entry file would create a cycle
+// (index.ts → panel.ts → index.ts), which 拆分方案.md §2 forbids.
+//
+// @ts-nocheck is historical (inherited from the pre-split entry file) — this
+// batch does not touch TS strictness or add type annotations (拆分方案.md §7).
+import { jsx as h, jsxs as hs } from 'react/jsx-runtime';
+import { useCallback, useEffect, useState } from 'react';
+import QRCode from 'qrcode';
+import { useI18n } from './i18n.js';
+import { setPadding, hasGatewaySession } from './transport.js';
+
+// Front-end mirror of PBKDF2_ITERATIONS_MIN (src/protocol/core.js) — the v9
+// hard floor for custom-passphrase mode, raised from 100k to 300k.
+const PBKDF2_ITERATIONS_MIN = 300_000;
+
+const API_STATE = '/api/remote-gateway/state';
+const API_CONFIG = '/api/remote-gateway/config';
+const API_ENABLE = '/api/remote-gateway/enable';
+const API_TOKEN_ROTATE = '/api/remote-gateway/token/rotate';
+const API_TOKEN_DISABLE = '/api/remote-gateway/token/disable';
+
+// Front-end mirror of the server's refresh-credential TTL enumeration
+// (REMOTE_AUTH_REFRESH_PLAN §3.2). 'once' and 'permanent' both mean exp=0 —
+// the server distinguishes single-use (consumed set) from multi-use.
+const REFRESH_OPTIONS = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'];
+
+// ---------------------------------------------------------------------------
+// Settings API helpers — plain fetch, the transport wrapper (when a gateway
+// session exists) protects /api/remote-gateway/* automatically; direct
+// loopback leaves it unwrapped (PLAN.md §4.6 security boundary).
+// ---------------------------------------------------------------------------
+async function fetchJson(url, init) {
+  const res = await fetch(url, init);
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    // non-JSON error body — keep data null
+  }
+  return { ok: res.ok, status: res.status, data };
+}
+
+function postJson(url) {
+  return fetchJson(url, { method: 'POST' });
+}
+
+function putJson(url, body) {
+  return fetchJson(url, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+function splitList(value) {
+  return String(value || '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+
+function formatAuditTs(ts) {
+  try {
+    return new Date(ts).toLocaleString();
+  } catch {
+    return String(ts);
+  }
+}
+
+function formFromConfig(config) {
+  const isPath = config.tls !== 'off' && config.tls !== 'auto';
+  return {
+    port: String(config.port),
+    crypto: config.crypto,
+    tlsMode: isPath ? 'path' : config.tls,
+    tlsPath: isPath ? config.tls : '',
+    session: config.session,
+    padding: config.padding,
+    refresh: config.refresh,
+    allowIps: (config.allowIps || []).join(', '),
+    knownProxy: (config.knownProxy || []).join(', '),
+    iterations: String(config.iterations),
+  };
+}
+
+// JSX helper: single child → h, multiple children → hs (jsx/jsxs split keeps
+// the production runtime happy and the bundle free of Fragment clutter).
+function E(type, props, ...children) {
+  if (children.length === 0) return h(type, props || null);
+  if (children.length === 1) return h(type, props ? { ...props, children: children[0] } : { children: children[0] });
+  return hs(type, props ? { ...props, children } : { children });
+}
+
+// ---------------------------------------------------------------------------
+// RemoteAccessPanel — settings.section content (PLAN.md §4.6)
+// ---------------------------------------------------------------------------
+export function RemoteAccessPanel() {
+  const t = useI18n();
+  // Remote-access backstop (REMOTE_AUTH_REFRESH_PLAN §3.1): if the panel was
+  // registered before the transport wrapper probed a gateway session (fresh-tab
+  // resume is async, so apply() may register the slot before the session is
+  // restored), re-check here and render an "unavailable" placeholder instead of
+  // the gateway's own configuration UI. Always first — the early return must
+  // come after every hook declaration (hooks-order rule).
+  const [remoteLocked] = useState(() => hasGatewaySession());
+  const [run, setRun] = useState(null); // GET /state payload
+  const [cfg, setCfg] = useState(null); // GET /config → config object
+  const [form, setForm] = useState(null); // editable form fields
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null); // {kind:'ok'|'error'|'info', text}
+  const [qrToken, setQrToken] = useState(null);
+  const [qrDataUrl, setQrDataUrl] = useState(null);
+  const [copied, setCopied] = useState(false);
+
+  const syncConfig = useCallback((config) => {
+    setCfg(config);
+    setForm(formFromConfig(config));
+    // Keep the transport wrapper's padding in lock-step with the saved config.
+    try {
+      setPadding(config.padding);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    const [s, c] = await Promise.all([fetchJson(API_STATE), fetchJson(API_CONFIG)]);
+    if (s.ok && s.data) setRun(s.data);
+    if (c.ok && c.data && c.data.config) {
+      syncConfig(c.data.config);
+      if (s.ok && s.data) setQrToken(s.data.qrcodeData || s.data.token || null);
+    }
+    return { state: s, config: c };
+  }, [syncConfig]);
+
+  // --- initial load ---------------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [s, c] = await Promise.all([fetchJson(API_STATE), fetchJson(API_CONFIG)]);
+        if (cancelled) return;
+        const sOk = s.ok && s.data;
+        const cOk = c.ok && c.data && c.data.config;
+        if (sOk) {
+          setRun(s.data);
+          setQrToken(s.data.qrcodeData || s.data.token || null);
+        }
+        if (cOk) syncConfig(c.data.config);
+        if (!sOk && !cOk) {
+          setLoadError(
+            (s.data && s.data.error) || (c.data && c.data.error) || t('state.error'),
+          );
+        }
+      } catch (err) {
+        if (!cancelled) setLoadError((err && err.message) || String(err));
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [syncConfig, t]);
+
+  // --- QR code rendering ----------------------------------------------------
+  useEffect(() => {
+    if (!qrToken) {
+      setQrDataUrl(null);
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(qrToken, { margin: 1, width: 168, errorCorrectionLevel: 'M' })
+      .then((url) => {
+        if (!cancelled) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (!cancelled) setQrDataUrl(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [qrToken]);
+
+  const setField = (key) => (e) => {
+    const value = e && e.target && e.target.value !== undefined ? e.target.value : '';
+    setForm((f) => (f ? { ...f, [key]: value } : f));
+  };
+
+  // --- enable / disable switch (disable keeps config; §4.6) -----------------
+  const toggleEnabled = async () => {
+    if (!cfg || !run || busy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      if (run.enabled) {
+        // Disable = gateway stops listening, config retained → PUT enabled:false.
+        const res = await putJson(API_CONFIG, { ...cfg, enabled: false });
+        if (!res.ok) {
+          setNotice({ kind: 'error', text: (res.data && res.data.error) || t('enable.fail') });
+          return;
+        }
+      } else {
+        const res = await postJson(API_ENABLE);
+        if (!res.ok) {
+          setNotice({ kind: 'error', text: (res.data && res.data.error) || t('enable.fail') });
+          return;
+        }
+      }
+      await refresh();
+      setNotice({ kind: 'ok', text: run.enabled ? t('enable.offDone') : t('enable.onDone') });
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err && err.message) || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- token copy / rotate / disable ---------------------------------------
+  const copyToken = async () => {
+    const text = run && run.token ? run.token : '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+    } catch {
+      // Fallback: hidden textarea + execCommand select/copy.
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        ta.remove();
+        if (!ok) throw new Error('execCommand failed');
+        setCopied(true);
+      } catch {
+        setNotice({ kind: 'error', text: t('token.copyFailed') });
+      }
+    }
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const rotateToken = async () => {
+    if (!window.confirm(t('token.rotateConfirm'))) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await postJson(API_TOKEN_ROTATE);
+      if (res.ok) {
+        setNotice({ kind: 'ok', text: t('token.rotated') });
+        await refresh();
+      } else {
+        setNotice({ kind: 'error', text: (res.data && res.data.error) || t('enable.fail') });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err && err.message) || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disableToken = async () => {
+    if (!window.confirm(t('token.disableConfirm'))) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await postJson(API_TOKEN_DISABLE);
+      if (res.ok) {
+        setNotice({ kind: 'ok', text: t('token.disabled') });
+        await refresh();
+      } else {
+        setNotice({ kind: 'error', text: (res.data && res.data.error) || t('enable.fail') });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err && err.message) || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- config form ----------------------------------------------------------
+  const saveConfig = async (e) => {
+    if (e && e.preventDefault) e.preventDefault();
+    if (!cfg || !form || busy) return;
+    // Hard validation before submit: PBKDF2 iterations must be >= 300k.
+    const iterations = parseInt(form.iterations, 10);
+    if (!Number.isFinite(iterations) || iterations < PBKDF2_ITERATIONS_MIN) {
+      setNotice({ kind: 'error', text: t('config.iterationsError') });
+      return;
+    }
+    // The refresh TTL must be one of the server's enumerated values.
+    if (!REFRESH_OPTIONS.includes(form.refresh)) {
+      setNotice({ kind: 'error', text: t('config.refreshError') });
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      const tls = form.tlsMode === 'path' ? form.tlsPath.trim() || cfg.tls : form.tlsMode;
+      const next = {
+        ...cfg,
+        port: parseInt(form.port, 10) || cfg.port,
+        crypto: form.crypto,
+        tls,
+        session: form.session.trim(),
+        padding: form.padding,
+        refresh: form.refresh,
+        allowIps: splitList(form.allowIps),
+        knownProxy: splitList(form.knownProxy),
+        iterations,
+      };
+      const res = await putJson(API_CONFIG, next);
+      if (res.ok) {
+        const data = res.data || {};
+        const lines = [];
+        if (data.reloaded) lines.push(t('config.reloaded'));
+        if (next.crypto !== cfg.crypto || next.tls !== cfg.tls) {
+          lines.push(t('config.sessionsKilled'));
+        }
+        if (Array.isArray(data.needsRestart) && data.needsRestart.length > 0) {
+          lines.push(`${t('config.needsRestart')}: ${data.needsRestart.join(', ')}`);
+        }
+        setNotice({ kind: 'ok', text: lines.length ? lines.join(' ') : t('config.saved') });
+        await refresh();
+      } else if (res.status === 400 || res.status === 409) {
+        // 400: backend validation errors (weak iterations, malformed config) —
+        // show the original error text; 409 additionally means rolled back.
+        const msg = res.data && res.data.error ? String(res.data.error) : t('config.reloadFailed');
+        setNotice({
+          kind: 'error',
+          text: res.status === 409 ? `${t('config.reloadFailed')} — ${msg}` : msg,
+        });
+      } else {
+        setNotice({ kind: 'error', text: (res.data && res.data.error) || t('config.reloadFailed') });
+      }
+    } catch (err) {
+      setNotice({ kind: 'error', text: `${t('config.reloadFailed')}: ${(err && err.message) || String(err)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // --- render ---------------------------------------------------------------
+  if (remoteLocked) {
+    return E(
+      'div',
+      { className: 'dsh-remote-panel' },
+      E('p', { className: 'dsh-remote-remote-locked' }, t('config.remoteLocked')),
+    );
+  }
+  if (loading) {
+    return E('div', { className: 'dsh-remote-panel' }, E('p', { className: 'dsh-remote-hint' }, t('state.loading')));
+  }
+  if (loadError) {
+    return E(
+      'div',
+      { className: 'dsh-remote-panel' },
+      E('p', { className: 'dsh-remote-error' }, `${t('state.error')}: ${loadError}`),
+    );
+  }
+
+  const enabled = !!run.enabled;
+  const addresses = Array.isArray(run.addresses) ? run.addresses : [];
+  const audit = Array.isArray(run.auditTail) ? run.auditTail : [];
+  const tokenText = run.token || '';
+
+  const noticeNode = notice
+    ? E(
+        'p',
+        {
+          className:
+            notice.kind === 'error'
+              ? 'dsh-remote-error'
+              : notice.kind === 'ok'
+                ? 'dsh-remote-success'
+                : 'dsh-remote-info',
+        },
+        notice.text,
+      )
+    : null;
+
+  return E(
+    'div',
+    { className: 'dsh-remote-panel' },
+    noticeNode,
+    // --- status row ---------------------------------------------------------
+    E(
+      'section',
+      { className: 'dsh-remote-section' },
+      E('h3', { className: 'dsh-remote-section-title' }, t('state.title')),
+      E(
+        'div',
+        { className: 'dsh-remote-row' },
+        E('span', { className: 'dsh-remote-field-label' }, t('state.listening')),
+        E('span', { className: 'dsh-remote-field-value' }, run.listeningAddress || t('misc.na')),
+      ),
+      E(
+        'div',
+        { className: 'dsh-remote-row' },
+        E('span', { className: 'dsh-remote-field-label' }, t('state.crypto')),
+        E('span', { className: 'dsh-remote-field-value' }, run.cryptoEnabled ? t('crypto.on') : t('crypto.off')),
+      ),
+      E(
+        'div',
+        { className: 'dsh-remote-row' },
+        E('span', { className: 'dsh-remote-field-label' }, t('state.tls')),
+        E('span', { className: 'dsh-remote-field-value' }, String(run.tls ?? t('misc.na'))),
+      ),
+      E(
+        'div',
+        { className: 'dsh-remote-row' },
+        E('span', { className: 'dsh-remote-field-label' }, t('state.sessions')),
+        E('span', { className: 'dsh-remote-field-value' }, String(run.activeSessions ?? 0)),
+      ),
+      E('div', { className: 'dsh-remote-field-label' }, t('state.audit')),
+      audit.length === 0
+        ? E('p', { className: 'dsh-remote-hint' }, t('audit.empty'))
+        : E(
+            'div',
+            { className: 'dsh-remote-audit-list' },
+            audit.map((a, i) =>
+              E(
+                'p',
+                { key: i, className: 'dsh-remote-audit' },
+                `${formatAuditTs(a.ts)} [${a.level}] ${a.event}`,
+              ),
+            ),
+          ),
+    ),
+    // --- enable / disable switch --------------------------------------------
+    E(
+      'section',
+      { className: 'dsh-remote-section' },
+      E(
+        'div',
+        { className: 'dsh-remote-row' },
+        E(
+          'div',
+          { className: 'dsh-remote-toggle-copy' },
+          E('div', { className: 'dsh-remote-field-label' }, t('enable.title')),
+          E('div', { className: 'dsh-remote-field-desc' }, t('enable.desc')),
+        ),
+        E(
+          'button',
+          {
+            type: 'button',
+            className: 'dsh-remote-btn ' + (enabled ? 'dsh-remote-btn--danger' : 'dsh-remote-btn--primary'),
+            onClick: toggleEnabled,
+            disabled: busy,
+          },
+          enabled ? t('enable.off') : t('enable.on'),
+        ),
+      ),
+    ),
+    // --- access addresses + QR + token ---------------------------------------
+    E(
+      'section',
+      { className: 'dsh-remote-section' },
+      E('h3', { className: 'dsh-remote-section-title' }, t('access.title')),
+      addresses.length === 0
+        ? E('p', { className: 'dsh-remote-hint' }, t('misc.na'))
+        : E(
+            'ul',
+            { className: 'dsh-remote-address-list' },
+            addresses.map((a) => E('li', { key: a, className: 'dsh-remote-address' }, a)),
+          ),
+      E(
+        'div',
+        { className: 'dsh-remote-qr-row' },
+        qrDataUrl
+          ? E('img', { className: 'dsh-remote-qr', src: qrDataUrl, alt: t('access.qr') })
+          : null,
+        E(
+          'div',
+          { className: 'dsh-remote-token-col' },
+          E('div', { className: 'dsh-remote-field-label' }, t('token.title')),
+          E(
+            'div',
+            { className: 'dsh-remote-token-box' },
+            E('code', { className: 'dsh-remote-token-text' }, tokenText || t('misc.na')),
+            E(
+              'button',
+              { type: 'button', className: 'dsh-remote-btn', onClick: copyToken, disabled: busy || !tokenText },
+              copied ? t('token.copied') : t('token.copy'),
+            ),
+          ),
+        ),
+      ),
+      E('div', { className: 'dsh-remote-field-desc' }, t('access.qr')),
+      E(
+        'div',
+        { className: 'dsh-remote-actions' },
+        E(
+          'button',
+          { type: 'button', className: 'dsh-remote-btn dsh-remote-btn--danger', onClick: rotateToken, disabled: busy || !enabled },
+          t('token.rotate'),
+        ),
+        E(
+          'button',
+          { type: 'button', className: 'dsh-remote-btn dsh-remote-btn--danger', onClick: disableToken, disabled: busy },
+          t('token.disable'),
+        ),
+      ),
+    ),
+    // --- config form ---------------------------------------------------------
+    E(
+      'section',
+      { className: 'dsh-remote-section' },
+      E('h3', { className: 'dsh-remote-section-title' }, t('config.title')),
+      E(
+        'form',
+        { className: 'dsh-remote-form', onSubmit: saveConfig },
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-port' }, t('config.port')),
+          E('input', {
+            id: 'dsh-remote-port',
+            className: 'dsh-remote-input',
+            type: 'number',
+            min: 1,
+            max: 65535,
+            value: form.port,
+            onChange: setField('port'),
+          }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-crypto' }, t('config.crypto')),
+          E(
+            'select',
+            { id: 'dsh-remote-crypto', className: 'dsh-remote-select', value: form.crypto, onChange: setField('crypto') },
+            E('option', { value: 'auto' }, t('config.crypto.auto')),
+            E('option', { value: 'on' }, t('config.crypto.on')),
+            E('option', { value: 'off' }, t('config.crypto.off')),
+          ),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-tls' }, t('config.tls')),
+          E(
+            'select',
+            { id: 'dsh-remote-tls', className: 'dsh-remote-select', value: form.tlsMode, onChange: setField('tlsMode') },
+            E('option', { value: 'off' }, t('config.tls.off')),
+            E('option', { value: 'auto' }, t('config.tls.auto')),
+            E('option', { value: 'path' }, t('config.tls.path')),
+          ),
+        ),
+        form.tlsMode === 'path'
+          ? E(
+              'div',
+              { className: 'dsh-remote-form-row' },
+              E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-tls-path' }, t('config.tls.pathHint')),
+              E('input', {
+                id: 'dsh-remote-tls-path',
+                className: 'dsh-remote-input',
+                type: 'text',
+                value: form.tlsPath,
+                onChange: setField('tlsPath'),
+                placeholder: '/path/to/cert.pem',
+              }),
+            )
+          : null,
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-session' }, t('config.session')),
+          E('input', {
+            id: 'dsh-remote-session',
+            className: 'dsh-remote-input',
+            type: 'text',
+            value: form.session,
+            onChange: setField('session'),
+            placeholder: 'browser+12h',
+          }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-refresh' }, t('config.refresh')),
+          E(
+            'select',
+            { id: 'dsh-remote-refresh', className: 'dsh-remote-select', value: form.refresh, onChange: setField('refresh') },
+            ...REFRESH_OPTIONS.map((value) => E('option', { key: value, value }, t(`config.refresh.${value}`))),
+          ),
+          E('div', { className: 'dsh-remote-field-desc' }, t('config.refreshHint')),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-padding' }, t('config.padding')),
+          E(
+            'select',
+            { id: 'dsh-remote-padding', className: 'dsh-remote-select', value: form.padding, onChange: setField('padding') },
+            E('option', { value: 'off' }, t('config.padding.off')),
+            E('option', { value: '4k' }, t('config.padding.4k')),
+            E('option', { value: '16k' }, t('config.padding.16k')),
+          ),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-allowips' }, t('config.allowIps')),
+          E('input', {
+            id: 'dsh-remote-allowips',
+            className: 'dsh-remote-input',
+            type: 'text',
+            value: form.allowIps,
+            onChange: setField('allowIps'),
+            placeholder: '192.168.1.0/24, 10.0.0.5',
+          }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-knownproxy' }, t('config.knownProxy')),
+          E('input', {
+            id: 'dsh-remote-knownproxy',
+            className: 'dsh-remote-input',
+            type: 'text',
+            value: form.knownProxy,
+            onChange: setField('knownProxy'),
+            placeholder: '127.0.0.1:8080',
+          }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-iterations' }, t('config.iterations')),
+          E('input', {
+            id: 'dsh-remote-iterations',
+            className: 'dsh-remote-input',
+            type: 'number',
+            min: PBKDF2_ITERATIONS_MIN,
+            step: 10000,
+            value: form.iterations,
+            onChange: setField('iterations'),
+          }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-actions' },
+          E(
+            'button',
+            { type: 'submit', className: 'dsh-remote-btn dsh-remote-btn--primary', disabled: busy || !cfg },
+            busy ? t('config.saving') : t('config.save'),
+          ),
+        ),
+      ),
+    ),
+  );
+}

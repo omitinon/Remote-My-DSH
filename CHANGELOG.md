@@ -13,7 +13,72 @@
 > 对应提交：`7931954`（v8 波2 五模块）→ `f06a55c`（v8 波3 审查修复 + tls:auto）→ `fcc1cd0`（v8 P0 处置）→ `560ff85`（v8 波4 文档/基准收尾）→ `36909d6`（v9 波1 引擎层）→ `421f67e`（v9 波2 消费方）→ `282fd87`（v9 波3 审查修复）→ `586074b`（v9 波3 文档收尾），另含实施前期存量编译修复。
 > 测试：138/138 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / security / tls）。
 
-### 本批次文档审查修正（当前实现边界）
+### 本批次：代码拆分批次 A（拆分方案.md §3）｜✅ 已同步
+
+纯结构搬运、行为零变化；执行前基线 187/187，本批验收 201/201（187 原断言守恒 + 新增 14 个 allowips 单测），收尾聚合补入后全量口径 **211/211**（15 套件，见「代码拆分总审查 + 收尾修复」节）。全量 `npm test` + `npm run pack:smoke` 通过（2026-08-18，主 Agent 统一验收）。
+
+#### A1 `src/client/transport.ts` 五拆（来源：A1 拆分 agent）
+
+- 新增 `src/client/idb.ts`（110 行）：IndexedDB 层 `openIdb` / `idbGet` / `idbClear` / `idbPutRecord` / `idbRemoveKs`，原样搬移。
+- 新增 `src/client/session-state.ts`（505 行）：`SessionState` 类 + 三层恢复链（`restoreFromRecord` / `resumeHandshake` / `refreshHandshake` / `restoreSession`）+ `handleRot` / `decodeS2c`（依赖 `SessionState.persist` 随模块搬移）；随搬 `SESSION_KEY` / `KEY_GRACE_MS` / `BOOT_TIMEOUT_MS` 与 `withTimeout` / `readSession` / `toNonNeg` 辅助。
+- 新增 `src/client/frame-io.ts`（72 行）：`AsyncFrameReader` / `splitFrames` / `messageByteLength`。
+- 新增 `src/client/fetch-wrapper.ts`（341 行）：`wrapFetch` / `rebuildResponse` / `readRequestMeta` / `pickHeaders` / `HOP_BY_HOP` / `isExemptPath` / `MAX_BODY_BYTES`（连同 `RPC_ENDPOINT` / `CARRIER_PATHS` / `genRpcId` / `readBody`）。
+- 新增 `src/client/ws-wrapper.ts`（443 行）：`DshWebSocket` / `wrapWebSocket` / `isEventPath` / `liveSockets` 注册表 / `checkDeadSockets`（`liveSockets` 随 WS 包装搬移，`checkDeadSockets` 从本模块导出、transport.ts re-export）。
+- 修改 `src/client/transport.ts`（1779 → 412 行）：薄壳保留安装/引导流程（`gatedFetch` / `GatedWebSocket` / `finalize` / bfcache 守卫 / boot）、`hasGatewaySession` / `setPadding` / `injectedConfig` / `logout`；re-export `refreshHandshake` 与 `checkDeadSockets`。
+- **导出面实测**：esbuild 打包 transport.ts 后 `module.exports` 含全部 5 个公开符号（`installDataPlaneWrapper` / `hasGatewaySession` / `refreshHandshake` / `checkDeadSockets` / `setPadding`），`src/client/index.ts` import 不受影响；依赖单向无循环（idb ← session-state ← frame-io/fetch-wrapper/ws-wrapper ← transport），相对路径 import，新模块保留 `@ts-nocheck`（无类型改动）。`tests/transport.test.js` / `tests/transport-refresh.test.js` 15/15 通过（断言一字未改）。
+
+#### A2 `src/client/index.ts` 三拆（来源：A2 拆分 agent）
+
+- 新增 `src/client/i18n.ts`（196 行）：zh/en 双语词典（各 77 项，逐字搬运）、`detectBrowserLocale` / `useI18n`。
+- 新增 `src/client/panel.ts`（670 行）：`fetchJson` / `postJson` / `putJson` / `splitList` / `formatAuditTs` / `formFromConfig` / `E` 助手 + `RemoteAccessPanel` 组件（含 QR、token 操作、配置表单）。
+- 修改 `src/client/index.ts`（973 → 142 行）：薄壳保留 `@ts-nocheck`、**random-uuid-shim 仍为第一个 import**（`tests/randomuuid-shim.test.js` 打包断言通过）、`PLUGIN_ID` / `injectStyles` / `inject` / `apply` 入口（label thunk 原样）。
+- 网关常量（API 路径 ×5、`PBKDF2_ITERATIONS_MIN`、`REFRESH_OPTIONS`）随 panel.ts 移入——仅被 panel 内部使用，留在 index.ts 会形成 index↔panel 循环依赖（对方案字面的必要偏离，内容逐字未变）。
+- 821 行代码逐字守恒（自动比对验证，唯一差异是 `RemoteAccessPanel` 加 `export` 前缀）；esbuild 以 index.ts 为唯一入口打包无感。
+
+#### A3+A4 allowips 提取 + 集成测试拆分（来源：A3+A4 拆分 agent）
+
+- 新增 `src/server/allowips.ts`（154 行）：从 `src/index.ts` 整体搬入 allowIps 匹配纯函数（`normalizeIp` / `ipv4Bytes` / `ipv6Bytes` / `ipBytes` / `compileAllowIps` / `prefixMatch` / 编译缓存 / `allowIpAllowed` / `AllowEntry`），全部导出；编译缓存为模块级，fail-loud 语义不变（非法 CIDR 仍启动/热重载抛错）。
+- 修改 `src/index.ts`（1231 → 1083 行）：删除上述函数改 import，删未使用 `node:net` import；其余逻辑一字未动。
+- 新增 `tests/allowips.test.js`（14 用例）：合法/非法 CIDR、IPv4-mapped 归一化、前缀匹配、编译缓存、非法条目抛错；已加入 `tests/index.js` 聚合（全量口径 187 → 201）。
+- 新增 `tests/integration/` 目录：`tests/integration.test.js`（1955 行）按 7 个 describe 整段拆分为 login-dataplane / settings-api / token-once / crypto-off / hot-reload / token-tier / refresh 共 7 个 test 文件 + `helpers.js` 公共夹具（fake Cordis ctx、inner webServer、登录/数据面/WS 辅助全部导出）；断言一字未改（与原文逐行 EXACT MATCH 验证），文件级 after 钩子随 login-dataplane。
+- 修改 `tests/index.js`（28 → 35 行）：聚合替换为 7 个新文件 import + allowips.test.js；删除 `tests/integration.test.js`。
+
+### 本批次：代码拆分批次 B1（拆分方案.md §4 B1）｜✅ 已同步
+
+`src/server/proxy.ts` 四拆（来源：B1 拆分 agent）；全量 `npm test` 201/201 断言守恒 + `npm run build` + `npm run pack:smoke` 通过（主 Agent 复核）。
+
+- 新增 `src/server/proxy-util.ts`（131 行）：共享常量/类型/工具——`SESSION_COOKIE` / `MAX_BODY_BYTES` / `MAX_FRAME_BODY_BYTES` / `CSP` / `HOP_BY_HOP` / `ProxyContext` / `AuthDecision` / `secureResponseHeaders` / `getCookie` / `passthroughHeaders` / `drainWrite` / `prefixLen`。
+- 新增 `src/server/rpc-proxy.ts`（453 行）：AEAD 帧代理——`handleRpcFrame`（仅此导出）/ `FrameWriter` / `streamInnerResponse` / `pipeFrames` / `collectBody` / `sendFramedError` / `rpcOuterHeaders` / `semanticHeaders` / `innerRequestHeaders` / `rejectRpc` / `contentLength` / `readPrefix` / `readBodyLimited`；M1 帧头预鉴权与 `frame-error` 审计逐字搬移。
+- 新增 `src/server/ws-proxy.ts`（187 行）：WS 升级机制——`confirmConnectFrame` / `startEventPump`（仅导出两个入口）/ `sendWsEvent` / `sendWsClose` / `innerUpgradeHeaders`；事件队列背压（EVENT_QUEUE_MAX_FRAMES/MAX_BYTES/PAUSE/RESUME、stopForBackpressure）与 `upgrade-reject` 审计逐字搬移。
+- 修改 `src/server/proxy.ts`（1050 → 350 行）：薄壳主体——`decideAuth` / `proxyRequest` / `proxyUpgrade` / `proxyToInner` / `tunnelUpgrade` / `rejectUpgrade` / `rewriteHeaders` / `stripGatewayCookie` / `handleInnerResponse` / `passthroughSecurityHeaders` / `pipeBody`；re-export `secureResponseHeaders`。
+- 落位说明：`proxyUpgrade` 留在 proxy.ts（其依赖 `tunnelUpgrade` / `rejectUpgrade` / `rewriteHeaders` 同文件，避免 ws-proxy 反向依赖 proxy.ts）；`MAX_FRAME_BODY_BYTES` 等共享常量入 proxy-util 避免 rpc-proxy/ws-proxy 反向依赖。
+- 依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环；`src/index.ts` 4 个导入符号（`decideAuth` / `proxyRequest` / `proxyUpgrade` / `secureResponseHeaders`）均仍从 `./server/proxy.js` 解析，未改动 index.ts 与任何测试；45 个搬移声明块与 HEAD 逐字比对一致。
+- 附注：`scripts/bench.mjs` 注释指向 `src/server/proxy.ts` 的 `STREAM_CHUNK_BYTES`，该常量现居 `rpc-proxy.ts`（bench 自带副本不受影响），随文档批次修正。
+
+### 本批次：代码拆分批次 B2（拆分方案.md §4 B2）｜✅ 已同步
+
+`src/index.ts` 拆 listener + settings-api（来源：B2 拆分 agent）；全量 `npm test` 201/201 断言守恒 + `npm run build` + `npm run pack:smoke` 通过（主 Agent 复核）。
+
+- 新增 `src/server/listener.ts`（219 行）：`GatewayListener` 类——`buildGatewayServer` / `bindServer` / `start(cfg)` / `stop` / `rebuild(nextCfg, nextEnabled, sync)`（同端口热重载先关后绑 + 失败回滚逻辑原样搬移；服务器状态与 state 提交解耦，swap/rollback 经 sync hooks 回调）/ `closeServer` / 绑定状态 getter（`isListening` / `listeningAddress` / `currentBound`）；构造参数 `{ resolveTlsOptions, logger }`，控制面 handler 经 `setHandlers()` 注入（listener 无法闭包捕获 handleRequest/handleUpgrade）；回滚基准由类内 `activeCfg`（上次成功启动/重建的 cfg）维护。
+- 新增 `src/server/settings-api.ts`（456 行）：`SettingsApi` 类——`handleApi`（state/config GET、config PUT、enable、token/rotate、token/disable、logout-all 6 端点）/ `stateData` / `handlePutConfig` / `handleEnable` / `handleTokenRotate` / `handleTokenDisable` + http 助手 `writeJson` / `writeLoginResponse` / `readBody` / `serveFile` / `serveRemoteAsset` / `serveLoginPage`；`BODY_LIMIT` / `WEB_FILES` / `WEB_DIR` 随迁（**WEB_DIR 改 `../web`**：构建产物位于 lib/server/，原相对路径是热重载 /login 404 根因，已修复）；共享纯函数 `activeSessionCount` / `auditTailLines(dir, maxLines)` / `accessAddresses` 模块级导出供 index.ts 复用；`RuntimeState` 类型导出。
+- 闭包依赖全部显式化为构造参数：任务清单 11 项（stateRef / verifier / sessions / audit / writeVerifier / removeVerifierFiles / syncManagerOpts / scheduleTokenRotation / rotateTokenInternal / refreshControl / saveGatewayConfigFile）全部传参，另补 5 项代码必需依赖（applyConfig、makeLogin、stopGateway、logger、auditDir）；stateRef 扩展为 read/write/listening/listeningAddress。listener 构造参数仅 `{ resolveTlsOptions, logger }`。
+- `src/index.ts` 薄壳化（1083 → 669 行，<700 未触发 control-plane 兜底）：apply() 组装——seam-probe、配置引导、运行时组件装配（new GatewayListener + setHandlers + new SettingsApi）、token 轮换工厂与定时器、控制面 `handleRequest` / `handleUpgrade`（readBody/writeJson/writeLoginResponse/serveLoginPage/serveRemoteAsset 改经 settingsApi 助手）、`paramsPullAllowed` 配额、`applyConfig`（rebuild 经 `rebuildListener` 包装注入 sync hooks）、`refreshControl` / `startControl` / `controlStatus`、注册与 dispose。导出面不变（name/inject/apply + default）。
+- 行为零变化：热重载回滚、crypto/TLS 切换杀会话、验证器指纹 30s 监视、`127.0.0.1:<controlPort>` 只读状态端点、Windows 防火墙提示、远端 settings API 只读双保险全部原样保留；两个新模块均不反向依赖 index.ts，无循环依赖。
+- 验证：三步各全量 `npm test`（基线 201/201 断言守恒）+ `npm run build`（tsc strict 零错误 + esbuild 打包）；`tests/security.test.js` 9/9（M1 头预鉴权 / M2 前缀拒绝 / M3 resume 限流 / m1 login-params 配额）；hot-reload / settings-api describe 全覆盖通过；期间修复：`LoginHandler` 改值 import、`WEB_DIR` 相对路径。
+
+### 本批次：代码拆分总审查 + 收尾修复（2026-08-18）｜✅ 已同步
+
+总审查（高级审查 agent）结论：**通过**——符合拆分原则（纯结构搬运、行为零变化）、公开导出面不变（`transport.ts` 5 符号 esbuild 实测）、39 文件 import 图无环；安全逻辑与 HEAD 逐字一致（M1 帧头预鉴权 / M2 前缀拒绝 / WS 事件背压 / frame-error×2 + upgrade-reject×6 审计守恒 / 热重载回滚 / allowIps fail-loud / crypto fail-closed）。
+
+#### Fixed（来源：总审查 agent / 主 agent）
+
+- `scripts/bench.mjs` 3 处陈旧注释修正：`:39` `STREAM_CHUNK_BYTES` 指向改 `src/server/rpc-proxy.ts`；`:138` bootstrap.js 引用改 `src/client/fetch-wrapper.ts` / `rpc-proxy.ts`；`:371` `pipeFrames` 指向改 `rpc-proxy.ts`。
+- `tests/index.js` 聚合补入 `./session.test.js` 与 `./randomuuid-shim.test.js`（原 HEAD 存量遗漏，`npm test` 未覆盖这两组回归；现全量 211/211）。
+- `src/server/rpc-proxy.ts` 头注释「per src/web/bootstrap.js」改为「per the archived v7 bootstrap.js contract」（bootstrap.js 已删）；`src/client/transport.ts` 头注释的 v7 bootstrap 渊源说明保留（历史事实）。
+
+> 测试口径：全量 `npm test` **211/211**（15 套件；拆分前 187 + allowips 单测 14 + 聚合补入 10），`npm run build` 通过，`npm run pack:smoke` 通过（84 文件）。
+
+
 
 - 明确 token proof 不上线仅指登录网络链路；管理员 token 会明文写入受限 `gateway.yml`，CLI 与 loopback 设置 API 可读取。
 - 明确 `token: auto` 首次物化后复用，只有显式 rotate 换 token；CLI rotate/disable 通过文件 watcher 通常 ≤30 秒影响运行中会话，面板端点可即时执行。

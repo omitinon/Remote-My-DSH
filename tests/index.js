@@ -14,15 +14,24 @@
 
 import './protocol.test.js';
 import './engine.test.js';
+import './allowips.test.js';
 import './config.test.js';
 import './verifier.test.js';
 import './refresh.test.js';
 import './challenge.test.js';
 import './ratelimit.test.js';
 import './tls.test.js';
-import './integration.test.js';
+import './integration/login-dataplane.test.js';
+import './integration/settings-api.test.js';
+import './integration/token-once.test.js';
+import './integration/crypto-off.test.js';
+import './integration/hot-reload.test.js';
+import './integration/token-tier.test.js';
+import './integration/refresh.test.js';
 import './security.test.js';
 import './package.test.js';
 import './wsutil.test.js';
 import './transport.test.js';
 import './transport-refresh.test.js';
+import './session.test.js';
+import './randomuuid-shim.test.js';

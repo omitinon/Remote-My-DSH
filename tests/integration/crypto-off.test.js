@@ -1,0 +1,62 @@
+// DSH remote gateway — integration tests: crypto:off 会话 (PLAN §9 组5)
+//
+// Split from tests/integration.test.js (A4) — assertions unchanged.
+// Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
+// helpers, WS framing) live in ./helpers.js; this file runs against the
+// BUILT plugin (../../lib/index.js) exactly as a DSH host would load it.
+import { test, describe, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { httpRequest, bootEnv, login, sessionFromLogin } from './helpers.js';
+
+// ===========================================================================
+// §9 组5: crypto:'off' 会话
+// ===========================================================================
+
+describe('crypto:off 会话 (PLAN §9 组5)', () => {
+  let env;
+  let gw;
+  let cookie;
+
+  before(async () => {
+    env = await bootEnv({ crypto: 'off' });
+    gw = `http://127.0.0.1:${env.gwPort}`;
+  });
+
+  after(async () => {
+    await env.close();
+  });
+
+  test('crypto:off login issues an HttpOnly session cookie (no conf frame)', async () => {
+    const lg = await login(gw, env.token);
+    assert.equal(lg.res.status, 200);
+    assert.equal(lg.res.json.ok, true);
+    assert.equal(lg.res.json.cryptoOff, true);
+    const s = await sessionFromLogin(lg);
+    assert.ok(s.cookie.includes('HttpOnly'));
+    cookie = s.cookieValue;
+  });
+
+  test('cookie-authenticated plaintext /api/ping proxies to the inner server', async () => {
+    const r = await httpRequest(gw, '/api/ping', { headers: { cookie } });
+    assert.equal(r.status, 200);
+    const j = JSON.parse(r.body.toString('utf8'));
+    assert.equal(j.ok, true);
+    assert.equal(j.host, `127.0.0.1:${env.inner.port}`, 'plaintext proxy rewrites Host too');
+  });
+
+  test('no cookie -> /api/ping 401 and / redirects to /login', async () => {
+    const ping = await httpRequest(gw, '/api/ping');
+    assert.equal(ping.status, 401);
+    assert.match(ping.body.toString('utf8'), /unauthorized/);
+    const root = await httpRequest(gw, '/');
+    assert.equal(root.status, 302);
+    assert.equal(root.headers.location, '/login');
+  });
+
+  test('cookie-authenticated SSE /api/events.mux streams through', async () => {
+    const r = await httpRequest(gw, '/api/events.mux', { headers: { cookie } });
+    assert.equal(r.status, 200);
+    assert.match(String(r.headers['content-type'] ?? ''), /text\/event-stream/);
+    assert.match(r.body.toString('utf8'), /data: hello from inner/);
+  });
+});

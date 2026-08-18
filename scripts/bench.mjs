@@ -36,7 +36,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const MD_PATH = join(__dirname, '..', 'benchmarks', 'BENCHMARK.md');
 const REPO_ROOT = join(__dirname, '..');
 const SAMPLES = 3; // per measurement, median reported
-const STREAM_CHUNK_BYTES = 64 * 1024; // src/server/proxy.ts
+const STREAM_CHUNK_BYTES = 64 * 1024; // src/server/rpc-proxy.ts
 
 // --- tiny helpers ---------------------------------------------------------
 const nowMs = () => Number(process.hrtime.bigint()) / 1e6;
@@ -135,7 +135,7 @@ async function benchConcurrency(codec) {
   const results = [];
   for (const { payloadBytes, workers } of configs) {
     const body = core.randomBytes(payloadBytes);
-    // Real client payload shape (src/web/bootstrap.js / proxy.ts request frame).
+    // Real client payload shape (src/client/fetch-wrapper.ts request frame / src/server/rpc-proxy.ts).
     const payload = core.jsonPayload({ t: 'req', v: 1, rpcId: 'bench', method: 'POST', path: '/api/rpc', body: core.b64(body) });
     for (const { c, n } of workers) {
       const samples = [];
@@ -368,7 +368,7 @@ function renderMd(env, concurrencyNode, concurrencyNoble, largeNode, largeNoble,
   L.push('');
   L.push('方法：');
   L.push('');
-  L.push(`- 块大小 = 代理常量 \`STREAM_CHUNK_BYTES = 64KB\`（\`src/server/proxy.ts\` 的 \`pipeFrames\`，每块独立 seq 与 nonce）。`);
+  L.push(`- 块大小 = 代理常量 \`STREAM_CHUNK_BYTES = 64KB\`（\`src/server/rpc-proxy.ts\` 的 \`pipeFrames\`，每块独立 seq 与 nonce）。`);
   L.push('- 每块走完整路径：`body → base64 → JSON.stringify → AEAD frame → decode → JSON.parse → unb64`，与网关响应流逐字节对齐（含 b64 膨胀 4/3 与 JSON/帧头开销）。');
   L.push('- 1MB / 16MB / 64MB 各测 3 次取中位数（3 个尺寸共用同一段随机数据前缀）。');
   L.push('');

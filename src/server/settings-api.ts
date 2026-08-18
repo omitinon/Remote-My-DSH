@@ -1,0 +1,456 @@
+// Settings API (/api/remote-gateway/*, PLAN.md §4.6) — split out of
+// src/index.ts (batch B2). Serves the DSH web UI settings panel: GET state /
+// GET config / PUT config / enable / token rotate / token disable / logout-all,
+// plus the shared http helpers (writeJson / readBody / serveFile /
+// serveRemoteAsset / serveLoginPage / writeLoginResponse) used by the control
+// plane and the read-only 127.0.0.1:<controlPort> endpoint. The class has no
+// state of its own: every read/write goes through the injected deps (stateRef
+// + verifier/sessions/audit + apply/rotation/control closures owned by the
+// apply() assembly in src/index.ts).
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  cryptoEnabled,
+  effectiveIterations,
+  isRandomToken,
+  parseConfig,
+  type GatewayConfig,
+} from '../config.js';
+import * as core from '../protocol/core.js';
+import type { VerifierStore, VerifierRecord } from '../auth/verifier.js';
+import type { SessionManager } from '../session/manager.js';
+import type { Audit } from '../auth/audit.js';
+import type { LoginHandler } from '../auth/login.js';
+import { secureResponseHeaders } from './proxy.js';
+
+const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
+
+// lib/server/settings-api.js (built) — web assets live one level up at lib/web.
+const WEB_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
+
+// Whitelisted browser assets served from lib/web (paths follow login.html's
+// actual references). The login page bundle (inline protocol core + noble
+// engine) and the login KDF worker are produced by the build scripts.
+const WEB_FILES: Record<string, { file: string; type: string }> = {
+  '/remote/login.html': { file: 'login.html', type: 'text/html; charset=utf-8' },
+  '/remote/login.bundle.js': { file: 'login.bundle.js', type: 'text/javascript; charset=utf-8' },
+  '/remote/login-worker.js': { file: 'login-worker.js', type: 'text/javascript; charset=utf-8' },
+  '/remote/style.css': { file: 'style.css', type: 'text/css; charset=utf-8' },
+  '/remote/tokens.css': { file: 'tokens.css', type: 'text/css; charset=utf-8' },
+};
+
+export interface RuntimeState {
+  cfg: GatewayConfig;
+  enabled: boolean;
+  login: LoginHandler;
+}
+
+/** Minimal logger shape (Cordis Logger is compatible). */
+export interface SettingsApiLogger {
+  warn(msg: string, ...args: unknown[]): void;
+}
+
+/**
+ * Live runtime state accessor — the apply() assembly owns the real `state`
+ * object (plus the listener's listening state) and hands the API a read/write
+ * view of it. Keeps this class free of any dependency on src/index.ts.
+ */
+export interface SettingsApiStateRef {
+  read: () => RuntimeState;
+  write: (next: RuntimeState) => void;
+  /** Gateway listener currently bound? (stateData `listening` field) */
+  listening: () => boolean;
+  /** Gateway listener bound address, e.g. "0.0.0.0:8443" (or null). */
+  listeningAddress: () => string | null;
+}
+
+export interface SettingsApiDeps {
+  stateRef: SettingsApiStateRef;
+  verifier: VerifierStore;
+  sessions: SessionManager;
+  audit: Audit;
+  /** Persist a token: V = AEAD(pepper, k), k = PBKDF2(token, salt). */
+  writeVerifier: (store: VerifierStore, token: string, iterations: number) => Promise<void>;
+  /** Remove remote-verifier.json + remote-pepper.key (best effort). */
+  removeVerifierFiles: () => void;
+  /** Push non-listener config into the shared runtime objects (new sessions). */
+  syncManagerOpts: (c: GatewayConfig) => void;
+  /** Re-arm the tokenLifetime auto-rotation timer for a config. */
+  scheduleTokenRotation: (c: GatewayConfig) => void;
+  /** Rotate the token now (fresh 32B -> verifier -> config -> state sync). */
+  rotateTokenInternal: () => Promise<GatewayConfig>;
+  /** Re-sync the 127.0.0.1:<controlPort> endpoint for a config. */
+  refreshControl: (c: GatewayConfig) => void;
+  /** Persist gateway.yml. */
+  saveGatewayConfigFile: (c: GatewayConfig) => void;
+  /** Full config apply (persist + listener hot reload + session policy sync). */
+  applyConfig: (next: GatewayConfig) => Promise<{ reloaded: boolean }>;
+  /** Rebuild a LoginHandler for a config (state writes). */
+  makeLogin: (c: GatewayConfig) => LoginHandler;
+  /** Stop the gateway listener (token-disable path). */
+  stopGateway: () => void;
+  logger: SettingsApiLogger;
+  /** Profile dir (remote-audit.log tail for stateData). */
+  auditDir: string;
+}
+
+/** Current active session count (stateData/controlStatus). */
+export function activeSessionCount(manager: SessionManager): number {
+  return manager.activeCount;
+}
+
+/** Last N JSON lines of remote-audit.log (non-JSON lines skipped). */
+export function auditTailLines(
+  dir: string,
+  maxLines: number,
+): Array<{ ts: number; level: string; event: string }> {
+  try {
+    const text = fs.readFileSync(path.join(dir, 'remote-audit.log'), 'utf8');
+    const out: Array<{ ts: number; level: string; event: string }> = [];
+    for (const line of text.split('\n').slice(-maxLines)) {
+      if (!line.trim()) continue;
+      try {
+        const j = JSON.parse(line) as { ts?: number; level?: string; event?: string };
+        if (j.event) out.push({ ts: j.ts ?? 0, level: j.level ?? '', event: j.event });
+      } catch {
+        // skip non-JSON garbage
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** LAN reachable addresses for a config (stateData / enable / logAccess). */
+export function accessAddresses(c: GatewayConfig): string[] {
+  const scheme = c.tls !== 'off' ? 'https' : 'http';
+  const out: string[] = [];
+  const ifaces = os.networkInterfaces();
+  for (const list of Object.values(ifaces)) {
+    for (const entry of list ?? []) {
+      if (entry.internal) continue;
+      const addr = entry.family === 'IPv6' ? `[${entry.address}]` : entry.address;
+      out.push(`${scheme}://${addr}:${c.port}`);
+    }
+  }
+  if (out.length === 0) out.push(`${scheme}://localhost:${c.port}`);
+  return out;
+}
+
+/** Settings API + shared http helpers (see header). */
+export class SettingsApi {
+  constructor(private deps: SettingsApiDeps) {}
+
+  // --- shared http helpers (also used by the control plane) ------------------
+
+  writeJson(res: ServerResponse, status: number, data: unknown): void {
+    const body = JSON.stringify(data);
+    res.writeHead(
+      status,
+      secureResponseHeaders({ 'content-type': 'application/json; charset=utf-8' }),
+    );
+    res.end(body);
+  }
+
+  writeLoginResponse(
+    res: ServerResponse,
+    out: { status: number; json: Record<string, unknown>; setCookie?: string },
+  ): void {
+    if (out.setCookie) res.setHeader('set-cookie', out.setCookie);
+    if (out.status === 429 && typeof out.json?.retryAfterMs === 'number') {
+      // M3: rate-limited login/resume responses carry an HTTP Retry-After so a
+      // well-behaved client can pause instead of hammering the backoff key.
+      res.setHeader('retry-after', String(Math.max(1, Math.ceil(out.json.retryAfterMs / 1000))));
+    }
+    this.writeJson(res, out.status, out.json);
+  }
+
+  readBody(req: IncomingMessage, limit: number): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      req.on('data', (c: Buffer) => {
+        size += c.length;
+        if (size > limit) {
+          req.destroy();
+          reject(new Error('body too large'));
+          return;
+        }
+        chunks.push(c);
+      });
+      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      req.on('error', reject);
+    });
+  }
+
+  serveFile(res: ServerResponse, filePath: string, contentType: string): void {
+    try {
+      const data = fs.readFileSync(filePath);
+      res.writeHead(
+        200,
+        secureResponseHeaders({
+          'content-type': contentType,
+          'cache-control': 'no-store',
+          'content-length': String(data.length),
+        }),
+      );
+      res.end(data);
+    } catch {
+      this.writeJson(res, 404, { ok: false, error: 'not-found' });
+    }
+  }
+
+  serveRemoteAsset(res: ServerResponse, pathname: string): void {
+    const entry = WEB_FILES[pathname];
+    if (!entry) {
+      this.writeJson(res, 404, { ok: false, error: 'not-found' });
+      return;
+    }
+    const file = path.join(WEB_DIR, entry.file);
+    this.serveFile(res, file, entry.type);
+  }
+
+  serveLoginPage(res: ServerResponse): void {
+    this.serveFile(res, path.join(WEB_DIR, 'login.html'), 'text/html; charset=utf-8');
+  }
+
+  // --- state -----------------------------------------------------------------
+
+  stateData(): Record<string, unknown> {
+    const st = this.deps.stateRef.read();
+    return {
+      ok: true,
+      enabled: st.enabled,
+      listening: this.deps.stateRef.listening(),
+      listeningAddress: this.deps.stateRef.listeningAddress(),
+      tls: st.cfg.tls,
+      crypto: st.cfg.crypto,
+      cryptoEnabled: cryptoEnabled(st.cfg),
+      session: st.cfg.session,
+      refresh: st.cfg.refresh,
+      tokenLifetime: st.cfg.tokenLifetime,
+      activeSessions: activeSessionCount(this.deps.sessions),
+      auditTail: auditTailLines(this.deps.auditDir, 10),
+      // Token in the clear is allowed on this endpoint: the security boundary
+      // is loopback or the encrypted data plane, same trust level as the CLI
+      // `token` command (PLAN.md §4.6).
+      token: st.cfg.token,
+      addresses: accessAddresses(st.cfg),
+      qrcodeData: st.cfg.token,
+    };
+  }
+
+  // --- endpoint dispatch ------------------------------------------------------
+
+  handleApi(req: IncomingMessage, res: ServerResponse): void {
+    void (async () => {
+      try {
+        const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+        if (pathname === '/api/remote-gateway/state' && req.method === 'GET') {
+          this.deps.audit.audit('info', 'config-read', {});
+          this.writeJson(res, 200, this.stateData());
+          return;
+        }
+        if (pathname === '/api/remote-gateway/config' && req.method === 'GET') {
+          this.deps.audit.audit('info', 'config-read', {});
+          this.writeJson(res, 200, { ok: true, config: this.deps.stateRef.read().cfg });
+          return;
+        }
+        if (pathname === '/api/remote-gateway/config' && req.method === 'PUT') {
+          await this.handlePutConfig(req, res);
+          return;
+        }
+        if (pathname === '/api/remote-gateway/enable' && req.method === 'POST') {
+          await this.handleEnable(req, res);
+          return;
+        }
+        if (pathname === '/api/remote-gateway/token/rotate' && req.method === 'POST') {
+          await this.handleTokenRotate(req, res);
+          return;
+        }
+        if (pathname === '/api/remote-gateway/token/disable' && req.method === 'POST') {
+          await this.handleTokenDisable(req, res);
+          return;
+        }
+        if (pathname === '/api/remote-gateway/logout-all' && req.method === 'POST') {
+          this.deps.sessions.killAll('admin-logout');
+          this.deps.audit.audit('info', 'logout-all', {});
+          this.writeJson(res, 200, { ok: true });
+          return;
+        }
+        this.writeJson(res, 404, { ok: false, error: 'not-found' });
+      } catch (err) {
+        this.deps.logger.warn('settings api error: %s', (err as Error).message);
+        this.writeJson(res, 500, { ok: false, error: (err as Error).message });
+      }
+    })();
+  }
+
+  private async handlePutConfig(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let next: GatewayConfig;
+    try {
+      const body = await this.readBody(req, BODY_LIMIT);
+      next = parseConfig(JSON.parse(body) as unknown);
+    } catch (err) {
+      this.writeJson(res, 400, { ok: false, error: (err as Error).message });
+      return;
+    }
+    const state = this.deps.stateRef.read();
+    // Token changes go through the dedicated rotate/disable/enable endpoints;
+    // the panel keeps the token read-only on this path.
+    if (next.token !== state.cfg.token) {
+      this.writeJson(res, 400, {
+        ok: false,
+        error: 'token changes must use the token/rotate or enable endpoint',
+      });
+      return;
+    }
+    const prevCfg = state.cfg;
+    try {
+      const r = await this.deps.applyConfig(next);
+      this.deps.audit.audit('info', 'config-write', { reloaded: r.reloaded });
+      this.writeJson(res, 200, { ok: true, reloaded: r.reloaded, needsRestart: [] });
+    } catch (err) {
+      // Rollback the persisted config; the old listener was never stopped.
+      this.deps.saveGatewayConfigFile(prevCfg);
+      this.deps.audit.audit('warn', 'config-write', {
+        reason: 'reload-failed',
+        error: (err as Error).message,
+      });
+      this.writeJson(res, 409, {
+        ok: false,
+        error: (err as Error).message,
+        reloaded: false,
+        needsRestart: [],
+      });
+    }
+  }
+
+  private async handleEnable(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const state = this.deps.stateRef.read();
+    const prev = state;
+    const next = { ...prev.cfg };
+    // Effective KDF tier (v9 D25): random-token mode — 'auto' placeholder or an
+    // already-materialised 32B base64 random token (isRandomToken) — picks the
+    // TOKEN tier (100k); a custom passphrase keeps the configured cfg.iterations.
+    // Evaluating against the materialised shape keeps a re-enable after a panel
+    // disable (which retains the random token on disk) on the TOKEN tier instead
+    // of silently falling back to cfg.iterations (600k).
+    const iterations = effectiveIterations(next);
+    let token: string;
+    if (next.token === 'auto') {
+      token = core.b64(core.randomBytes(32));
+      next.token = token;
+    } else {
+      token = next.token;
+      // The iterations-floor guard applies to genuine custom passphrases only;
+      // a retained random token keeps the TOKEN tier regardless of cfg.iterations.
+      if (!isRandomToken(next.token) && next.iterations < core.PBKDF2_ITERATIONS_MIN) {
+        this.writeJson(res, 400, {
+          ok: false,
+          error: `custom passphrase mode requires PBKDF2 iterations >= ${core.PBKDF2_ITERATIONS_MIN} (got ${next.iterations})`,
+        });
+        return;
+      }
+    }
+    const freshToken = token !== prev.cfg.token;
+    let wroteVerifier = false;
+    let prevRecord: VerifierRecord | null = null;
+    try {
+      // Rewriting the verifier with a random salt changes the file fingerprint,
+      // which revokes every outstanding R refresh credential (fp mismatch →
+      // rotated) and old-token logins. Skip the rewrite when nothing about the
+      // token or the EFFECTIVE iteration tier changed and a verifier already
+      // exists. The
+      // comparison must be against the tier that will actually be written
+      // (iterations — the abbreviated form random-token mode lands on), not the
+      // raw cfg.iterations, which never equals the TOKEN-档 stored in the
+      // existing record (that mismatch used to defeat the guard on every
+      // disable→enable cycle).
+      const existing = await this.deps.verifier.load();
+      prevRecord = existing;
+      if (freshToken || !existing || iterations !== existing.iterations) {
+        await this.deps.writeVerifier(this.deps.verifier, token, iterations);
+        wroteVerifier = true;
+      }
+      next.enabled = true;
+      const r = await this.deps.applyConfig(next);
+      // Re-enabling over a running gateway with a fresh token no longer kills
+      // sessions: the verifier rewrite revokes R and old-token logins, while
+      // established sessions keep working (new rotation semantics §1.2).
+      this.deps.scheduleTokenRotation(this.deps.stateRef.read().cfg);
+      this.deps.audit.audit('info', 'enable', {});
+      this.writeJson(res, 200, {
+        ok: true,
+        token,
+        reloaded: r.reloaded,
+        addresses: accessAddresses(next),
+        qrcodeData: token,
+      });
+    } catch (err) {
+      // Roll back the persisted config and restore the verifier to the previous
+      // state — but only when this attempt actually rewrote it (a skipped
+      // rewrite means the on-disk verifier already matches prev, and touching
+      // it would change the salt and kill sessions for no reason). Restoring
+      // uses the exact iteration tier the previous record was written with
+      // (prevRecord.iterations), never a fresh effectiveIterations(!) on the
+      // materialised random token, which would silently rewrite a 100k-TOKEN
+      // verifier at cfg.iterations (600k).
+      this.deps.saveGatewayConfigFile(prev.cfg);
+      if (wroteVerifier) {
+        if (prevRecord) {
+          try {
+            await this.deps.writeVerifier(this.deps.verifier, prev.cfg.token, prevRecord.iterations);
+          } catch {
+            // ignore restore failure; the config rollback is authoritative
+          }
+        } else {
+          this.deps.removeVerifierFiles();
+        }
+      }
+      this.writeJson(res, 409, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  private async handleTokenRotate(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const prev = this.deps.stateRef.read();
+    try {
+      const next = await this.deps.rotateTokenInternal();
+      this.deps.scheduleTokenRotation(this.deps.stateRef.read().cfg);
+      this.writeJson(res, 200, { ok: true, token: next.token });
+    } catch (err) {
+      this.deps.saveGatewayConfigFile(prev.cfg);
+      this.writeJson(res, 500, { ok: false, error: (err as Error).message });
+    }
+  }
+
+  private async handleTokenDisable(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const prev = this.deps.stateRef.read();
+    const next = { ...prev.cfg, token: 'auto', enabled: false };
+    try {
+      this.deps.removeVerifierFiles();
+      this.deps.saveGatewayConfigFile(next);
+      this.deps.syncManagerOpts(next);
+      this.deps.stateRef.write({
+        cfg: next,
+        enabled: false,
+        login: this.deps.makeLogin(next),
+      });
+      this.deps.scheduleTokenRotation(this.deps.stateRef.read().cfg); // disable stops the auto-rotation timer
+      this.deps.sessions.killAll('token-disabled');
+      this.deps.stopGateway();
+      this.deps.refreshControl(next);
+      this.deps.audit.audit('info', 'token-disable', {});
+      this.writeJson(res, 200, { ok: true });
+    } catch (err) {
+      this.deps.saveGatewayConfigFile(prev.cfg);
+      this.writeJson(res, 500, { ok: false, error: (err as Error).message });
+    }
+  }
+}
+
+export { BODY_LIMIT };

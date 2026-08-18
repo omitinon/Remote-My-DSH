@@ -7,22 +7,37 @@
 ## 快速结构
 
 ```text
-src/index.ts                 插件入口、监听器、设置 API、热重载
+src/index.ts                 插件入口、控制面路由、热重载（listener/settings-api 已拆出）
 src/config.ts                gateway.yml schema、默认值、路径、校验
 src/protocol/                协议常量、KDF、ECDH、AEAD、帧、序号窗口
 src/auth/                    challenge、登录、验证器、限流、审计
 src/session/manager.ts       会话密钥、序号、轮换、容量和失效
-src/server/                  seam probe、HTTP/WS 反代、TLS、自签证书
+src/server/                  seam probe、HTTP/WS 反代、TLS、自签证书、allowIps、监听器、设置 API
+src/server/proxy.ts          反代薄壳（认证决策、明文反代、WS 升级）
+src/server/rpc-proxy.ts      AEAD RPC 帧代理（M1 帧头预鉴权）
+src/server/ws-proxy.ts       WS 事件泵与升级拦截（背压）
+src/server/proxy-util.ts     反代共享常量/类型/工具
+src/server/listener.ts       网关监听器（热重载先关后绑 + 回滚）
+src/server/settings-api.ts   设置 API（6 端点）
+src/server/allowips.ts       allowIps 匹配纯函数（fail-loud）
 src/client/                  DSH client module、fetch/WS 包装、设置面板
+src/client/transport.ts      transport 薄壳（安装/引导、bfcache 守卫）
+src/client/fetch-wrapper.ts  fetch 包装与响应重建
+src/client/ws-wrapper.ts     WebSocket 包装与死连接守卫
+src/client/session-state.ts  会话状态与三层恢复链
+src/client/idb.ts            IndexedDB 层
+src/client/frame-io.ts       帧读取器
+src/client/i18n.ts           双语词典
+src/client/panel.ts          设置面板组件
 src/web/                     登录页、worker、样式和 DSH 设计令牌
 src/cli/                     dsh-remote 命令、配置、二维码和 token 操作
-tests/                       单元、协议、TLS、安全、集成和包元数据测试
+tests/                       单元、协议、TLS、安全、集成（tests/integration/）和包元数据测试
 scripts/                     构建、清理、资源复制和性能基准
 examples/                    LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay
 PROJECT.md                   完整项目说明
 README.md                    用户使用说明
 PLAN.md                      设计决策、协议规格和规划记录（章节编号为代码引用锚点）
-拆分方案.md                  代码拆分与重构方案（transport/index/proxy 大文件拆分，批次 A/B）
+拆分方案.md                  代码拆分与重构方案（transport/index/proxy 大文件拆分，批次 A/B，已执行完毕）
 REMOTE_MOBILE_ADAPT_PLAN.md  远程手机竖屏适配方案（阶段一待执行）
 CHANGELOG.md                 统一变更记录入口（批次分节、已同步/未同步标记）
 archive/                     已实施的一次性方案、验收记录与历史诊断报告（归档冻结，不索引）
@@ -32,15 +47,15 @@ archive/                     已实施的一次性方案、验收记录与历史
 
 | 任务 | 首先阅读 | 关联文件 |
 |---|---|---|
-| 插件启动、路由、热重载 | `src/index.ts` | `src/config.ts`, `src/server/seam.ts` |
+| 插件启动、路由、热重载 | `src/index.ts` | `src/config.ts`, `src/server/seam.ts`, `src/server/listener.ts`, `src/server/settings-api.ts` |
 | 协议或密码学 | `src/protocol/core.js` | `src/protocol/core.d.ts`, `src/protocol/engines/*`, `tests/protocol.test.js`, `tests/engine.test.js` |
 | 登录、token、challenge | `src/auth/login.ts` | `src/auth/challenge.ts`, `src/auth/verifier.ts`, `tests/challenge.test.js`, `tests/verifier.test.js` |
-| 限流与来源识别 | `src/auth/ratelimit.ts` | `src/index.ts`, `tests/ratelimit.test.js` |
+| 限流与来源识别 | `src/auth/ratelimit.ts` | `src/server/allowips.ts`, `src/index.ts`, `tests/ratelimit.test.js` |
 | 会话与密钥轮换 | `src/session/manager.ts` | `src/auth/login.ts`, `src/client/transport.ts` |
-| HTTP/WS/SSE 反代 | `src/server/proxy.ts` | `src/server/wsutil.ts`, `tests/integration.test.js` |
+| HTTP/WS/SSE 反代 | `src/server/proxy.ts` | `src/server/proxy-util.ts`, `src/server/rpc-proxy.ts`, `src/server/ws-proxy.ts`, `tests/integration/` |
 | TLS/自签证书 | `src/server/tls.ts` | `src/server/selfsigned.ts`, `tests/tls.test.js` |
-| 浏览器数据面 | `src/client/transport.ts` | `src/client/index.ts`, `src/web/login.js`, `src/protocol/*` |
-| DSH 设置入口 | `src/client/index.ts` | `src/client/panel.css`, `/api/remote-gateway/*` in `src/index.ts` |
+| 浏览器数据面 | `src/client/transport.ts` | `src/client/fetch-wrapper.ts`, `src/client/ws-wrapper.ts`, `src/client/session-state.ts`, `src/web/login.js`, `src/protocol/*` |
+| DSH 设置入口 | `src/client/index.ts` | `src/client/panel.ts`, `src/client/i18n.ts`, `src/server/settings-api.ts` |
 | CLI | `src/cli/commands.ts` | `src/cli/config-file.ts`, `src/cli/verifier-ops.ts`, `src/cli/qrcode.ts` |
 | 构建和打包 | `package.json` | `scripts/clean.mjs`, `scripts/build-*.mjs`, `scripts/copy-web.mjs` |
 | 包元数据契约 | `package.json` | `tests/package.test.js` |
@@ -102,12 +117,18 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`。修改 DSH 接缝或 client module 时，额外查看 `tests/integration.test.js`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 211/211，15 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾的两笔提交——**提交1（功能批次）**：会话滑动续期 + tokenLifetime 自动轮换；**提交2（文档批次）**：编排规则与 CHANGELOG 流程、文档整理 + 拆分方案、文档二次合并整理、归档索引精简及远程调试修复 CHANGELOG 补记。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
+当前索引覆盖本次收尾的三笔提交——**提交3（代码拆分批次，本次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
 
+- **提交3 · 代码拆分批次（本次）**：
+  - 批次 A（拆分方案.md §3）：`src/client/transport.ts` 五拆——新增 `idb.ts` / `session-state.ts` / `frame-io.ts` / `fetch-wrapper.ts` / `ws-wrapper.ts`，transport 薄壳化（1779 → 412 行，公开导出面 5 符号 esbuild 实测不变）；`src/client/index.ts` 三拆——新增 `i18n.ts` / `panel.ts`（821 行逐字守恒）；`src/server/allowips.ts` 提取（14 个单测）；`tests/integration.test.js`（1955 行）按 7 个 describe 拆为 `tests/integration/` 7 个 test 文件 + `helpers.js` 公共夹具。
+  - 批次 B1（拆分方案.md §4 B1）：`src/server/proxy.ts` 四拆——新增 `proxy-util.ts` / `rpc-proxy.ts` / `ws-proxy.ts`，proxy 薄壳化（1050 → 350 行）；45 个搬移声明块与 HEAD 逐字一致，依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环。
+  - 批次 B2（拆分方案.md §4 B2）：`src/index.ts` 拆 listener + settings-api——新增 `src/server/listener.ts`（热重载先关后绑 + 失败回滚）/ `settings-api.ts`（6 端点），index 薄壳化（1083 → 669 行）；导出面（name/inject/apply + default）不变。
+  - 总审查 + 收尾修复：总审查通过（导出面 / 39 文件 import 图无环 / 安全逻辑与 HEAD 逐字一致）；`scripts/bench.mjs` 3 处陈旧注释修正（指向 `rpc-proxy.ts`）；`tests/index.js` 聚合补入 `session.test.js` / `randomuuid-shim.test.js`（原 HEAD 存量遗漏）；`rpc-proxy.ts` 头注释改指归档 v7 bootstrap.js 契约。
+  - 全量 `npm test` **211/211**（15 套件）+ `npm run build` + `npm run pack:smoke` 通过（84 文件）。
 - **提交1 · 功能批次**：会话滑动续期 + tokenLifetime 自动轮换——`src/session/manager.ts` 新增 `touch()`（数据帧驱动滑动续期，`session` 默认改为 `browser+2h`，断线 ≤2h 可 resume、倒计时重新计满；`fixed:` 固定到期不滑动）；`src/index.ts` 新增 `rotateTokenInternal()`/`scheduleTokenRotation()`（`tokenLifetime` 配置：默认 `permanent`，`once`/时长档自动轮换并写回 gateway.yml，轮换**不再杀已保持会话**，R 刷新凭据随 verifier 指纹失效、旧 token 登录失效）；客户端 `src/client/transport.ts` 新增 Chromium 149+ bfcache 断 WS 重连守卫（pageshow(persisted)/visibilitychange 校验静默死连接）；`src/auth/login.ts` resume 触达 `touch()`、`src/server/proxy.ts` 数据帧 `touch()`；CLI/面板 token 轮换文案同步（`src/cli/commands.ts`、`src/client/index.ts`）；`examples/gateway-*.yml` 会话默认值同步；回归测试在 `tests/session.test.js`（新增）与 `tests/config.test.js` / `tests/integration.test.js` / `tests/transport.test.js`；全量 `npm test` 187/187 通过。
 - **提交2 · 文档批次**：
   - 编排规则与 CHANGELOG 文档流程落地：`AGENTS.md` 新增「任务编排与文档流程」小节（派发/契约/审查/异常与收尾询问制/协作中断/自主度边界/CHANGELOG 流程）；新建根目录 `CHANGELOG.md`（按批次分节、回填批次 01-05 并收录本批次，未同步节收尾统一同步后标记「✅ 已同步」）。

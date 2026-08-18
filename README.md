@@ -242,4 +242,4 @@ examples/            # 场景配置模板（内网直连 / 家庭 IPv6 / relay �
 benchmarks/          # 性能基准报告（BENCHMARK.md，v9 双引擎复测）
 ```
 
-> 代码结构拆分与重构方案见根目录 `拆分方案.md`——`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts`、`src/client/index.ts` 与 `tests/integration.test.js` 五个大文件的目标结构与执行批次（每批以全量 `npm test` 验收，保持行为不变）。
+> 代码结构拆分与重构方案见根目录 `拆分方案.md`——`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts`、`src/client/index.ts` 与 `tests/integration.test.js` 五个大文件的拆分批次 A/B 已全部执行完毕（2026-08-18，总审查通过、行为零变化，全量 `npm test` 211/211；执行记录见 `CHANGELOG.md`）。

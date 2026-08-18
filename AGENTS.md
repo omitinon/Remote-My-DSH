@@ -21,11 +21,11 @@ scripts/                     构建、清理、资源复制和性能基准
 examples/                    LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay
 PROJECT.md                   完整项目说明
 README.md                    用户使用说明
-PLAN.md                      设计决策和规划记录
-ACCEPTANCE_STATUS.md         当前验收事实
-REMOTE_PARITY_PLAN.md        远程与本地 UI 一致性落地计划（含"不做的事"边界）
-REMOTE_DEBUG_STATUS_2026-08-18.md  远程浏览器问题排查记录（当前未闭环）
-archive/                     历史诊断报告（GPT5.6-terra、GPT5.6-Luna、GLM5.3）
+PLAN.md                      设计决策、协议规格和规划记录（章节编号为代码引用锚点）
+拆分方案.md                  代码拆分与重构方案（transport/index/proxy 大文件拆分，批次 A/B）
+REMOTE_MOBILE_ADAPT_PLAN.md  远程手机竖屏适配方案（阶段一待执行）
+CHANGELOG.md                 统一变更记录入口（批次分节、已同步/未同步标记）
+archive/                     已实施的一次性方案、验收记录与历史诊断报告（归档冻结，不索引）
 ```
 
 ## 文件定位
@@ -52,10 +52,47 @@ archive/                     历史诊断报告（GPT5.6-terra、GPT5.6-Luna、G
 - `/api/rpc` 是当前唯一数据面载体；不要重新引入未加密的旧 WS 载体或扩大 RPC 路径匹配范围。
 - `dsh_remote_session` cookie 不能单独替代加密模式下的 `Ks`；注销必须验证当前 cookie 与 session 的绑定。
 - relay 场景只有配置了 `knownProxy` 才能信任 `X-Forwarded-For`；不要把任意 XFF 当作真实来源。
-- 远程与本地共享同一个 DSH 进程/`DSH_HOME`/启动工作目录；不新增任意路径 readFile/readdir/静态文件下载接口，远程目录选择只能通过 profile overlay 换成 browse 包（`examples/remote-browse-picker.patch.yml`），详见 `REMOTE_PARITY_PLAN.md`。
+- 远程与本地共享同一个 DSH 进程/`DSH_HOME`/启动工作目录；不新增任意路径 readFile/readdir/静态文件下载接口，远程目录选择只能通过 profile overlay 换成 browse 包（`examples/remote-browse-picker.patch.yml`），详见 `archive/REMOTE_PARITY_PLAN.md`。
 - `lib/` 是生成目录，修改 `src/` 后用构建脚本生成，不直接编辑或提交。
 - 包发布依赖 `exports["./package.json"]`、`exports["./client"]` 和 `dsh.client.inject`；改动 package metadata 要运行包元数据测试。
 - token、proof、私钥、测试凭据不得写入源码、文档、日志样例或 Git。
+
+## 任务编排与文档流程
+
+### 任务派发
+- 简短任务主 Agent 直接执行，不派发；长/大任务拆散为可独立交付的子任务派 Sub Agent。
+- 并发 1~5 个，推荐 1~3 个；小而相关的任务串行或合并进同一 Sub Agent；多角度研究/改码同理合并，不按角度铺开。
+- 类型用 general-purpose / Explore / CodingAgent1（CodingAgent1 用中文派发）；不用 general-purpose-pro。
+- 后台派发（`run_in_background: true`），派发后不阻塞等待（不用 TaskOutput），等完成通知。
+
+### 派发契约
+- 契约精炼而详细：写明改动文件清单与禁止修改清单、接口签名/存储格式等接合约定、被否决的方案。
+- 并行 Sub Agent 靠固定契约对齐，接口接合点写进双方契约、完成后核对。
+- 主 Agent 预置公共资产（下载参考包、拼样式等非业务操作）消除并行依赖。
+
+### 代码审查
+- 初级审查并入编码 Sub Agent：写完代码后自审全量改动，自己范围内的问题在自己内部修复；超出自己范围的问题回报主 Agent。
+- 任务收尾时主 Agent 按下方「任务收尾」规则询问用户是否总审查。
+
+### 异常处理与任务收尾
+- Sub Agent 崩溃：先查残留（文件清单 + grep）确认已完成部分质量，再派续作 Agent 只补缺口，不重做。
+- **任务收尾**（统一询问制，用户同意才执行，不自动提交）：
+  1. 任务结束后主 Agent 询问用户是否**整理文档并提交 Git**——合并操作：整理 Agent 读 CHANGELOG 未同步区块 → 统一同步到各文档 → 标记「已同步」→ git 提交（描述性提交信息）。
+  2. 同时询问用户是否需要**总审查**——高级审查，由用户指定多角度 Agent 或单 Agent 总体审查。
+
+### 协作中断
+- 收到「暂停/等待/压缩」指令：立即停止派发并结束回合；压缩时总结运行中 Sub Agent 状态、剩余波次与续接点供恢复。
+- 后台 Sub Agent 完成自动唤起时，若用户处于暂停状态，只做状态确认不推进新工作，直到用户恢复。
+
+### 自主度与边界
+- 拿到明确 PLAN 后自主跑完整项目（含测试），不逐步敲细节；git 提交、审查、方向/质量节点仍交用户裁决。
+- live 实测留用户，Agent 只做无副作用探活并留操作清单。
+- 架构决策先通俗讲解再提问确认；纯技术修复直接做。
+
+### CHANGELOG 文档流程
+- 主/Sub Agent 每次改完一批文件，只追加一条 CHANGELOG.md 记录（文件路径 + 详细改动 + 来源），不直接改其他文档。
+- CHANGELOG.md 按批次分节，同步后内容保留，兼作完整变更史；同步目标含 README.md / PROJECT.md / archive/ACCEPTANCE_STATUS.md / archive/REMOTE_PARITY_PLAN.md / AGENTS.md 批次索引，不含 archive/ 下的诊断报告与一次性方案。
+- 整理 + 提交在任务收尾询问中合并执行（见上节）；本小节为用户偏好约定，用户可随时解除。
 
 ## 验证入口
 
@@ -65,15 +102,18 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`。修改 DSH 接缝或 client module 时，额外查看 `tests/integration.test.js`、`tests/package.test.js` 和 `ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`。修改 DSH 接缝或 client module 时，额外查看 `tests/integration.test.js`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前说明与本次提交覆盖的未提交批次包括：
+当前索引覆盖本次收尾的两笔提交——**提交1（功能批次）**：会话滑动续期 + tokenLifetime 自动轮换；**提交2（文档批次）**：编排规则与 CHANGELOG 流程、文档整理 + 拆分方案、文档二次合并整理、归档索引精简及远程调试修复 CHANGELOG 补记。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
 
-- 远程调试修复：`src/client/transport.ts` 流式响应 header-only `res` 帧拉取修复、WebSocket 最终构造器门控；回归测试在 `tests/transport.test.js`。
-- remote parity 集成覆盖：`tests/integration.test.js`（raw API 封闭、DSH 信封经 AEAD 保持、业务错误结构化、HTTP/WS 信任头）。
-- 远程/本地一致性文档与配置：`README.md`、`examples/remote-browse-picker.patch.yml`、`REMOTE_PARITY_PLAN.md`、`REMOTE_DEBUG_STATUS_2026-08-18.md`、`archive/`。
-- 验收状态回填：`ACCEPTANCE_STATUS.md`（148/148）。
+- **提交1 · 功能批次**：会话滑动续期 + tokenLifetime 自动轮换——`src/session/manager.ts` 新增 `touch()`（数据帧驱动滑动续期，`session` 默认改为 `browser+2h`，断线 ≤2h 可 resume、倒计时重新计满；`fixed:` 固定到期不滑动）；`src/index.ts` 新增 `rotateTokenInternal()`/`scheduleTokenRotation()`（`tokenLifetime` 配置：默认 `permanent`，`once`/时长档自动轮换并写回 gateway.yml，轮换**不再杀已保持会话**，R 刷新凭据随 verifier 指纹失效、旧 token 登录失效）；客户端 `src/client/transport.ts` 新增 Chromium 149+ bfcache 断 WS 重连守卫（pageshow(persisted)/visibilitychange 校验静默死连接）；`src/auth/login.ts` resume 触达 `touch()`、`src/server/proxy.ts` 数据帧 `touch()`；CLI/面板 token 轮换文案同步（`src/cli/commands.ts`、`src/client/index.ts`）；`examples/gateway-*.yml` 会话默认值同步；回归测试在 `tests/session.test.js`（新增）与 `tests/config.test.js` / `tests/integration.test.js` / `tests/transport.test.js`；全量 `npm test` 187/187 通过。
+- **提交2 · 文档批次**：
+  - 编排规则与 CHANGELOG 文档流程落地：`AGENTS.md` 新增「任务编排与文档流程」小节（派发/契约/审查/异常与收尾询问制/协作中断/自主度边界/CHANGELOG 流程）；新建根目录 `CHANGELOG.md`（按批次分节、回填批次 01-05 并收录本批次，未同步节收尾统一同步后标记「✅ 已同步」）。
+  - 文档整理 + 代码拆分方案：PLAN.md 压缩 v2–v11 修订史为「版本沿革」表并修正过时验收/包名；3 个已实施的一次性方案（REMOTE_AUTH_REFRESH / REMOTE_RANDOMUUID_SHIM / REMOTE_SESSION_TOKEN_POLICY）归入 `archive/`（归档内容不再索引）；新增根目录「拆分方案.md」（代码拆分批次 A/B）；AGENTS/PROJECT/README 文档路径与测试数量修正。
+  - 文档二次合并整理（2026-08-18）：跨文档重复内容按条目合并压缩——配置/CLI/设置 API 三份表格统一指向 README（README 保留全表）；PLAN §7 内联配置示例改为指向 `examples/`；PROJECT §3.2 与 §5.1 压缩；测试数量收敛为单一口径（PROJECT §8 + CHANGELOG）；`REMOTE_DEBUG_STATUS_2026-08-18.md` 已闭环并归档（randomUUID shim 已实施、手机 401 根因已定位，真机复测留用户）。
+  - 归档索引精简：`archive/README.md` 索引文件删除，归档内容不再索引（AGENTS/PROJECT 收敛为「归档冻结，不索引」）。
+  - 远程调试修复 CHANGELOG 补记：`bb98d0e` 的流式响应 header-only `res` 帧拉取修复、WebSocket 最终构造器门控与 remote parity 集成覆盖（`tests/integration.test.js`）补记 CHANGELOG 节（源码已在历史提交）。
 
-完整变更背景、配置字段和安全边界见 `PROJECT.md`，不要把本索引当作协议规范；远程问题的当前证据和困境见 `REMOTE_DEBUG_STATUS_2026-08-18.md`。
+完整变更背景、配置字段和安全边界见 `PROJECT.md`，不要把本索引当作协议规范；远程浏览器问题的排查记录见 `archive/REMOTE_DEBUG_STATUS_2026-08-18.md`（2026-08-18 已闭环归档）。

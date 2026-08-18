@@ -1,6 +1,6 @@
 # DSH 远程网关当前进度与验收状态
 
-> 更新时间：2026-08-17
+> 更新时间：2026-08-18
 >
 > 本文件记录本轮真实安装、测试和验收的最新事实。若本文件与历史 `PLAN.md`、`CHANGELOG.md` 中的旧状态描述冲突，以本文件为准。
 
@@ -217,6 +217,34 @@ AGENTS.md
 ```
 
 本次 Git 提交包含上述源码、测试、构建脚本和文档的全部工作区改动；未回退或丢弃任何已有修改。
+
+## 本批次验收（2026-08-18）：会话滑动续期 + tokenLifetime 自动轮换 + bfcache 重连守卫
+
+方案设计见 `archive/REMOTE_SESSION_TOKEN_POLICY_PLAN.md`（该批次已实现）。以下为本批次行为事实与覆盖状态：
+**测试数量（2026-08-18 回填）**：全量 `node --test tests/` 187/187 通过（随 `tests/session.test.js` 与 tokenLifetime 批次；后续批次数量以 CHANGELOG 为准）。
+
+### 会话滑动续期
+
+- `session` 默认由 `browser+12h` 改为 `browser+2h`（`src/config.ts` defaultConfig 与 GatewaySchema 两处均已校验）；`parseSessionPolicy` 的 `fixed` 标志从文档性变为生效语义。
+- `browser+` 模式滑动续期：`SessionManager.touch(idB64)`（`src/session/manager.ts`）由**数据帧到达驱动**（`acceptFrame` / `handleResume` 内 touch），无心跳帧；浏览器持续连接（数据帧到达）会话一直续命；`touch` 不改变 `rotateAt`（24h 密钥轮换时序不受影响）。
+- 断线 ≤2h 重开可 resume 且 2h 倒计时重新计满；断线 >2h 会话被清、服务端密钥刷新，需重新登录（cookie `Max-Age=7200` 与 2h 窗口对齐）。
+- `fixed:<dur>` 模式固定到期不滑动（resume / 数据面活动不延长）。
+- 覆盖状态：`tests/session.test.js`（resume/数据面活动后 `expiresAt` 延长、fixed 不延长、sweeper 清理不受影响）+ `tests/integration.test.js`；全量 `node --test tests/` 187/187 通过（2026-08-18）。
+
+### tokenLifetime 自动轮换
+
+- 新增配置 `tokenLifetime`：取值同 refresh（`once`/`10m`/`30m`/`1h`/`3h`/`6h`/`12h`/`1d`/`permanent`），默认 `'permanent'`（测试期默认；上架前人工切 `'12h'`，方案 §6 发布清单待办）。
+- `once`：任一客户端登录成功（status 200）后服务端立即轮换（新 token 写回 `gateway.yml`、verifier 指纹变化）；响应到达时 token 已轮换。
+- 时长档：启动/热重载时 `scheduleTokenRotation()` 起检查定时器，到期 `rotateTokenInternal()` 自动轮换并写回 `gateway.yml`；热重载 dispose 重建。
+- 轮换统一语义：**已保持会话与 2h 恢复窗口不受影响**（移除轮换路径 `killAll('token-rotated')`）；R 刷新凭据随 verifier 指纹变化失效（fp 不匹配 → `verifyRefresh` 返回 `rotated`）；旧 token 登录失效；需要立即吊销全部会话时用 `/remote/logout-all` 或 `token/disable`。
+- 覆盖状态：`once` 集成测试（登录成功后 verifier 指纹变化、新 token 落盘 `gateway.yml`、旧 token 登录 401、已保持会话保留）、时长档解析（`parseTokenLifetimeExp`）、permanent 默认、轮换后旧会话数据面仍可用 + 旧 token/R 失效；全量 `node --test tests/` 187/187 通过（2026-08-18）。
+
+### bfcache 重连守卫（Chromium 149+）
+
+- 客户端 `src/client/transport.ts`：`pageshow(event.persisted)` / `visibilitychange` 时校验静默断开的死连接并上报（伪 close 1006），触达上层指数退避重连；2h 窗口内无感；不触碰直连回环 / crypto:off 路径（无网关会话不接线）。
+- 浏览器手测清单（**属浏览器手测待办，不属于自动化覆盖**，真机验收时执行）：
+  - 桌面：切走标签页 5 分钟后切回，工作台连接自动重建、无手动登录；
+  - 移动端：切 App 后台 30s+ 后切回，工作台连接自动重建、无手动登录。
 
 ## 最终判定规则
 

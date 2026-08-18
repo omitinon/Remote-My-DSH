@@ -9,7 +9,7 @@
 - **挑战-应答认证，token proof 不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，proof 不携带 token，绝不写入网络链路。**但管理员 token 会以明文保存在受限权限的 `gateway.yml` 中**，并可由本机 CLI `dsh-remote token` 或受保护的 loopback 设置 API 读取；因此必须保护 profile 目录、文件权限与本机管理员权限。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
 - **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
-- **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 12h 宽限"（可配固定时长）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换，token 轮换/禁用立即杀全部活跃会话。
+- **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 2h 窗口"且**滑动续期**（`browser+` 模式数据帧到达即续命，断线 ≤2h 重开可 resume、2h 倒计时重新计满；`fixed:` 固定到期不滑动）；token 轮换周期可配 `tokenLifetime`（`once`/时长档自动轮换，默认 `permanent` 仅手动轮换）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效；需立即吊销用 `logout-all`/`token/disable`）。
 - **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
 - **设置面板 + CLI**：DSH 设置内"远程访问"分区（DSH 设计系统外观、明暗主题跟随系统、zh/en 文案）与 `dsh-remote` 命令行共用同一份 `gateway.yml`，行为一致。
 - **DSH 设计令牌 UI**：登录页与设置面板使用 DSH 官方设计令牌（tokens.css），中性字标，手机适配（单列居中、44px 触控目标）。
@@ -64,7 +64,7 @@ dsh --profile web
 dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 ```
 
-首次启用自动生成 32B 随机 token、验证器与 pepper，并打印访问地址与二维码。默认 `token: auto` 在首次物化后会把随机 token 写入受限的 `gateway.yml` 并复用；重复 `enable` 不会轮换。只有显式 `dsh-remote token --rotate`（或面板轮换）才生成新 token。管理员可通过 CLI 或 loopback 设置 API 读取该明文 token；请按管理员凭据保护 profile 目录。
+首次启用自动生成 32B 随机 token、验证器与 pepper，并打印访问地址与二维码。默认 `token: auto` 在首次物化后会把随机 token 写入受限的 `gateway.yml` 并复用；重复 `enable` 不会轮换。token 只在显式 `dsh-remote token --rotate`（或面板轮换）、或配置 `tokenLifetime` 触发自动轮换时更换。管理员可通过 CLI 或 loopback 设置 API 读取该明文 token；请按管理员凭据保护 profile 目录。
 
 > **Windows 防火墙**：首次监听局域网口会触发系统防火墙询问——OS 强制行为，插件无法代码绕过，请放行一次（属"零步骤"承诺的唯一例外）。
 
@@ -94,7 +94,7 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 |---|---|
 | `dsh-remote enable` | 一键启用：写入 gateway.yml、生成验证器、打印访问地址与二维码；默认 `token: auto` 首次物化后复用现有随机 token，需显式 `token --rotate` 才轮换 |
 | `dsh-remote token` | 查看当前 token |
-| `dsh-remote token --rotate` | 轮换 token（新验证器落盘，旧会话全部失效） |
+| `dsh-remote token --rotate` | 轮换 token（新验证器落盘；已保持会话与 2h 恢复窗口保留，R 刷新凭据与旧 token 登录失效） |
 | `dsh-remote token --disable` | 禁用 token（删除验证器与 pepper，关闭网关认证入口） |
 | `dsh-remote status` | 运行状态：监听地址、加密模式、会话策略、最近审计 |
 | `dsh-remote ca` | 导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装指引 |
@@ -114,14 +114,14 @@ $ dsh-remote enable
 $ dsh-remote status
   监听:      [::]:3443 (tls: auto)
   加密模式:  crypto: auto → 开启 (仅 tls:path 真证书让位)
-  会话策略:  browser+12h (浏览器使用期 + 12h 宽限)
+  会话策略:  browser+2h (浏览器使用期 + 2h 滑动续期)
   最近审计:
   1755...  login-ok    192.168.1.5
   1755...  session-create 192.168.1.5
 ```
 
 - **与设置面板共用 `gateway.yml`**：CLI 与设置面板读写同一文件、同一校验逻辑。
-- **生效语义**：CLI 改动落盘；普通配置按下次启动生效。CLI `enable`/`--rotate`/`--disable` 不与运行中的网关进程直接通信：`rotate`/`disable` 写入文件后，运行中网关通常由验证器指纹 watcher 在 ≤30 秒内发现并杀死全部活跃会话；因此 CLI 的会话失效不是严格即时。设置面板的 token rotate/disable 端点在网关进程内执行，可即时杀死会话。默认 `token: auto` 首次物化后由 `enable` 复用，只有 `--rotate` 换 token。
+- **生效语义**：CLI 改动落盘；普通配置按下次启动生效。CLI `enable`/`--rotate`/`--disable` 不与运行中的网关进程直接通信：`rotate` 写入新 token/验证器后，运行中网关通常由验证器指纹 watcher 在 ≤30 秒内感知（旧 token 登录与 R 刷新凭据失效，**已保持会话保留**）；`disable` 写 `enabled:false` 并删除验证器/pepper。因此 CLI 的吊销不是严格即时。设置面板的 token rotate/disable 端点在网关进程内执行，即时生效。默认 `token: auto` 首次物化后由 `enable` 复用，只有 `--rotate`（或 `tokenLifetime` 自动轮换）换 token。
 - `status` 优先读取网关在 `127.0.0.1:<controlPort>` 暴露的只读状态端点。管理员 token 不经该 control 端点返回；CLI `token` 与面板 state API 按管理员/loopback 信任边界可读取配置中的明文 token；control 端点不可达时回退为配置视图 + 审计日志尾部。
 
 ## 配置参考
@@ -136,7 +136,8 @@ $ dsh-remote status
 | `tls` | `off` / `auto` / 证书路径 | `off` | `auto` = 自签（SAN 自动枚举本机地址）；路径 = 真证书（PEM bundle，或目录 `cert.pem`+`key.pem`，或 key 文件 + 旁路 `.crt`/`.cert.pem`） |
 | `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
 | `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
-| `session` | `browser+<dur>` / `fixed:<dur>` | `browser+12h` | 会话策略；`<dur>` 如 `12h`/`8h`/`30m`/`45s`；`browser+` = 浏览器使用期 + 宽限，`fixed:` = 固定时长 |
+| `session` | `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话策略；`<dur>` 如 `30m`/`2h`/`12h`。`browser+` = **滑动续期**：数据帧到达驱动续命（无心跳帧），浏览器持续连接会话一直存在；断线 ≤`<dur>`（默认 2h）重开可 resume 且倒计时重新计满，断线 >2h 会话被清需重新登录。`fixed:` = 固定到期不滑动 |
+| `tokenLifetime` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `permanent` | token 自动轮换周期：`permanent` 永久有效仅手动 `token --rotate` 轮换（当前默认，**上架前人工切 `12h`**，见发布清单）；`once` 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`。轮换统一不杀已保持会话，仅旧 token 登录与 R 刷新凭据失效 |
 | `padding` | `off` / `4k` / `16k` | `off` | 帧填充：每帧密文长度取整到固定块，抹平长度/时序元数据 |
 | `allowIps` | string[] | `[]` | IP 白名单：精确 IP 或 CIDR（IPv4/IPv6），作用于网关直接对端；空 = 允许所有 |
 | `knownProxy` | string[] | `[]` | 可信中转代理 IP 列表：XFF 只信已知代理，登录退避/限流按真实来源键控（relay 必配） |
@@ -240,3 +241,5 @@ scripts/             # 构建（build-client/build-login/build-worker/copy-web�
 examples/            # 场景配置模板（内网直连 / 家庭 IPv6 / relay 中转）
 benchmarks/          # 性能基准报告（BENCHMARK.md，v9 双引擎复测）
 ```
+
+> 代码结构拆分与重构方案见根目录 `拆分方案.md`——`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts`、`src/client/index.ts` 与 `tests/integration.test.js` 五个大文件的目标结构与执行批次（每批以全量 `npm test` 验收，保持行为不变）。

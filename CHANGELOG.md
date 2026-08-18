@@ -4,6 +4,8 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。语言为中文（对外文档中文原则）。
 
+> **统一变更记录入口**：任何主/Sub Agent 改完一批文件后，只在「### 本批次：…」节追加记录（文件路径 + 详细改动 + 来源），不直接改 README 等其他文档；git 提交前由整理 Agent 读本文件未同步节，统一同步到 README.md / PROJECT.md / archive/ACCEPTANCE_STATUS.md / archive/REMOTE_PARITY_PLAN.md / AGENTS.md 批次索引等，再将节标题标记为「✅ 已同步」（未同步为「⏳ 未同步」），同步后内容保留、兼作完整变更史。流程细则见 `AGENTS.md`「任务编排与文档流程」。
+
 ## [0.1.0] - 2026-08-16（未发布）
 
 > **未发布**：本项目当前以本地安装为主（`npm pack` + `dsh plugin add`），尚未发布到 npm（发布步骤见 README「发布」一节）。
@@ -18,6 +20,42 @@
 - 明确 `PROTOCOL_VERSION=2` 是算法/实现隔离常量，帧头没有版本字段；payload `v:1` 是业务信封版本。
 - 明确 `crypto:on` 静态资源 cookie 是 presence gate，不是有效会话认证；node/browser 原语后端分工已在 README 记录。
 - **验收状态修正**：自动化构建/测试完成；真实浏览器、真实 DSH loader/client.js 与 relay 现场验收待完成。历史章节中的“全部完成”保留为历史记录，不代表当前真实验收已完成。
+
+### 本批次：远程调试修复 + remote parity 集成覆盖（2026-08-18）｜✅ 已同步
+
+对应提交 `bb98d0e`（fix: remote transport streaming pull and WebSocket gating）；此节为 CHANGELOG 缺失记录的补记——改动已在历史提交中落地，内容依据 `bb98d0e` 实际 diff 与 `AGENTS.md` 批次索引「远程调试修复」「remote parity 集成覆盖」条目；设计/验收背景见 `archive/REMOTE_PARITY_PLAN.md` 与 `archive/REMOTE_DEBUG_STATUS_2026-08-18.md`。
+
+#### Fixed
+
+- **流式响应 header-only `res` 帧拉取修复**（`src/client/transport.ts` `rebuildResponse`）：此前 pull 在仅含头部、无 body 的 `res` 帧处直接返回，而浏览器 ReadableStream 算法在同一 read 请求 pending 期间不保证再次调用 pull——导致所有分块 DSH API 的 `response.json()/text()` 永久挂起；现改为持续拉取直到 body 帧或终结 close 帧。
+- **WebSocket 最终构造器门控**（`src/client/transport.ts` `installDataPlaneWrapper`）：会话探测期间打开的 socket 交给最终确定的构造器（`finalWebSocketCtor` 显式引用而非 `globalThis.WebSocket`，避免探测期包装器递归包装 GatedWebSocket）；探测期 socket 不再依赖 send() 触发安装——DSH 启动期只收不发的事件流 socket 此前会永远停在 CONNECTING。
+- 回归测试在 `tests/transport.test.js`（header-only 帧消费后 body 字节可见、恢复后事件流 socket 交给加密载体、pending 关闭不构造 native socket）。
+
+#### Added
+
+- **remote parity 集成覆盖**（`tests/integration.test.js`）：raw API 封闭（`/api/rpc` 唯一数据面载体、未认证不透传）、DSH 信封经 AEAD 保持、业务错误结构化透传、HTTP/WS 信任头（XFF 仅信 `knownProxy`）。
+- 配套文档与配置：README 远程/本地 UI 一致性、`examples/remote-browse-picker.patch.yml`、`archive/REMOTE_PARITY_PLAN.md` 归档、`REMOTE_DEBUG_STATUS_2026-08-18.md` 建档（后已闭环）、ACCEPTANCE_STATUS 148/148 回填。
+
+（来源：主 agent，提交 `bb98d0e`）
+
+### 本批次：会话滑动续期 + tokenLifetime 自动轮换（2026-08-18）｜✅ 已同步
+
+对应设计文档：`archive/REMOTE_SESSION_TOKEN_POLICY_PLAN.md`；验收回填见 `archive/ACCEPTANCE_STATUS.md`（2026-08-18 文档整理时随该方案一并归档）。
+
+#### Added
+
+- **会话滑动续期**：`session` 默认由 `browser+12h` 改为 `browser+2h`（`src/config.ts` defaultConfig 与 GatewaySchema 两处）；`src/session/manager.ts` 新增 `touch(idB64)`——browser 模式由**数据帧到达驱动**续期（`acceptFrame` / `handleResume` 内 touch，无心跳帧，防空闲标签页定时器节流），浏览器持续连接会话一直续命；断线 ≤2h 重开可 resume 且 2h 倒计时重新计满，断线 >2h 会话被清需重新登录；`fixed:` 固定到期不滑动；`touch` 不改变 `rotateAt`（24h 密钥轮换时序不受影响）。
+- **新增配置 `tokenLifetime`**（取值同 refresh：`once`/`10m`/`30m`/`1h`/`3h`/`6h`/`12h`/`1d`/`permanent`），默认 `'permanent'`（测试期默认，**上架前人工切 `'12h'`**，见发布清单）；`permanent` 永久有效仅手动 `token --rotate` 轮换；`once` 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`（`src/index.ts` `rotateTokenInternal()` / `scheduleTokenRotation()`，热重载 dispose 重建）。
+- **轮换不再杀已保持会话**：移除 token 轮换路径的 `killAll('token-rotated')`——已保持会话与 2h 恢复窗口不影响；R 刷新凭据随 verifier 指纹变化失效（fp 不匹配 → `verifyRefresh` 返回 `rotated`），旧 token 登录失效；需要立即吊销全部会话时用 `/remote/logout-all` 或 `token/disable`（显式吊销口保留）。
+- **客户端 bfcache 重连守卫（Chromium 149+ / WHATWG #12085）**：`src/client/transport.ts` 在 `pageshow(event.persisted)` / `visibilitychange` 时校验并上报静默断开的死连接（伪 close 1006），触达上层指数退避重连；2h 窗口内无感；不动直连回环 / crypto:off 路径。
+- **CLI 文案**：`dsh-remote token --rotate` 帮助与打印改为"已保持会话与 2 小时恢复窗口保留；R 刷新凭据与旧 token 登录失效"。
+
+#### Changed
+
+- `session` 默认值 `browser+12h` → `browser+2h`；`README.md` / `PROJECT.md` / `PLAN.md` / `examples/gateway-*.yml` 的会话策略、轮换语义与配置默认值描述同步。
+- `checkFingerprint`（`src/session/manager.ts`）：指纹变化只审计 `warn`，不再 `killAll('token-rotated')`。
+
+> 测试：本批次回归在 `tests/session.test.js` 与 `tests/integration.test.js`；全量 `npm test` 187/187 通过（2026-08-18，15 个套件，含 `tests/transport.test.js` bfcache 守卫回归 5 例），`npm run pack:smoke` 通过；后续批次数量以 CHANGELOG 为准。
 
 
 
@@ -163,3 +201,69 @@
 - README「默认场景」平台限制整段替换为 v9 现状（noble 任意源可用、明文 LAN HTTP 可直接登录与加密、TLS 降为推荐项）；威胁模型 XSS 行改「可用且可偷」；性能节 v9 双引擎复测数据；配置表补 token 档 100k / 口令下限 300k；开发节测试数同步 135。
 - PLAN v9 修订要点实施状态回填（三波全部完成）、验收标准修订、历史章节加 v9 修订注。
 - `bench.mjs` 重写为双引擎基准，`benchmarks/BENCHMARK.md` 重建（帧往返 1KB node 64.65µs / noble 25.61µs；64MB 分帧 84.3 / 44.6 MB/s；开销占比 b64/JSON ≈75%；PBKDF2 100k noble 90.2ms / webcrypto 13.5ms；ChaCha vs AES-GCM 无回归）。
+
+### 本批次：编排规则与 CHANGELOG 文档流程落地（2026-08-18）｜✅ 已同步
+
+对应 `AGENTS.md`「任务编排与文档流程」；设计来源为用户拍板的协作流程调整（2026-08-18 会话确认）。
+
+#### Changed
+
+- **`AGENTS.md`**：新增「任务编排与文档流程」小节，共七节——任务派发（简短任务主 Agent 直接执行、长/大任务拆散派 Sub Agent；并发 1~5 个推荐 1~3 个；小而相关任务串行或合并；不用 general-purpose-pro；后台派发、不阻塞等待）、派发契约（精炼而详细：改动/禁止修改文件清单、接口签名与存储格式等接合约定、被否决方案；并行 Sub Agent 靠固定契约对齐、预置公共资产）、代码审查（初级审查并入编码 Sub Agent：自审自修自己范围内问题，越界问题回报主 Agent）、异常处理与任务收尾（Sub Agent 崩溃先查残留再派续作只补缺口；**任务结束后询问用户**是否「整理文档并提交 Git」合并操作、是否总审查，用户同意才执行，不自动提交）、协作中断（暂停/压缩指令立即停止派发并总结续接点）、自主度与边界（明确 PLAN 后自主跑完整项目；live 实测留用户；架构决策先通俗讲解再提问确认）、CHANGELOG 文档流程（本小节为用户偏好约定，用户可随时解除）。
+- **`AGENTS.md`**：快速结构补充 `CHANGELOG.md` 行；「当前工作区批次索引」追加本批次。
+- **`CHANGELOG.md`**：顶部补充"统一变更记录入口 + 「✅ 已同步 / ⏳ 未同步」标记"约定；既有「会话滑动续期」批次节标记为已同步；本批次节为未同步。
+
+（来源：主 agent）
+
+### 本批次：文档整理 + 拆分方案（2026-08-18）｜✅ 已同步
+
+用户指令执行（2026-08-18 会话：「整理文档 然后写一个拆分方案.md」）：把项目文档整理为精炼且详细，落一份代码拆分方案。
+
+#### Changed
+
+- **`PLAN.md`**：标题与顶部状态块修正——旧包名 `@name/remote-my-dsh` → `@dsh1/dsh-remote-gateway`；过时验收措辞更新（187/187 全量测试 + rc.6 真实验收事实 + 本机已升 rc.7 的环境注记）；v2–v11 共约 121 行修订史压缩为「版本沿革（v1–v11）」导航表；§4.1/§4.5 旧包名清理、§8 阶段 0 状态更新、§10 风险 1/7 补「✅ 已闭环」标注。**正文 §1–§11 一字未动，章节编号保持为代码/测试引用锚点。**
+- **`AGENTS.md`**：快速结构文档清单更新（`ACCEPTANCE_STATUS.md` / `REMOTE_PARITY_PLAN.md` 指向 `archive/`，新增 `拆分方案.md` 与 `REMOTE_MOBILE_ADAPT_PLAN.md` 行，archive 描述改全）；关键约束 / 验证入口 / CHANGELOG 同步目标 / 批次索引的路径与测试数量修正（148/148 → 注明工作树 187/187）；批次索引追加本批次。
+- **`PROJECT.md`**：文档导航更新（archive 路径、`拆分方案.md`、`archive/README.md` 索引）；§8 测试数量 141 → 187 并指认 `archive/ACCEPTANCE_STATUS.md` 为权威事实来源。
+- **`README.md`**：开发节目录结构后补充「`拆分方案.md`」指针。
+- **`CHANGELOG.md`**：顶部同步目标路径更新（指向 `archive/ACCEPTANCE_STATUS.md` / `archive/REMOTE_PARITY_PLAN.md`）。
+
+#### Moved
+
+- `REMOTE_AUTH_REFRESH_PLAN.md` / `REMOTE_RANDOMUUID_SHIM_PLAN.md` / `REMOTE_SESSION_TOKEN_POLICY_PLAN.md` → `archive/`（三者均已实施完成，与既有 `REMOTE_PARITY_PLAN.md` 归档先例一致；各文件小节编号仍是代码注释引用锚点，路径移动不破坏引用）。（来源：主 agent）
+
+#### Added
+
+- **`archive/README.md`**：归档索引——逐档案标注对应批次/提交/状态，含 rc.6→rc.7 环境说明与「归档规则（已实施/已闭环入 archive，根目录只留活档）」。
+- **`拆分方案.md`**（根目录，新增）：代码拆分与重构方案——背景（5 个上帝文件合计约 6100 行，含现状行数表）、拆分原则（行为零变化、公开导出面不变、依赖方向不变、每批全量验收）、批次 A（transport 5 拆 / client index 3 拆 / allowips 提取 / integration 测试 7 拆）、批次 B（proxy 4 拆 / index 拆 listener+settings-api）、拆分后目标结构、执行顺序与风险。**待用户批准后分批次执行**，执行结果另行记录。（来源：主 agent）
+
+### 本批次：文档二次合并整理（2026-08-18）｜✅ 已同步
+
+用户指令（审读跨文档重复 + 「AGENTS.md 保持独立，缺内容补回，其余按条目合并」）。合并原则：**同一主题只留一份权威全文（README），其余文档压缩为指向**；PLAN 保持不变章节编号与协议定义。
+
+#### Changed
+
+- **`AGENTS.md`**：快速结构恢复为完整独立索引——补回被首轮整理移除的「`archive/ACCEPTANCE_STATUS.md` 当前验收事实」「`archive/REMOTE_PARITY_PLAN.md` 远程与本地 UI 一致性落地计划（已实施，归档）」两行，archive/ 汇总行列出全部归档内容（REMOTE_*_PLAN 一次性方案、REMOTE_DEBUG_STATUS 已闭环、GPT5.6-terra / GPT5.6-Luna / GLM5.3 历史诊断报告）；批次索引测试数量口径改为「最新值以 PROJECT.md §8 与 CHANGELOG 为准」；新增「文档二次合并整理」批次项。
+- **`PROJECT.md`**：§3.2「已实现能力」15 条压缩为 6 条分组摘要（详述在 §4/§5/§6）；§5.1 配置全表压缩为「字段+默认值」速查表（语义指向 README「配置参考」权威表）；§6 设置 API 端点清单与 CLI 命令表压缩为一句描述（指向 `src/index.ts` `handleApi` / README「CLI」）；§2 文档导航移除已归档的 `REMOTE_DEBUG_STATUS` 行。
+- **`PLAN.md`**：§7 命令代码块压缩为一句命令清单（指向 README「CLI」）；3 份内联 YAML 配置示例压缩为 `examples/` 模板路径（保留 relay 拓扑区分段落）；修正 §7 一处过时语义——CLI `rotate` 由 watcher 感知后「杀活跃会话」改为「只失效旧 token 登录与 R 刷新凭据、不杀会话」（v11 语义，与 README/§4.6 一致）。
+- **`archive/ACCEPTANCE_STATUS.md`**：「测试数量待填」占位回填 → 187/187（2026-08-18，以 CHANGELOG 为准）。
+- **`archive/README.md`**：补 `REMOTE_DEBUG_STATUS_2026-08-18.md` 表行（✅ 已闭环）。
+
+#### Moved
+
+- `REMOTE_DEBUG_STATUS_2026-08-18.md` → `archive/`：顶部补「✅ 已闭环」归档注记（核心困境 `crypto.randomUUID` 已由 `src/client/random-uuid-shim.ts` 落地 `cace17c`；手机 401 根因=不同入口 origin 隔离 + 旧会话过期，已落地登录页默认勾选记住 + resume 401 跳登录；真机复测留用户）。（来源：主 agent）
+
+（来源：主 agent，用户指令「AGENTS.md 保持独立…其余内容按条目合并整理」）
+
+### 本批次：归档索引精简（2026-08-18）｜✅ 已同步
+
+用户指令（「归档的索引还是删除一下，要让它索引精确、规范完整，归档的就不索引了」）：归档内容不再索引，索引只覆盖根目录活档。
+
+#### Removed
+
+- **`archive/README.md`**：归档索引文件整体删除（此前两批新增）。归档目录自此只按"已实施/已闭环/验收/诊断"四类存放档案，不再维护索引；档案明细见各文件首部与 CHANGELOG 对应批次记录。
+- **`AGENTS.md`**：快速结构移除两条显式归档索引行（`archive/ACCEPTANCE_STATUS.md`、`archive/REMOTE_PARITY_PLAN.md`）与归档明细汇总行，收敛为一行「archive/ = 归档冻结，不索引」；批次索引两条记录同步改口径（归档内容不再索引）。
+
+#### Changed
+
+- **`PROJECT.md`**：§2 文档导航移除 `archive/README.md` 索引行，改为「archive/ = 归档冻结，不再索引」一行说明。（来源：主 agent）
+
+（来源：主 agent，用户指令「归档的索引还是删除一下」）

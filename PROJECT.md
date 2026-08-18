@@ -21,12 +21,14 @@
 - `README.md`：面向使用者的安装、配置、CLI、安全边界、发布和开发说明。
 - `PROJECT.md`：本文件，描述项目目标、架构、实现边界、文件职责、运行方式和当前状态。
 - `AGENTS.md`：面向 Agent 的精简索引，帮助快速定位代码和选择验证入口。
-- `PLAN.md`：设计决策、协议规格、风险和阶段规划的历史与设计记录。
-- `ACCEPTANCE_STATUS.md`：最近一次真实安装、自动化测试和浏览器验收的事实记录。
-- `CHANGELOG.md`：按版本和实施波次记录变更。
+- `PLAN.md`：设计决策、协议规格、风险和阶段规划（章节编号为代码引用锚点，保持稳定）。
+- `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
+- `拆分方案.md`：代码拆分与重构方案（`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts` 等大文件拆分，批次 A/B）。
+- `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一待批准执行）。
+- `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
 
-如果历史规划文档与验收记录对当前实现状态有冲突，以源码、`package.json` 和 `ACCEPTANCE_STATUS.md` 为准；协议和安全边界变更应同时检查 `README.md`、`PLAN.md` 与测试。
+如果历史规划文档与验收记录对当前实现状态有冲突，以源码、`package.json` 和 `archive/ACCEPTANCE_STATUS.md` 为准；协议和安全边界变更应同时检查 `README.md`、`PLAN.md` 与测试。
 
 ## 3. 目标与主要能力
 
@@ -44,16 +46,14 @@
 
 ### 3.2 已实现能力
 
-- 默认随机 32 字节 token；首次启用生成并写入配置，只有显式轮换才更换。
-- 验证器由 PBKDF2 派生密钥和 pepper 保护，验证器与 pepper 不以可直接登录的形式合并存储。
-- v9 协议使用 ChaCha20-Poly1305，协议版本为 `2`；浏览器使用 noble 纯 JS 引擎，网关使用 Node 原生密码学实现。
-- token 模式使用 100,000 次 PBKDF2；自定义口令默认 600,000 次，最低 300,000 次。
-- 默认 `crypto: auto` 在没有真实证书于网关侧终结时保持数据面自加密；只有 `tls: <真实证书路径>` 时才允许自动让位。
-- 会话默认 `browser+12h`，支持 `fixed:<duration>`；会话密钥按 24 小时链式轮换，并保留短暂旧密钥宽限期。
-- `allowIps` 支持 IPv4/IPv6 精确地址和 CIDR；`knownProxy` 控制是否信任 `X-Forwarded-For`。
-- 审计日志为 JSONL，默认单文件 10 MiB、保留 3 份历史文件；不记录 token、proof 和密文正文。
-- 客户端包装 `fetch` 和 `WebSocket`，将真实 method、路径和语义请求头放入加密 payload；登录恢复和 Web Worker KDF 均有超时/失败关闭逻辑。
-- 登录页、设置面板支持中英文和系统明暗主题，使用项目自带的 DSH 设计令牌资源。
+- **认证**：挑战-应答 + ECDHE 前向保密；默认随机 32B token（可自定义口令），验证器由 PBKDF2 派生密钥 + pepper 加密保护、分离存放；登录 proof 不携带 token（token 明文落盘于受限 `gateway.yml`）。
+- **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble / 网关 node:crypto）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。
+- **会话**：默认 `browser+2h` 滑动续期（数据帧驱动 `touch()`、无心跳帧），`fixed:<dur>` 固定到期不滑动；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
+- **配置与运行数据**：`crypto: auto` 仅在 `tls: <真实证书路径>` 于网关终结时让位；`allowIps`（IPv4/IPv6 精确地址与 CIDR）与 `knownProxy`（XFF 信任）可配；审计 JSONL 按 10MiB×3 轮转，不记录 token/proof/密文。
+- **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `dsh-remote` CLI 共用 `gateway.yml`，行为一致。
+- **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）。
+
+完整字段语义见 §5.1 与 README「配置参考」；协议细节见 `PLAN.md` §5。
 
 ## 4. 系统架构
 
@@ -98,25 +98,27 @@ DSH Cordis host
 
 ### 5.1 `gateway.yml` 配置
 
-配置文件结构为 `gateway: { ... }`，读写入口是 `src/config.ts` 的 schema 和文件 I/O。主要字段如下：
+配置文件结构为 `gateway: { ... }`，读写入口是 `src/config.ts` 的 schema 和文件 I/O。字段与默认值速查：
 
-| 字段 | 默认值 | 作用 |
-|---|---:|---|
-| `enabled` | `true` | 是否监听并接受远程访问；停用时保留配置 |
-| `host` | `'::'` | 监听地址；双栈优先，失败回退 IPv4 |
-| `port` | `3443` | 网关端口 |
-| `tls` | `'off'` | `off`、`auto` 或证书路径 |
-| `crypto` | `'auto'` | `auto`、`on`、`off`；默认保持数据面加密 |
-| `token` | `'auto'` | 首次生成随机 token，也可使用自定义口令 |
-| `session` | `'browser+12h'` | 浏览器会话宽限或固定时长 |
-| `padding` | `'off'` | `off`、`4k`、`16k`，用于隐藏长度信息 |
-| `allowIps` | `[]` | 直接对端 IP/CIDR 白名单；空数组表示不限制 |
-| `knownProxy` | `[]` | 可信反向代理地址，控制 XFF 信任和限流键 |
-| `iterations` | `600000` | 自定义口令模式的 PBKDF2 次数 |
-| `controlPort` | `null` | 可选 loopback 状态端口，供 CLI status 优先读取 |
-| `audit.maxBytes` | `10485760` | 单个审计文件上限 |
-| `audit.keep` | `3` | 历史审计文件数量，范围 1-10 |
-| `maxBackoffMs` | `300000` | 登录失败退避上限 |
+| 字段 | 默认值 |
+|---|---:|
+| `enabled` | `true` |
+| `host` | `'::'`（IPv6 不可用时回退 `0.0.0.0`） |
+| `port` | `3443` |
+| `tls` | `'off'`（`auto` 自签 / 证书路径） |
+| `crypto` | `'auto'`（`on` / `off`，默认保持数据面加密） |
+| `token` | `'auto'`（随机 32B / 自定义口令） |
+| `session` | `'browser+2h'`（`browser+` 滑动续期 / `fixed:<dur>` 固定到期） |
+| `tokenLifetime` | `'permanent'`（`once` / 时长档自动轮换，上架前人工切 `12h`） |
+| `padding` | `'off'`（`4k` / `16k`） |
+| `allowIps` | `[]` |
+| `knownProxy` | `[]` |
+| `iterations` | `600000`（口令模式下限 300000；随机 token 取 100k 档） |
+| `controlPort` | `null` |
+| `audit` | `{maxBytes: 10485760, keep: 3}` |
+| `maxBackoffMs` | `300000` |
+
+> 字段语义、可选值、约束与示例见 README「配置参考」（权威用户手册表）；默认值定义见 `src/config.ts` 的 `defaultConfig()` 与 `GatewaySchema`。
 
 自定义口令模式要求 `iterations >= 300000`。随机 token 的已物化 Base64 形态仍按随机 token 模式处理，使用 100,000 次 PBKDF2。`crypto: off` 与网关自身终结的真实 `tls:<path>` 组合会被拒绝，以避免用户误以为 TLS 已提供同等数据面认证。
 
@@ -147,29 +149,11 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ### DSH 内层设置 API
 
-以下接口注册到 DSH 的内层 `webServer`，客户端通过当前直连或加密数据面访问：
-
-- `GET /api/remote-gateway/state`：状态、监听地址、TLS/crypto、活跃会话、最近审计、访问地址和 token。
-- `GET /api/remote-gateway/config`：读取当前配置。
-- `PUT /api/remote-gateway/config`：校验并保存非 token 配置，支持热重载或返回重启提示。
-- `POST /api/remote-gateway/enable`：启用网关并在需要时物化 token/验证器。
-- `POST /api/remote-gateway/token/rotate`：轮换 token，杀死现有会话。
-- `POST /api/remote-gateway/token/disable`：删除验证器和密钥材料并停止网关。
-- `POST /api/remote-gateway/logout-all`：注销全部活跃会话。
+以下接口注册到 DSH 的内层 `webServer`（实现见 `src/index.ts` 的 `handleApi`，设计见 `PLAN.md` §4.6）：`state`（GET 状态）、`config`（GET/PUT，非 token 配置，支持热重载）、`enable`（POST）、`token/rotate`（POST）、`token/disable`（POST）、`logout-all`（POST）。远程访问模式下本组接口只读（远程设置页锁定，见 `archive/REMOTE_AUTH_REFRESH_PLAN.md` §3.1）。
 
 ### CLI
 
-`dsh-remote` 由 `src/cli/bin.ts` 暴露，主要命令为：
-
-| 命令 | 用途 |
-|---|---|
-| `dsh-remote enable` | 初始化/启用配置、生成 token、输出地址和二维码 |
-| `dsh-remote token` | 查看当前 token |
-| `dsh-remote token --rotate` | 轮换 token 并让现有会话失效 |
-| `dsh-remote token --disable` | 删除验证器与 pepper，禁用认证入口 |
-| `dsh-remote status` | 读取运行状态或配置视图 |
-| `dsh-remote ca` | 导出 `tls: auto` 的根 CA 和安装指引 |
-| `dsh-remote help` | 打印帮助 |
+`dsh-remote` 由 `src/cli/bin.ts` 暴露，命令为 `enable` / `token`（`--rotate` / `--disable`）/ `status` / `ca` / `help`；命令说明与输出示例见 README「CLI」（权威用户表），实现见 `src/cli/commands.ts`，与设置面板共用 `gateway.yml` 的行为约束见 §5.2。
 
 ## 7. 安全边界
 
@@ -178,7 +162,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 - 被动抓包、DPI 和日志无法直接读取加密数据面正文。
 - challenge 一次性消费，默认 TTL 60 秒，成功和失败都不能重放。
 - challenge 表、并发登录、登录参数拉取和失败退避均有容量或频率限制。
-- AEAD 保护完整性，session 级序号窗口抵抗重放；会话轮换和验证器指纹变化会终止旧会话。
+- AEAD 保护完整性，session 级序号窗口抵抗重放；会话密钥链式轮换不杀会话；验证器指纹变化使旧 R 刷新凭据与旧 token 登录失效（已保持会话保留；需要立即吊销全部会话时用 `/remote/logout-all` 或 `token/disable`）。
 - relay 未配置 `knownProxy` 时不会盲目信任任意 XFF；不可信来源使用有界的尝试键，避免限流状态无限增长。
 - 当前注销请求必须携带当前会话 cookie，不能凭 body 中的其他 session ID 注销他人会话。
 
@@ -191,11 +175,11 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ## 8. 当前实现状态与本次整理范围
 
-`ACCEPTANCE_STATUS.md` 记录的最新结果为 141 个测试全部通过，并完成 DSH rc.6 client module 加载、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端验证。真实临时服务和测试浏览器已关闭，测试凭据未进入仓库。
+`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 187/187，2026-08-18 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
 
 本次提交会把原工作区全部未提交内容与本文件、`AGENTS.md` 一并纳入版本控制，范围包括：
 
-- 文档状态：更新 `README.md`、`PLAN.md`、`CHANGELOG.md`，新增 `ACCEPTANCE_STATUS.md`，并新增本项目说明和 Agent 索引。
+- 文档状态：更新 `README.md`、`PLAN.md`、`CHANGELOG.md`，新增 `ACCEPTANCE_STATUS.md`（2026-08-18 整理时归入 `archive/`），并新增本项目说明和 Agent 索引。
 - 包与构建：暴露 `./package.json` 和 DSH client metadata，加入 `clean`、构建前清理、`pretest` 和 `pack:smoke`；新增 `scripts/clean.mjs`。
 - DSH 客户端：声明 `slots` 注入契约、在模块求值阶段安装 transport gate、修正设置插槽标签契约，并让启动/恢复失败保持 fail-closed。
 - 认证和限流：修复异步 challenge 容量竞态；给限流器增加 TTL、最大条目数和有界淘汰；注销改为校验当前会话 cookie。

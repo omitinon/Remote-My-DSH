@@ -3,6 +3,8 @@
 > 记录日期：2026-08-18  
 > 项目：`@dsh1/dsh-remote-gateway`  目标 DSH：`0.1.0-rc.6`  
 > 当前状态：问题仍未闭环。本文件只记录已经完成的工作、当前证据和当前困境。
+>
+> **状态更新（同日稍晚，归档注记）**：✅ 已闭环。核心困境 `crypto.randomUUID is not a function` 已由 `src/client/random-uuid-shim.ts`（提交 `cace17c`）在应用层补齐——shim 在非 Secure Context 源下恢复 `crypto.randomUUID`，覆盖 DSH client/runtime 依赖树的直接调用点（本文 §4.2 列表），登录页/数据面随即恢复；手机设备 401 根因已定位 = 不同入口 origin 隔离 + 旧会话过期（resume no-session），清站点数据重登即恢复，并已落地「登录页默认勾选记住此设备 + resume 401 自动跳 /login」。真机复测（桌面/移动端断线重连、R 刷新凭据跨 cookie 过期再登录）留给用户 live 实测。本文所记「150 passed」为当时记录（现全量 187/187，以 CHANGELOG 为准）。
 
 ## 1. 用户现象
 

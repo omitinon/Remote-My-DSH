@@ -137,6 +137,7 @@ $ dsh-remote status
 | `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
 | `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
 | `session` | `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话策略；`<dur>` 如 `30m`/`2h`/`12h`。`browser+` = **滑动续期**：数据帧到达驱动续命（无心跳帧），浏览器持续连接会话一直存在；断线 ≤`<dur>`（默认 2h）重开可 resume 且倒计时重新计满，断线 >2h 会话被清需重新登录。`fixed:` = 固定到期不滑动 |
+| `refresh` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `12h` | “记住此设备”的免登录恢复凭据有效期；`once` 在一次成功使用后失效，过期后需重新输入访问令牌 |
 | `tokenLifetime` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `permanent` | token 自动轮换周期：`permanent` 永久有效仅手动 `token --rotate` 轮换（当前默认，**上架前人工切 `12h`**，见发布清单）；`once` 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`。轮换统一不杀已保持会话，仅旧 token 登录与 R 刷新凭据失效 |
 | `padding` | `off` / `4k` / `16k` | `off` | 帧填充：每帧密文长度取整到固定块，抹平长度/时序元数据 |
 | `allowIps` | string[] | `[]` | IP 白名单：精确 IP 或 CIDR（IPv4/IPv6），作用于网关直接对端；空 = 允许所有 |

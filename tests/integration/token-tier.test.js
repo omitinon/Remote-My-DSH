@@ -152,7 +152,7 @@ describe('token 档位与毒配置 (M1/M2/M3 回归)', () => {
           crypto: 'on',
           token: 'auto',
           iterations: 100_000, // below PBKDF2_ITERATIONS_MIN — legal only in random-token mode
-          session: 'browser+12h',
+          session: 'browser+2h',
           padding: 'off',
           allowIps: [],
           knownProxy: [],

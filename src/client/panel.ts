@@ -591,8 +591,9 @@ export function RemoteAccessPanel() {
             type: 'text',
             value: form.session,
             onChange: setField('session'),
-            placeholder: 'browser+12h',
+            placeholder: 'browser+2h',
           }),
+          E('div', { className: 'dsh-remote-field-desc' }, t('config.sessionHint')),
         ),
         E(
           'div',

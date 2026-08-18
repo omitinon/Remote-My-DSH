@@ -110,6 +110,7 @@ DSH Cordis host
 | `crypto` | `'auto'`（`on` / `off`，默认保持数据面加密） |
 | `token` | `'auto'`（随机 32B / 自定义口令） |
 | `session` | `'browser+2h'`（`browser+` 滑动续期 / `fixed:<dur>` 固定到期） |
+| `refresh` | `'12h'`（“记住此设备”的免登录恢复凭据；`once` 一次成功使用后失效） |
 | `tokenLifetime` | `'permanent'`（`once` / 时长档自动轮换，上架前人工切 `12h`） |
 | `padding` | `'off'`（`4k` / `16k`） |
 | `allowIps` | `[]` |

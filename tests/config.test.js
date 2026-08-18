@@ -49,10 +49,12 @@ test('defaultConfig: all documented fields present with sane defaults', () => {
   assert.equal(d.crypto, 'auto');
   assert.equal(d.tls, 'off');
   assert.equal(d.refresh, '12h');
+  assert.equal(d.session, 'browser+2h');
 });
 
 test('parseConfig({}) returns the defaults, including controlPort:null', () => {
   assert.deepEqual(parseConfig({}), defaultConfig());
+  assert.equal(parseConfig({}).session, 'browser+2h');
   const viaNull = parseConfig({ controlPort: null });
   assert.equal(viaNull.controlPort, null);
   assert.deepEqual(viaNull, defaultConfig());
@@ -69,7 +71,8 @@ test('parseConfig merges overrides and keeps controlPort optional', () => {
 // 2. session policy
 // ---------------------------------------------------------------------------
 
-test('session policy: browser+12h / fixed:8h / fixed:30m / fixed:45s', () => {
+test('session policy parser: explicit browser+2h default sample plus other durations', () => {
+  assert.deepEqual(parseSessionPolicy('browser+2h'), { fixed: false, durationMs: 7_200_000 });
   assert.deepEqual(parseSessionPolicy('browser+12h'), { fixed: false, durationMs: 43_200_000 });
   assert.deepEqual(parseSessionPolicy('fixed:8h'), { fixed: true, durationMs: 28_800_000 });
   assert.deepEqual(parseSessionPolicy('fixed:30m'), { fixed: true, durationMs: 1_800_000 });

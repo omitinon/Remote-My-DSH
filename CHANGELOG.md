@@ -2,6 +2,26 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：会话策略与设置页文案对齐（2026-08-19）｜✅ 已同步
+
+#### Changed
+
+- `src/client/i18n.ts`：将 session 设置项改为“会话有效期与续期方式 / Session lifetime & renewal”，明确 `browser+2h` 活动续期、断线两小时内恢复和 `fixed` 固定到期；将 refresh 设置项改为““记住此设备”有效期 / Remembered-device validity”，明确免登录恢复凭据和 `once` 一次成功使用后失效。
+- `src/client/panel.ts`：session placeholder 改为 `browser+2h`，并实际显示 session 说明；未改变配置字段、API payload 或后端策略。
+- `PLAN.md`：活跃设计说明统一为默认 `browser+2h` 滑动续期和两小时断线恢复窗口，保留归档历史记录不变。
+- `tests/config.test.js`：增加默认 session 为 `browser+2h` 的断言，并明确覆盖 2h 解析值。
+- `tests/session.test.js`：修正显式 12h 测试时长注释，避免误称为默认值。
+- `tests/integration/token-tier.test.js`：非专门时长测试使用 `browser+2h`。
+
+#### Verification
+
+- `npm test`：211/211（15 套件）通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：并发 UI/测试/文档 Agent，主 Agent 复核。）
+
 ### 本批次：客户端去冗余重构（2026-08-18）｜✅ 已同步
 
 #### Changed

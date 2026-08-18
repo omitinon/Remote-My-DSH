@@ -24,7 +24,7 @@ import assert from 'node:assert/strict';
 import { SessionManager } from '../lib/session/manager.js';
 import * as core from '../lib/protocol/core.js';
 
-const DURATION_MS = 43_200_000; // 12h, mirrors the default session window
+const DURATION_MS = 43_200_000; // Explicit 12h duration used by these session semantics tests
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));

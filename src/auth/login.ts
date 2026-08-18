@@ -300,6 +300,11 @@ export class LoginHandler {
     });
     this.limiter.reset(key);
     this.audit.audit('info', 'resume', { sessionId: main.idB64, tabSessionId: core.b64(tabId) });
+    // Sliding renewal (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.3): the resume
+    // anchors the main session — nudge its expiry forward so an active
+    // browser keeps it alive. touch() handles fixed mode and the already
+    // expired case itself; nothing to branch on here.
+    this.sessions.touch(main.idB64);
     return {
       status: 200,
       json: {

@@ -21,6 +21,7 @@ async function loadTransport() {
   const session = new Map();
   let nativeCreated = 0;
   const nativeUrls = [];
+  const pageListeners = [];
   class NativeWebSocket {
     static CONNECTING = 0;
     static OPEN = 1;
@@ -81,6 +82,14 @@ async function loadTransport() {
   };
   context.globalThis = context;
   context.window = context;
+  // One-shot page listeners installed by the bfcache guard (pageshow /
+  // visibilitychange). The test fires the captured handlers directly.
+  context.addEventListener = (type, fn) => {
+    pageListeners.push({ type, fn });
+  };
+  // Mutable visibility state for the visibilitychange path; injected via the
+  // global (the transport reads it through typeof-guarded document access).
+  context.document = { visibilityState: 'visible' };
   const module = { exports: {} };
   context.module = module;
   context.exports = module.exports;
@@ -91,6 +100,7 @@ async function loadTransport() {
     transport: module.exports,
     getNativeCreated: () => nativeCreated,
     getNativeUrls: () => [...nativeUrls],
+    getPageListeners: () => [...pageListeners],
   };
 }
 
@@ -250,4 +260,154 @@ test('a remembered session rejected by resume (401) clears the record and routes
   // The 401 must have routed the boot to /login (fail-closed), never left the
   // app on a plaintext passthrough.
   assert.ok(replacedCalls.includes('/login'), 'boot must redirect to /login on a rejected remembered session');
+});
+
+// --- bfcache dead-socket guard (Chromium 149+ / WHATWG #12085) --------------
+// Chromium 149+ actively disconnects a WebSocket when the page enters the
+// back/forward cache; some restore paths never fire a close/error event, so a
+// wrapper whose raw socket has silently reached CLOSED is "page alive, socket
+// dead, no event". The guard surfaces it as a synthetic 1006 close so the DSH
+// app's exponential-backoff reconnect recovers.
+
+async function installWrappedSession(context, transport) {
+  // Session restored from sessionStorage alone → wrapper wraps WebSocket.
+  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+    v: 2,
+    sessionId: Buffer.alloc(16, 7).toString('base64'),
+    ks: Buffer.alloc(32, 9).toString('base64'),
+    seqC2s: 0,
+    seqS2cNext: 0,
+    remember: false,
+  }));
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+}
+
+test('pageshow(persisted=true) reports a wrapped socket whose raw socket silently reached CLOSED', async () => {
+  const { context, transport, getPageListeners } = await loadTransport();
+  await installWrappedSession(context, transport);
+
+  const listeners = getPageListeners();
+  const pageshow = listeners.find((l) => l.type === 'pageshow').fn;
+  assert.ok(typeof pageshow === 'function', 'guard must wire a pageshow handler');
+
+  const ws = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const closed = [];
+  ws.addEventListener('close', (ev) => closed.push(ev));
+  // Simulate the bfcache socket kill: the raw carrier is CLOSED but the app
+  // layer never saw a close/error event.
+  ws._raw.readyState = 3;
+
+  pageshow({ persisted: true });
+
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].code, 1006, 'abnormal close must surface for the DSH reconnect');
+  assert.equal(closed[0].reason, 'bfcache-freeze');
+  assert.equal(closed[0].wasClean, false);
+  assert.equal(ws._closed, true);
+
+  // Reporting is terminal: a second pageshow must not re-report.
+  pageshow({ persisted: true });
+  assert.equal(closed.length, 1, 'already-reported socket must not be re-reported');
+  assert.equal(ws.readyState, 3);
+});
+
+test('pageshow leaves OPEN / CONNECTING wrapped sockets and passthrough sockets untouched', async () => {
+  const { context, transport, getPageListeners } = await loadTransport();
+  await installWrappedSession(context, transport);
+  const pageshow = getPageListeners().find((l) => l.type === 'pageshow').fn;
+
+  const openWs = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const openingWs = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const passthroughWs = new context.WebSocket('wss://gateway.test/api/other'); // raw passthrough branch
+  const openClosed = [];
+  const openingClosed = [];
+  const passthroughClosed = [];
+  openWs.addEventListener('close', (ev) => openClosed.push(ev));
+  openingWs.addEventListener('close', (ev) => openingClosed.push(ev));
+  passthroughWs.addEventListener('close', (ev) => passthroughClosed.push(ev));
+
+  openWs._raw.readyState = 1; // OPEN — a live connection after a normal tab switch-back
+  // openingWs stays CONNECTING (0); passthrough raw socket is CLOSED but the
+  // socket was never registered in the live-socket registry.
+  passthroughWs._raw.readyState = 3;
+
+  pageshow({ persisted: true });
+
+  assert.equal(openClosed.length, 0, 'OPEN socket must not be reported');
+  assert.equal(openWs._closed, false);
+  assert.equal(openingClosed.length, 0, 'CONNECTING socket must not be reported');
+  assert.equal(openingWs._closed, false);
+  assert.equal(passthroughClosed.length, 0, 'non-wrapped passthrough socket must not be reported');
+  assert.equal(passthroughWs._closed, false);
+});
+
+test('pageshow without persisted=true does not trigger the guard', async () => {
+  const { context, transport, getPageListeners } = await loadTransport();
+  await installWrappedSession(context, transport);
+  const pageshow = getPageListeners().find((l) => l.type === 'pageshow').fn;
+
+  const ws = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const closed = [];
+  ws.addEventListener('close', (ev) => closed.push(ev));
+  ws._raw.readyState = 3;
+
+  // A normal back/forward navigation fires pageshow with persisted=false (the
+  // page was dropped from bfcache); that must not be treated as a freeze.
+  pageshow({ persisted: false });
+  pageshow({});
+
+  assert.equal(closed.length, 0);
+});
+
+test('visibilitychange hidden->visible transition reports a dead wrapped socket', async () => {
+  const { context, transport, getPageListeners } = await loadTransport();
+  await installWrappedSession(context, transport);
+  const visibilitychange = getPageListeners().find((l) => l.type === 'visibilitychange').fn;
+
+  const ws = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const closed = [];
+  ws.addEventListener('close', (ev) => closed.push(ev));
+  ws._raw.readyState = 3;
+
+  // Hidden while the browser froze the socket, then back to visible.
+  context.document.visibilityState = 'hidden';
+  visibilitychange();
+  context.document.visibilityState = 'visible';
+  visibilitychange();
+
+  assert.equal(closed.length, 1);
+  assert.equal(closed[0].code, 1006);
+  assert.equal(closed[0].reason, 'bfcache-freeze');
+
+  // A second visible cycle must not re-report (wasHidden resets + socket gone).
+  visibilitychange();
+  context.document.visibilityState = 'hidden';
+  visibilitychange();
+  context.document.visibilityState = 'visible';
+  visibilitychange();
+  assert.equal(closed.length, 1);
+
+  // A live OPEN socket is not touched even by the hidden->visible transition.
+  const openWs = new context.WebSocket('ws://gateway.test/api/events.mux');
+  const openClosed = [];
+  openWs.addEventListener('close', (ev) => openClosed.push(ev));
+  openWs._raw.readyState = 1;
+  context.document.visibilityState = 'hidden';
+  visibilitychange();
+  context.document.visibilityState = 'visible';
+  visibilitychange();
+  assert.equal(openClosed.length, 0);
+});
+
+test('bfcache dead-socket guard is installed exactly once per install', async () => {
+  const { context, transport, getPageListeners } = await loadTransport();
+  await installWrappedSession(context, transport);
+  // A second install is a no-op (global __dshRemoteWrapped guard) — the
+  // page listeners must not be duplicated.
+  transport.installDataPlaneWrapper();
+  const pageshowCount = getPageListeners().filter((l) => l.type === 'pageshow').length;
+  const visibilityCount = getPageListeners().filter((l) => l.type === 'visibilitychange').length;
+  assert.equal(pageshowCount, 1);
+  assert.equal(visibilityCount, 1);
 });

@@ -33,7 +33,7 @@ export interface GatewayConfig {
   crypto: 'auto' | 'on' | 'off';
   /** 'auto' (random 32B on first start) | custom passphrase. */
   token: string;
-  /** 'browser+12h' | 'fixed:8h' — session lifetime policy. */
+  /** 'browser+2h' | 'fixed:8h' — session lifetime policy (browser mode slides). */
   session: string;
   /** 'off' | '4k' | '16k' frame padding. */
   padding: 'off' | '4k' | '16k';
@@ -49,6 +49,12 @@ export interface GatewayConfig {
    * single-use R, 'permanent' an R with exp=0 (usable until token rotation).
    */
   refresh: string;
+  /**
+   * Token auto-rotation period: 'once'|'10m'|'30m'|'1h'|'3h'|'6h'|'12h'|'1d'|
+   * 'permanent' (same value space as REFRESH_POLICIES). Defaults to 'permanent'
+   * during the testing phase; switch to '12h' before release (plan §6).
+   */
+  tokenLifetime: string;
   /** Optional read-only control endpoint on 127.0.0.1 for `dsh-remote status`. */
   controlPort: number | null;
 }
@@ -63,12 +69,13 @@ export function defaultConfig(): GatewayConfig {
     tls: 'off',
     crypto: 'auto',
     token: 'auto',
-    session: 'browser+12h',
+    session: 'browser+2h',
     padding: 'off',
     allowIps: [],
     iterations: PBKDF2_ITERATIONS_DEFAULT,
     knownProxy: [],
     refresh: '12h',
+    tokenLifetime: 'permanent',
     controlPort: null,
   };
 }
@@ -87,12 +94,13 @@ export const GatewaySchema = z.object({
   tls: z.string().default('off'),
   crypto: z.union([z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
   token: z.string().default('auto'),
-  session: z.string().default('browser+12h'),
+  session: z.string().default('browser+2h'),
   padding: z.union([z.const('off'), z.const('4k'), z.const('16k')]).default('off'),
   allowIps: z.array(z.string()).default([]),
   iterations: z.natural().default(PBKDF2_ITERATIONS_DEFAULT),
   knownProxy: z.array(z.string()).default([]),
   refresh: z.string().default('12h'),
+  tokenLifetime: z.string().default('permanent'),
   // schemastery 3.18 has no .nullable(); .required(false) marks null/undefined
   // input as optional and .default(null) supplies the fallback value.
   controlPort: z.natural().max(65535).required(false).default(null as unknown as number),
@@ -120,6 +128,13 @@ export function validateConfig(cfg: GatewayConfig): void {
       'gateway: refresh must be one of ' +
         REFRESH_POLICIES.map((p) => `"${p}"`).join(', ') +
         ` (got "${cfg.refresh}")`,
+    );
+  }
+  if (!(REFRESH_POLICIES as readonly string[]).includes(cfg.tokenLifetime)) {
+    throw new Error(
+      'gateway: tokenLifetime must be one of ' +
+        REFRESH_POLICIES.map((p) => `"${p}"`).join(', ') +
+        ` (got "${cfg.tokenLifetime}")`,
     );
   }
   // Iteration floor applies to genuine custom-passphrase mode only. A random
@@ -225,23 +240,38 @@ export function parseSessionPolicy(s: string): SessionPolicy {
 /** Refresh-credential lifetime policies (cfg.refresh, REMOTE_AUTH_REFRESH_PLAN §3.2). */
 export const REFRESH_POLICIES = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'] as const;
 
+/** Duration-tier -> ms, shared by the refresh/token-lifetime expiry parsers. */
+const LIFETIME_MS: Record<string, number> = {
+  '10m': 600_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '3h': 10_800_000,
+  '6h': 21_600_000,
+  '12h': 43_200_000,
+  '1d': 86_400_000,
+};
+
 /**
  * Absolute expiry (ms since epoch) for a refresh credential minted at `now`.
  * 'once'/'permanent' carry exp=0 (never time-expire; 'once' is enforced by the
  * single-use consumed set, 'permanent' by token-rotation fp matching only).
  */
 export function parseRefreshExp(refresh: string, now: number): number {
-  const mult: Record<string, number> = {
-    '10m': 600_000,
-    '30m': 1_800_000,
-    '1h': 3_600_000,
-    '3h': 10_800_000,
-    '6h': 21_600_000,
-    '12h': 43_200_000,
-    '1d': 86_400_000,
-  };
-  const ms = mult[refresh];
+  const ms = LIFETIME_MS[refresh];
   if (ms === undefined) return 0; // 'once' | 'permanent' (or an unknown value -> never time-expire)
+  return now + ms;
+}
+
+/**
+ * Absolute expiry (ms since epoch) for a token auto-rotation deadline anchored
+ * at `now` (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.1). Duration tiers return
+ * `now + ms`; 'once'/'permanent' (or an unknown value) return 0 — the token is
+ * not auto-rotated on a schedule (it only changes on the /login-triggered
+ * 'once' rotation or an explicit manual/API rotate).
+ */
+export function parseTokenLifetimeExp(lt: string, now: number): number {
+  const ms = LIFETIME_MS[lt];
+  if (ms === undefined) return 0; // 'once' | 'permanent' (or an unknown value -> never auto-rotate)
   return now + ms;
 }
 

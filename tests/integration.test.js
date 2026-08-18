@@ -496,8 +496,9 @@ async function bootEnv({ crypto: cryptoMode = 'on', extra = {} } = {}) {
 // browser-side login + data-plane protocol (mirror of transport.ts login.js)
 // ---------------------------------------------------------------------------
 
-/** Full challenge-response login against the gateway. */
-async function login(gwBase, token) {
+/** Full challenge-response login against the gateway. Pass `remember` to ask
+ * for a refresh credential R (mirrors the client "记住我" flow). */
+async function login(gwBase, token, remember = false) {
   const paramsRes = await httpJson(gwBase, '/remote/login-params');
   assert.equal(paramsRes.status, 200, 'login-params reachable');
   const params = paramsRes.json;
@@ -513,7 +514,7 @@ async function login(gwBase, token) {
   const res = await httpJson(gwBase, '/login', {
     method: 'POST',
     headers: { 'x-forwarded-for': '1.2.3.4' },
-    json: { preSessionId: params.preSessionId, nonce: core.b64(nonce), proof: core.b64(proof) },
+    json: { preSessionId: params.preSessionId, nonce: core.b64(nonce), proof: core.b64(proof), ...(remember ? { remember: true } : {}) },
   });
   return { params, res, clientPriv, k, nonce, proof };
 }
@@ -1252,9 +1253,14 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     }
   });
 
-  test('POST token/rotate -> audit line, new token, old session 401', async () => {
-    const lg = await login(gw, env.token);
+  test('POST token/rotate -> session preserved; old token and pre-rotation R revoked', async () => {
+    const oldToken = env.token;
+    // Login with remember=true so an R is minted against the PRE-rotation
+    // verifier fingerprint; rotation must revoke it via fp mismatch.
+    const lg = await login(gw, env.token, true);
     const s = await sessionFromLogin(lg);
+    const preRotateR = lg.res.json.r;
+    assert.ok(typeof preRotateR === 'string' && preRotateR.length > 0, 'remember login minted an R');
     const beforeRes = await rpcStatus(gw, s, pingReq('pre-rotate'));
     assert.equal(beforeRes.status, 200);
 
@@ -1269,10 +1275,19 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     const st = await httpJson(innerBase, '/api/remote-gateway/state');
     assert.ok(st.json.auditTail.some((a) => a.event === 'token-rotate'), 'token-rotate audit line');
     assert.equal(st.json.token, rot.json.token, 'state reflects rotated token');
+    assert.equal(st.json.activeSessions, 1, 'rotation kills no sessions');
 
-    // old session frames now 401 (killed on rotation)
+    // Rotation revokes old-token login + pre-rotation R, but the established
+    // session keeps working — its Ks is independent of the token/verifier.
     const afterRes = await rpcStatus(gw, s, pingReq('post-rotate'));
-    assert.equal(afterRes.httpStatus, 401, 'old Ks frame rejected after rotation');
+    assert.equal(afterRes.status, 200, 'established session survives token rotation');
+
+    const oldLogin = await login(gw, oldToken);
+    assert.equal(oldLogin.res.status, 401, 'old token login rejected after rotation');
+
+    const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r: preRotateR } });
+    assert.equal(rf.status, 401, 'pre-rotation R rejected after rotation');
+    assert.equal(rf.json.error, 'rotated', 'R dies via verifier fingerprint mismatch');
 
     env.token = rot.json.token; // subsequent logins use the new token
   });
@@ -1340,6 +1355,116 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(bad.res.status, 401, 'old token rejected after re-enable');
 
     env.token = fresh; // keep the rest of the suite consistent
+  });
+
+  test('enable regenerating a lost verifier over a live gateway does not kill the session', async () => {
+    // A fresh random token is only minted by enable when the runtime token is
+    // still the 'auto' placeholder — and that state is only reached through
+    // token/disable, which stops the listener and kills every session. So the
+    // enable-with-live-session state that exercises the removed enable killAll
+    // is the verifier-regeneration branch (`!existing` in handleEnable): it
+    // rewrites the verifier file while the gateway is still up and live
+    // sessions exist — those must survive (§2.4).
+    const sub = await bootEnv({ crypto: 'on' });
+    try {
+      const subGw = `http://127.0.0.1:${sub.gwPort}`;
+      const subInner = `http://127.0.0.1:${sub.inner.port}`;
+      const token = sub.token;
+      const lg = await login(subGw, token);
+      const s = await sessionFromLogin(lg);
+      const beforeRes = await rpcStatus(subGw, s, pingReq('pre-enable'));
+      assert.equal(beforeRes.status, 200);
+
+      // Simulate verifier loss while the gateway is up.
+      const profile = path.join(sub.home, 'profiles', 'web');
+      const verifierPath = path.join(profile, 'remote-verifier.json');
+      assert.ok(fs.existsSync(verifierPath), 'verifier exists before loss');
+      fs.rmSync(verifierPath, { force: true });
+
+      const en = await httpJson(subInner, '/api/remote-gateway/enable', { method: 'POST' });
+      assert.equal(en.status, 200);
+      assert.equal(en.json.ok, true);
+      assert.equal(en.json.token, token, 'the materialised token is retained (no rotate)');
+      assert.ok(fs.existsSync(verifierPath), 'enable regenerated the lost verifier');
+
+      const afterRes = await rpcStatus(subGw, s, pingReq('post-enable'));
+      assert.equal(afterRes.status, 200, 'session survives the enable verifier rewrite');
+
+      // The unchanged token still logs in against the regenerated verifier.
+      const ok = await login(subGw, token);
+      assert.equal(ok.res.status, 200, 'token logs in against the regenerated verifier');
+    } finally {
+      await sub.close();
+    }
+  });
+});
+
+// ===========================================================================
+// §1.2: tokenLifetime 'once' — the first successful login rotates the token
+// (gateway.yml + verifier rewritten) without killing the session it created.
+// ===========================================================================
+
+describe("tokenLifetime: 'once' — first login rotates the token; session survives", () => {
+  let env;
+  let gw;
+  let innerBase;
+
+  before(async () => {
+    env = await bootEnv({ crypto: 'on', extra: { tokenLifetime: 'once' } });
+    gw = `http://127.0.0.1:${env.gwPort}`;
+    innerBase = `http://127.0.0.1:${env.inner.port}`;
+  });
+
+  after(async () => {
+    await env.close();
+  });
+
+  function gatewayFileToken() {
+    const raw = fs.readFileSync(path.join(env.home, 'profiles', 'web', 'gateway.yml'), 'utf8');
+    return yaml.load(raw).gateway.token;
+  }
+
+  function verifierSalt() {
+    const raw = fs.readFileSync(path.join(env.home, 'profiles', 'web', 'remote-verifier.json'), 'utf8');
+    return JSON.parse(raw).salt;
+  }
+
+  test('once: login succeeds, rotates gateway.yml token + verifier, and keeps the new session', async () => {
+    const bootToken = env.token;
+    assert.equal(gatewayFileToken(), bootToken, 'bootstrap token persisted to gateway.yml');
+    const saltBefore = verifierSalt();
+    assert.ok(typeof saltBefore === 'string' && saltBefore.length > 0);
+
+    // Login with remember=true so an R is minted against the pre-rotation
+    // verifier fp — the login-triggered rotation must void it immediately.
+    const lg = await login(gw, bootToken, true);
+    assert.equal(lg.res.status, 200, 'current token login accepted');
+    const s = await sessionFromLogin(lg);
+    const r = lg.res.json.r;
+    assert.ok(typeof r === 'string' && r.length > 0, 'remember login minted an R');
+
+    // The token was rotated BEFORE the login response arrived (§3.5).
+    const rotatedToken = gatewayFileToken();
+    assert.ok(rotatedToken !== bootToken, 'gateway.yml carries a rotated token after login');
+    const saltAfter = verifierSalt();
+    assert.ok(saltAfter !== saltBefore, 'verifier file salt (hence fingerprint) changed');
+    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    assert.equal(st.json.token, rotatedToken, 'runtime config reflects the rotated token');
+
+    // The session created by that login survives the rotation — no killAll.
+    const res = await rpcStatus(gw, s, pingReq('once-post-login'));
+    assert.equal(res.status, 200, 'session survives the login-triggered rotation');
+
+    // The consumed token can no longer log in.
+    const oldLogin = await login(gw, bootToken);
+    assert.equal(oldLogin.res.status, 401, 'old (consumed) token rejected after rotation');
+
+    // The just-minted R is already dead: the rotation rewrote the verifier fp
+    // it was bound to. /remote/refresh has no cookie gate, so the 401 is
+    // observable on status alone (§2.5).
+    const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r } });
+    assert.equal(rf.status, 401, 'R minted under the consumed token is immediately void');
+    assert.equal(rf.json.error, 'rotated', 'R dies via verifier fingerprint mismatch');
   });
 });
 

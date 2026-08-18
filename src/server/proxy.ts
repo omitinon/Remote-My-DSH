@@ -263,6 +263,9 @@ async function confirmConnectFrame(
   const verdict = innerCtx.sessions.checkFrame(session, decoded.seq);
   if (verdict !== 'ok') return { ok: false, reason: 'replay' };
   innerCtx.sessions.acceptFrame(session, decoded.seq);
+  // Data-frame-driven sliding renewal: a live WS connection keeps the session
+  // alive (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.4; browser mode only).
+  innerCtx.sessions.touch(session.idB64);
   let p: Record<string, unknown>;
   try {
     p = core.parsePayload(decoded.payload);
@@ -437,6 +440,12 @@ async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessage, res:
     return;
   }
   innerCtx.sessions.acceptFrame(session, decoded.seq);
+
+  // Data-frame-driven sliding renewal: every accepted c2s frame nudges the
+  // session's expiry forward (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.4). An active
+  // browser therefore never times out without a heartbeat timer — the real
+  // traffic IS the heartbeat.
+  innerCtx.sessions.touch(session.idB64);
 
   let p: Record<string, unknown>;
   try {

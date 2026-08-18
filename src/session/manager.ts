@@ -4,8 +4,9 @@
 // survives WS reconnects. Server-initiated key rotation pushes a `rot` frame
 // encrypted under the OLD key, then switches to Ks' = HKDF(Ks, server_random)
 // (chained, never back to k — v6) and keeps the old id + old c2s key for a
-// 5-minute grace for in-flight frames. A 30s sweeper expires sessions and a
-// 30s verifier-fingerprint watcher kills everything on token rotation.
+// 5-minute grace for in-flight frames. A 30s sweeper expires sessions; a 30s
+// verifier-fingerprint watcher only audits (warn) on token rotation and never
+// kills sessions — post-rotation revocation is the R fp-check's job.
 import * as core from '../protocol/core.js';
 import { DIR_C2S, DIR_S2C, SeqState } from '../protocol/core.js';
 import type { Audit } from '../auth/audit.js';
@@ -202,6 +203,31 @@ export class SessionManager {
     return session.c2sSeq.check(seq);
   }
 
+  /**
+   * Sliding renewal (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.2): nudge a session's
+   * expiry forward by policy.durationMs. Pure in-memory write, no IO; never
+   * touches rotateAt (the 24h key-rotation timeline is independent).
+   *
+   * Design constraint: renewal MUST be driven by data-frame/resume activity
+   * (callers: proxy acceptFrame and handleResume). Do NOT add a setTimeout
+   * heartbeat frame — background-tab timers are throttled (Chrome 88 intensive
+   * wake-up throttling, ~1/min after 5min hidden) and a timer-only heartbeat
+   * would make the server misjudge an idle-but-open tab as dead (§5.2 note 1).
+   *
+   * Returns false when the session is unknown, when fixed mode is active
+   * (fixed sessions never slide), or when the session has already expired but
+   * not yet been swept — an expired session must NOT be resurrected, keeping
+   * the "disconnect > 2h clears the session" semantics intact.
+   */
+  touch(idB64: string): boolean {
+    const s = this.sessions.get(idB64);
+    if (!s) return false;
+    if (this.opts.policy.fixed === true) return false;
+    if (s.expiresAt <= Date.now()) return false;
+    s.expiresAt = Date.now() + this.opts.policy.durationMs;
+    return true;
+  }
+
   acceptFrame(session: Session, seq: number): void {
     session.c2sSeq.accept(seq);
   }
@@ -336,8 +362,12 @@ export class SessionManager {
     }
     if (fp !== this.lastFingerprint) {
       this.lastFingerprint = fp;
+      // Token rotation rewrote the verifier. Sessions are deliberately NOT
+      // killed here (REMOTE_SESSION_TOKEN_POLICY_PLAN §2.4/§7): rotation only
+      // invalidates R (its fp no longer matches) and the old token login — an
+      // established session's Ks is independent of the token/verifier. Use
+      // /remote/logout-all or token/disable for an explicit mass revocation.
       this.opts.audit.audit('warn', 'rotate', { reason: 'verifier-changed' });
-      this.killAll('token-rotated');
     }
   }
 

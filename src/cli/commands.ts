@@ -41,7 +41,7 @@ export function printUsage(): void {
 用法:
   dsh-remote enable              一键启用：生成 token、写入 gateway.yml、生成验证器、打印访问地址与二维码
   dsh-remote token               查看当前 token
-  dsh-remote token --rotate      轮换 token（新验证器落盘，旧会话全部失效）
+  dsh-remote token --rotate      轮换 token（新验证器落盘；已保持会话与 2 小时恢复窗口保留，R 刷新凭据与旧 token 登录失效）
   dsh-remote token --disable     禁用 token（删除验证器与 pepper，关闭网关认证入口）
   dsh-remote status              运行状态：监听地址、加密模式、会话策略、最近审计
   dsh-remote ca                  导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装说明
@@ -156,7 +156,7 @@ async function cmdToken(args: string[]): Promise<void> {
     await generateVerifier(token, core.PBKDF2_ITERATIONS_TOKEN);
     console.log('令牌已轮换');
     console.log(`  新令牌:  ${token}`);
-    console.log('  旧会话将在下次请求时全部失效（网关验证器指纹监视会杀死全部活跃会话）。');
+    console.log('  已保持会话与 2 小时恢复窗口保留；R 刷新凭据与旧 token 登录将失效。');
     return;
   }
 

@@ -16,6 +16,7 @@ import {
   paddingBytes,
   parseSessionPolicy,
   parseRefreshExp,
+  parseTokenLifetimeExp,
   REFRESH_POLICIES,
   profileDir,
   gatewayConfigPath,
@@ -38,7 +39,7 @@ test('defaultConfig: all documented fields present with sane defaults', () => {
   const d = defaultConfig();
   for (const k of [
     'host', 'port', 'tls', 'crypto', 'token', 'session',
-    'padding', 'allowIps', 'iterations', 'knownProxy', 'refresh', 'controlPort',
+    'padding', 'allowIps', 'iterations', 'knownProxy', 'refresh', 'tokenLifetime', 'controlPort',
   ]) {
     assert.ok(k in d, `defaultConfig missing field "${k}"`);
   }
@@ -123,6 +124,42 @@ test('parseRefreshExp maps the 9 policies to expiry timestamps', () => {
   assert.equal(parseRefreshExp('6h', now), now + 21_600_000);
   assert.equal(parseRefreshExp('12h', now), now + 43_200_000);
   assert.equal(parseRefreshExp('1d', now), now + 86_400_000);
+});
+
+// ---------------------------------------------------------------------------
+// 2c. tokenLifetime policy (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.1)
+// ---------------------------------------------------------------------------
+
+test('tokenLifetime: default is permanent during the testing phase (plan §6)', () => {
+  assert.equal(defaultConfig().tokenLifetime, 'permanent');
+  assert.equal(parseConfig({}).tokenLifetime, 'permanent');
+  assert.equal(parseConfig({ tokenLifetime: 'once' }).tokenLifetime, 'once');
+  assert.equal(parseConfig({ tokenLifetime: '12h' }).tokenLifetime, '12h');
+});
+
+test('tokenLifetime: every REFRESH_POLICIES value is accepted; anything else throws', () => {
+  for (const v of REFRESH_POLICIES) {
+    assert.doesNotThrow(() => parseConfig({ tokenLifetime: v }), `should accept "${v}"`);
+  }
+  assert.throws(() => parseConfig({ tokenLifetime: '1w' }), /tokenLifetime/);
+  assert.throws(() => parseConfig({ tokenLifetime: '2h' }), /tokenLifetime/);
+  assert.throws(() => validateConfig({ ...defaultConfig(), tokenLifetime: '3w' }), /tokenLifetime/);
+  // legal duration-tier values do not throw
+  assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), tokenLifetime: '10m' }));
+  assert.doesNotThrow(() => validateConfig({ ...defaultConfig(), tokenLifetime: '1d' }));
+});
+
+test('parseTokenLifetimeExp maps duration tiers to absolute expiry; once/permanent -> 0', () => {
+  const t = 1_700_000_000_000;
+  assert.equal(parseTokenLifetimeExp('10m', t), t + 600_000);
+  assert.equal(parseTokenLifetimeExp('30m', t), t + 1_800_000);
+  assert.equal(parseTokenLifetimeExp('1h', t), t + 3_600_000);
+  assert.equal(parseTokenLifetimeExp('12h', t), t + 43_200_000);
+  assert.equal(parseTokenLifetimeExp('1d', t), t + 86_400_000);
+  assert.equal(parseTokenLifetimeExp('permanent', t), 0, 'permanent never auto-rotates');
+  assert.equal(parseTokenLifetimeExp('once', t), 0, 'once rotates only on first login');
+  // unknown value -> 0 (no scheduled rotation), mirroring parseRefreshExp
+  assert.equal(parseTokenLifetimeExp('bogus', t), 0);
 });
 
 test('gateway.yml: refresh field round-trips through save/load', () => {

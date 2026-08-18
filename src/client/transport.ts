@@ -1069,6 +1069,10 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
       // the real target path inside the first AEAD frame.
       this._wrapped = true;
       this._targetPath = parsed.pathname + parsed.search;
+      // Track this wrapper in the live-socket registry (bfcache dead-socket
+      // guard, Chromium 149+ / WHATWG #12085). Only wrapped sockets join —
+      // the raw-passthrough branch above never does.
+      liveSockets.add(this);
       const wsUrl = new URL(WS_ENDPOINT, location.origin);
       wsUrl.protocol = wsUrl.protocol === 'https:' ? 'wss:' : 'ws:';
       this._raw = new OrigWebSocket(wsUrl.href);
@@ -1207,6 +1211,13 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
       }
     }
 
+    /** Deregister from the bfcache live-socket registry. Idempotent — called
+     *  from every terminal path (close frame, fail, raw close); the dead-socket
+     *  guard also deletes sockets it reports, so a second call is harmless. */
+    _teardown() {
+      liveSockets.delete(this);
+    }
+
     /** Raw socket opened → send the encrypted connect frame, then emit open. */
     async _handleRawOpen() {
       try {
@@ -1227,6 +1238,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         console.error('[dsh-remote] ws connect frame failed:', err);
         if (!this._closed) {
           this._closed = true;
+          this._teardown();
           this._emit('error', new Event('error'));
           try {
             this._raw.close();
@@ -1245,6 +1257,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         // for this socket but keep the session.
         if (!this._closed) {
           this._closed = true;
+          this._teardown();
           this._emit('error', new Event('error'));
           this._emit('close', new CloseEvent('close', { code: 1006, reason: data, wasClean: false }));
         }
@@ -1267,6 +1280,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
           // MAC failure: the server dropped this connection but the session
           // survives (PLAN §5.2). Close the socket, keep the session.
           this._closed = true;
+          this._teardown();
           this._emit('close', new CloseEvent('close', { code: 1006, reason: 'authentication failure', wasClean: false }));
           try {
             this._raw.close();
@@ -1280,6 +1294,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         if (p.t === 'evt') {
           if (p.close === true) {
             this._closed = true;
+            this._teardown();
             this._emit('close', new CloseEvent('close', { code: 1000, reason: '', wasClean: true }));
             try {
               this._raw.close();
@@ -1308,6 +1323,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
           }
         } else if (p.t === 'close') {
           this._closed = true;
+          this._teardown();
           this._emit('close', new CloseEvent('close', { code: 1000, reason: '', wasClean: true }));
           try {
             this._raw.close();
@@ -1322,6 +1338,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
     _failRawSocket(reason) {
       if (this._closed) return;
       this._closed = true;
+      this._teardown();
       this._emit('error', new Event('error'));
       this._emit('close', new CloseEvent('close', { code: 1013, reason, wasClean: false }));
       try {
@@ -1332,6 +1349,10 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
     }
 
     _handleRawClose(ev) {
+      // Deregister first — even if `this._closed` was already set by another
+      // path (its own teardown may be pending or the raw socket died silently
+      // first), the registry must not keep a stale entry.
+      this._teardown();
       if (this._closed) return;
       this._closed = true;
       this._emit('close', ev instanceof CloseEvent
@@ -1379,6 +1400,57 @@ function* splitFrames(bytes) {
     if (off + 4 + len > bytes.length) throw new Error('truncated frame wire');
     yield bytes.slice(off + 4, off + 4 + len);
     off += 4 + len;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// bfcache dead-socket guard (Chromium 149+ / WHATWG #12085)
+// ---------------------------------------------------------------------------
+// Chromium 149+ actively disconnects the WebSocket when a page with an active
+// socket enters the back/forward cache. The JS heap survives cache restore,
+// but the socket is dead — and some restore paths (mobile app-switch in
+// particular) never fire pagehide/pageshow, let alone close/error. A close-/
+// error-only listener would see the classic silent stall: "page alive, socket
+// dead, no event". We cannot fix the browser; this guard only *surfaces* the
+// dead socket as a synthetic abnormal close (1006, wasClean:false) so the
+// DSH app's own exponential-backoff reconnect recovers the data plane. It
+// never invents heartbeat frames and never rebuilds the session — Ks survives
+// bfcache, and reconnection is the app's job
+// (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.8 / §5.2 note 2).
+const liveSockets = new Set();
+
+/**
+ * Report wrapped data-plane sockets whose underlying raw WebSocket has already
+ * reached CLOSED (readyState 3) without a close/error ever reaching the app
+ * layer — the bfcache silent-kill signature. Only a genuinely CLOSED raw
+ * socket is reported; sockets still CONNECTING/OPEN are real connections and
+ * are never touched, so an ordinary tab switch-back cannot misfire. Already
+ * reported sockets (`_closed`) are skipped and deregistered by their own
+ * teardown paths.
+ */
+export function checkDeadSockets() {
+  const snapshot = [...liveSockets];
+  for (const sock of snapshot) {
+    if (sock._closed || !sock._raw) continue; // handled elsewhere / no raw
+    let raw;
+    try {
+      raw = sock._raw;
+    } catch {
+      continue;
+    }
+    if (!raw || raw.readyState !== 3) continue; // 3 = CLOSED; OPEN kept
+    sock._closed = true;
+    liveSockets.delete(sock);
+    try {
+      sock._emit('close', new CloseEvent('close', { code: 1006, reason: 'bfcache-freeze', wasClean: false }));
+    } catch (err) {
+      console.error('[dsh-remote] bfcache close report failed:', err);
+    }
+    try {
+      raw.close();
+    } catch {
+      // the raw socket is already closed
+    }
   }
 }
 
@@ -1615,6 +1687,54 @@ export function installDataPlaneWrapper() {
       globalThis.WebSocket = OrigWebSocket;
     }
   };
+
+  // --- bfcache dead-socket guard wiring (Chromium 149+ / WHATWG #12085) -----
+  // When a page with an active WebSocket enters the back/forward cache,
+  // Chromium 149+ disconnects the socket while keeping the JS heap; some
+  // restore paths never fire close/error — a silent stall a close/error-only
+  // listener cannot see. These one-shot page listeners run checkDeadSockets() so
+  // any socket that silently reached CLOSED is surfaced as a synthetic 1006
+  // close (code 1006 triggers the DSH app's official exponential-backoff
+  // reconnect). They only *report*; they never invent heartbeats or rebuild
+  // the session — Ks survives bfcache (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.8 /
+  // §5.2 note 2). Idempotent per install; the outer __dshRemoteWrapped guard
+  // already makes the whole install one-shot.
+  let guardInstalled = false;
+  const installResumeGuard = () => {
+    if (guardInstalled) return;
+    guardInstalled = true;
+    const onEvent =
+      typeof globalThis.addEventListener === 'function'
+        ? (type, fn) => globalThis.addEventListener(type, fn)
+        : () => {};
+    // persisted === true is the precise bfcache-restore signal.
+    onEvent('pageshow', (ev) => {
+      if (ev && ev.persisted === true) checkDeadSockets();
+    });
+    // paired hidden->visible transition: covers restore paths that skip
+    // pageshow(persisted) (mobile app-switch). checkDeadSockets touches only
+    // sockets already at readyState CLOSED, so a plain tab switch-back (sockets
+    // still OPEN/CONNECTING) never misfires.
+    let wasHidden = false;
+    const readVisibilityState = () => {
+      try {
+        const d = typeof document !== 'undefined' ? document : globalThis.document;
+        return d && typeof d.visibilityState === 'string' ? d.visibilityState : null;
+      } catch {
+        return null;
+      }
+    };
+    onEvent('visibilitychange', () => {
+      const vis = readVisibilityState();
+      if (vis === 'hidden') {
+        wasHidden = true;
+      } else if (vis === 'visible' && wasHidden) {
+        wasHidden = false;
+        checkDeadSockets();
+      }
+    });
+  };
+  installResumeGuard();
 
   const boot = async () => {
     if (hasPotentialSession) {

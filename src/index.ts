@@ -16,9 +16,10 @@
 //   5. Optional read-only control endpoint on 127.0.0.1:<controlPort> for the
 //      `dsh-remote status` CLI (token never leaves the process on that path).
 //
-// Verifier-fingerprint watching is provided by SessionManager (30s sweep) —
-// any CLI-side token rotation re-encrypts the verifier file and the manager
-// kills all sessions on the fingerprint change (§5.2/§6).
+// Verifier-fingerprint watching is provided by SessionManager (30s sweep) — a
+// fingerprint change is audited only, never fatal. Token rotation (CLI / API /
+// auto) revokes outstanding R refresh credentials and old-token logins; already
+// established sessions are unaffected (§REMOTE_SESSION_TOKEN_POLICY_PLAN §1.2).
 import type { Context } from '@deepseek-ai/cordis';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -39,6 +40,7 @@ import {
   paddingBytes,
   parseConfig,
   parseSessionPolicy,
+  parseTokenLifetimeExp,
   profileDir,
   saveGatewayConfigFile,
   type GatewayConfig,
@@ -366,6 +368,53 @@ export async function apply(ctx: Context): Promise<void> {
     }
   }
 
+  // --- token rotation (unified CLI/API/`once`/auto-timer semantics) ----------
+  //
+  // Every rotation path shares one primitive: new 32B random token -> verifier
+  // rewritten at the TOKEN tier (100k, fresh salt/V) -> config persisted ->
+  // runtime state synced. Sessions are NEVER killed on rotation: it revokes R
+  // refresh credentials and old-token logins only; established sessions keep
+  // working (token/disable and logout-all remain the explicit revocation doors).
+
+  async function rotateTokenInternal(): Promise<GatewayConfig> {
+    const prev = state;
+    const next = { ...prev.cfg, token: core.b64(core.randomBytes(32)) };
+    // Fresh random 32B token — no dictionary attack surface, so the TOKEN tier
+    // (100k) applies regardless of cfg.iterations (same rule as enable/CLI).
+    await writeVerifier(verifier, next.token, core.PBKDF2_ITERATIONS_TOKEN);
+    saveGatewayConfigFile(next);
+    syncManagerOpts(next);
+    state = { cfg: next, enabled: prev.enabled, login: makeLogin(next) };
+    audit.audit('info', 'token-rotate', {});
+    return next;
+  }
+
+  // tokenLifetime auto-rotation timer (duration tiers only; 'once'/'permanent'
+  // schedule nothing). Re-armed after every state change so hot reloads and
+  // enable/disable transitions keep the timer in line with the live config;
+  // each fire re-arms from the latest state.cfg (config may have changed).
+  let tokenTimer: NodeJS.Timeout | null = null;
+
+  function scheduleTokenRotation(c: GatewayConfig): void {
+    if (tokenTimer) {
+      clearTimeout(tokenTimer);
+      tokenTimer = null;
+    }
+    if (!c.enabled) return;
+    const exp = parseTokenLifetimeExp(c.tokenLifetime, Date.now());
+    if (exp === 0) return; // 'once' | 'permanent' -> no scheduled rotation
+    const delay = Math.max(1000, exp - Date.now());
+    tokenTimer = setTimeout(async () => {
+      try {
+        await rotateTokenInternal();
+      } catch (err) {
+        logger.warn('gateway: token rotation failed: %s', (err as Error).message);
+      }
+      scheduleTokenRotation(state.cfg);
+    }, delay);
+    if (typeof tokenTimer.unref === 'function') tokenTimer.unref();
+  }
+
   // --- small http helpers ---------------------------------------------------
   /** Socket peer address, with the IPv4-mapped `::ffff:` prefix normalized away
    *  so dual-stack '::' listeners can be matched against dotted-quad allowIps. */
@@ -646,6 +695,7 @@ export async function apply(ctx: Context): Promise<void> {
       stopGateway();
       syncManagerOpts(next);
       state = { cfg: next, enabled: false, login: makeLogin(next) };
+      scheduleTokenRotation(state.cfg);
       refreshControl(next);
       return { reloaded: prev.enabled };
     }
@@ -653,6 +703,7 @@ export async function apply(ctx: Context): Promise<void> {
       // Re-enabling: (re)start the listener.
       await rebuildListener(next, true);
       logAccess(next, lastBound!);
+      scheduleTokenRotation(state.cfg);
       refreshControl(next);
       return { reloaded: true };
     }
@@ -662,12 +713,14 @@ export async function apply(ctx: Context): Promise<void> {
       syncManagerOpts(next);
       limiter.setMaxBackoffMs(next.maxBackoffMs);
       state = { cfg: next, enabled: true, login: makeLogin(next) };
+      scheduleTokenRotation(state.cfg);
       refreshControl(next);
       return { reloaded: false };
     }
     // Hot reload of listener-affecting fields.
     await rebuildListener(next, true);
     if (modeSwitch) sessions.killAll('mode-switch');
+    scheduleTokenRotation(state.cfg);
     refreshControl(next);
     return { reloaded: true };
   }
@@ -705,6 +758,12 @@ export async function apply(ctx: Context): Promise<void> {
   async function handleLoginPost(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readBody(req, BODY_LIMIT);
     const out = await state.login.handleLogin(req, body);
+    if (out.status === 200 && state.cfg.tokenLifetime === 'once') {
+      // `once` mode: consume the token on first successful use — rotate before
+      // the response is written so the client always sees a post-rotation world
+      // (the R just minted with the old fp dies with the rotation, per §1.2).
+      await rotateTokenInternal();
+    }
     writeLoginResponse(res, out);
   }
 
@@ -936,6 +995,7 @@ export async function apply(ctx: Context): Promise<void> {
       cryptoEnabled: cryptoEnabled(st.cfg),
       session: st.cfg.session,
       refresh: st.cfg.refresh,
+      tokenLifetime: st.cfg.tokenLifetime,
       activeSessions: activeSessionCount(sessions),
       auditTail: auditTailLines(10),
       // Token in the clear is allowed on this endpoint: the security boundary
@@ -1029,9 +1089,10 @@ export async function apply(ctx: Context): Promise<void> {
     let prevRecord: Awaited<ReturnType<typeof verifier.load>> = null;
     try {
       // Rewriting the verifier with a random salt changes the file fingerprint,
-      // which the SessionManager watchdog would treat as a rotation and kill all
-      // sessions 30s later. Skip the rewrite when nothing about the token or the
-      // EFFECTIVE iteration tier changed and a verifier already exists. The
+      // which revokes every outstanding R refresh credential (fp mismatch →
+      // rotated) and old-token logins. Skip the rewrite when nothing about the
+      // token or the EFFECTIVE iteration tier changed and a verifier already
+      // exists. The
       // comparison must be against the tier that will actually be written
       // (iterations — the abbreviated form random-token mode lands on), not the
       // raw cfg.iterations, which never equals the TOKEN-档 stored in the
@@ -1045,11 +1106,10 @@ export async function apply(ctx: Context): Promise<void> {
       }
       next.enabled = true;
       const r = await applyConfig(next);
-      if (freshToken && prev.enabled) {
-        // Re-enabling over a running gateway with a fresh token: old sessions
-        // die immediately (same semantics as token rotation).
-        sessions.killAll('token-rotated');
-      }
+      // Re-enabling over a running gateway with a fresh token no longer kills
+      // sessions: the verifier rewrite revokes R and old-token logins, while
+      // established sessions keep working (new rotation semantics §1.2).
+      scheduleTokenRotation(state.cfg);
       audit.audit('info', 'enable', {});
       writeJson(res, 200, {
         ok: true,
@@ -1085,18 +1145,9 @@ export async function apply(ctx: Context): Promise<void> {
 
   async function handleTokenRotate(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const prev = state;
-    const next = { ...prev.cfg, token: core.b64(core.randomBytes(32)) };
     try {
-      // Rotation always issues a fresh random 32B token — no dictionary attack
-      // surface, so it uses the TOKEN tier (100k) regardless of cfg.iterations.
-      // effectiveIterations now recognises the materialised b64-32B shape, so
-      // this equals effectiveIterations(next).
-      await writeVerifier(verifier, next.token, core.PBKDF2_ITERATIONS_TOKEN);
-      saveGatewayConfigFile(next);
-      syncManagerOpts(next);
-      state = { cfg: next, enabled: prev.enabled, login: makeLogin(next) };
-      sessions.killAll('token-rotated'); // immediate, per §4.6
-      audit.audit('info', 'token-rotate', {});
+      const next = await rotateTokenInternal();
+      scheduleTokenRotation(state.cfg);
       writeJson(res, 200, { ok: true, token: next.token });
     } catch (err) {
       saveGatewayConfigFile(prev.cfg);
@@ -1112,6 +1163,7 @@ export async function apply(ctx: Context): Promise<void> {
       saveGatewayConfigFile(next);
       syncManagerOpts(next);
       state = { cfg: next, enabled: false, login: makeLogin(next) };
+      scheduleTokenRotation(state.cfg); // disable stops the auto-rotation timer
       sessions.killAll('token-disabled');
       stopGateway();
       refreshControl(next);
@@ -1134,6 +1186,10 @@ export async function apply(ctx: Context): Promise<void> {
 
   ctx.effect(() => {
     return () => {
+      if (tokenTimer) {
+        clearTimeout(tokenTimer);
+        tokenTimer = null;
+      }
       unregisterApi();
       stopGateway();
       if (controlServer) void closeServer(controlServer);
@@ -1168,6 +1224,7 @@ export async function apply(ctx: Context): Promise<void> {
     await startGateway();
     if (firstEnable) logAccess(cfg, lastBound!);
   }
+  scheduleTokenRotation(state.cfg);
   refreshControl(state.cfg); // starts control endpoint when a valid port is set
 }
 

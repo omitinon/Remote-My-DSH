@@ -455,7 +455,13 @@ async function restoreSession(origFetch) {
       // release the gates into plaintext passthrough.
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       if (err && err.httpStatus === 401) {
+        // The gateway no longer knows this remembered session (expired /
+        // rotated / gateway restarted). The record is dead weight: clear it
+        // and route to the login page instead of falling into plaintext
+        // passthrough (the old behaviour left the app stuck on an empty page
+        // with the data plane silently unwrapped).
         idbClear().catch(() => {});
+        throw err;
       }
       return null;
     }
@@ -1206,6 +1212,10 @@ export function installDataPlaneWrapper() {
     bootResolve = resolve;
     bootReject = reject;
   });
+  // Boot failure redirects the tab to /login and rejects bootReady; awaiting
+  // sites (gatedFetch, GatedWebSocket._ready) each handle their own error, and
+  // a tab that never issues a request must not surface an unhandled rejection.
+  bootReady.catch(() => {});
   let finalFetch = null;
   // WebSockets created while the session probe is still running must be
   // handed to the final constructor after boot. This is deliberately an

@@ -57,6 +57,7 @@ async function loadTransport() {
     MessageEvent,
     setTimeout,
     clearTimeout,
+    queueMicrotask: (fn) => Promise.resolve().then(fn),
     location: {
       href: 'http://gateway.test/',
       origin: 'http://gateway.test/',
@@ -173,4 +174,80 @@ test('streaming response consumes the header-only frame before exposing body byt
   const response = await context.fetch('http://gateway.test/api/workspace.list', { method: 'POST', body: '{}' });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'hello');
+});
+
+test('a remembered session rejected by resume (401) clears the record and routes to /login instead of plaintext passthrough', async () => {
+  const { context, transport } = await loadTransport();
+  // No sessionStorage record → the wrapper falls back to the IndexedDB
+  // remember-this-device handshake. Mock a stored remember record and a
+  // gateway that answers /remote/resume with 401 (expired/rotated/restarted).
+  const ks = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const core = await import('../src/protocol/core.js');
+  const record = {
+    v: 2,
+    sessionId: core.b64(sessionId),
+    ks: core.b64(ks),
+    seqC2s: 0,
+    seqS2cNext: 0,
+    remember: true,
+  };
+  // Minimal IndexedDB mock: open() returns a request whose `result` is a fake
+  // DB; setting onsuccess fires on the next microtask (like a real request).
+  context.indexedDB = {
+    open() {
+      const getReq = {
+        onsuccess: null,
+        onerror: null,
+        result: record,
+      };
+      const openReq = {
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+        result: {
+          objectStoreNames: { contains: () => true },
+          transaction: () => ({
+            objectStore: () => ({
+              get: () => {
+                queueMicrotask(() => { if (getReq.onsuccess) getReq.onsuccess(); });
+                return getReq;
+              },
+              put() {},
+            }),
+            oncomplete: null,
+          }),
+          close() {},
+        },
+      };
+      queueMicrotask(() => { if (openReq.onsuccess) openReq.onsuccess(); });
+      return openReq;
+    },
+  };
+  context.fetch = async (input) => {
+    if (String(input).includes('/remote/resume')) {
+      return new Response('{"ok":false,"error":"no-session"}', { status: 401 });
+    }
+    return new Response(null, { status: 204 });
+  };
+  const replacedCalls = [];
+  let resolveReplaced;
+  const replacedDone = new Promise((resolve) => { resolveReplaced = resolve; });
+  context.location.replace = (url) => {
+    replacedCalls.push(url);
+    if (url === '/login') resolveReplaced();
+  };
+
+  transport.installDataPlaneWrapper();
+  // Boot is async (IndexedDB read + resume fetch). Wait until the wrapper has
+  // actually redirected to /login, with a generous ceiling; if it never does
+  // (regression to passthrough), the test fails on timeout.
+  await Promise.race([
+    replacedDone,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('boot did not redirect to /login within 2s')), 2000)),
+  ]);
+
+  // The 401 must have routed the boot to /login (fail-closed), never left the
+  // app on a plaintext passthrough.
+  assert.ok(replacedCalls.includes('/login'), 'boot must redirect to /login on a rejected remembered session');
 });

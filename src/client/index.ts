@@ -24,6 +24,11 @@
 // props. All /api/remote-gateway/* calls ride the (possibly AEAD-wrapped)
 // fetch — the same security boundary as the CLI (PLAN.md §4.6).
 
+// RandomUUID shim MUST be the first import: ES modules evaluate imports in
+// source order, so on plain-HTTP (non-Secure-Context) origins the shim is
+// installed before DSH bundles start minting message/RPC IDs at runtime. On
+// loopback/localhost the native randomUUID exists and the shim is a no-op.
+import './random-uuid-shim.js';
 import { jsx as h, jsxs as hs } from 'react/jsx-runtime';
 import { useCallback, useEffect, useState } from 'react';
 import QRCode from 'qrcode';

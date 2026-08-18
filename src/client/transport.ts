@@ -752,8 +752,18 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
               if (p.done === true) {
                 finished = true;
                 controller.close();
+                return;
               }
-              return;
+              // A streaming response begins with a header-only `res` frame.
+              // Do not return from pull without enqueueing data: the browser
+              // ReadableStream algorithm does not necessarily invoke pull
+              // again while the same read request remains pending, which made
+              // response.json()/text() hang forever on every chunked DSH API.
+              // Continue pulling until a body frame or the terminal close.
+              if (p.body) {
+                return;
+              }
+              continue;
             }
             if (p.t === 'close') {
               finished = true;
@@ -1197,6 +1207,11 @@ export function installDataPlaneWrapper() {
     bootReject = reject;
   });
   let finalFetch = null;
+  // WebSockets created while the session probe is still running must be
+  // handed to the final constructor after boot. This is deliberately an
+  // explicit reference rather than globalThis.WebSocket: at that point the
+  // global is the DshWebSocket wrapper, while its carrier must remain native.
+  let finalWebSocketCtor = null;
 
   // --- gated fetch ----------------------------------------------------------
   const gatedFetch = async function gatedFetch(input, init) {
@@ -1225,13 +1240,17 @@ export function installDataPlaneWrapper() {
       this._onmessage = null;
       this._onclose = null;
       this._onerror = null;
+      // DSH opens receive-only event streams during module startup. Those
+      // sockets never call send(), so waiting for send() would leave them in
+      // CONNECTING forever after a session restore.
+      void this._ready().catch(() => {});
     }
 
     _install() {
       if (this._raw) return this._raw;
       if (this._closed) return null;
-      if (typeof OrigWebSocket !== 'function') throw new Error('WebSocket unavailable');
-      const raw = new OrigWebSocket(...this._args);
+      if (typeof finalWebSocketCtor !== 'function') throw new Error('WebSocket unavailable');
+      const raw = new finalWebSocketCtor(...this._args);
       this._raw = raw;
       try {
         raw.binaryType = this._binaryType;
@@ -1364,12 +1383,14 @@ export function installDataPlaneWrapper() {
     if (state) {
       finalFetch = wrapFetch(origFetch, state, paddingBytes);
       globalThis.fetch = finalFetch;
-      globalThis.WebSocket = wrapWebSocket(state, paddingBytes, OrigWebSocket);
+      finalWebSocketCtor = wrapWebSocket(state, paddingBytes, OrigWebSocket);
+      globalThis.WebSocket = finalWebSocketCtor;
       globalThis.__dshRemoteLogout = () => logout(origFetch, state);
     } else {
       // No gateway session on this origin: pure passthrough (direct loopback).
       finalFetch = origFetch;
       globalThis.fetch = origFetch;
+      finalWebSocketCtor = OrigWebSocket;
       globalThis.WebSocket = OrigWebSocket;
     }
   };

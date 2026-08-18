@@ -18,11 +18,14 @@ src/web/                     登录页、worker、样式和 DSH 设计令牌
 src/cli/                     dsh-remote 命令、配置、二维码和 token 操作
 tests/                       单元、协议、TLS、安全、集成和包元数据测试
 scripts/                     构建、清理、资源复制和性能基准
-examples/                    LAN、IPv6、自签 TLS、relay 配置模板
+examples/                    LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay
 PROJECT.md                   完整项目说明
 README.md                    用户使用说明
 PLAN.md                      设计决策和规划记录
 ACCEPTANCE_STATUS.md         当前验收事实
+REMOTE_PARITY_PLAN.md        远程与本地 UI 一致性落地计划（含"不做的事"边界）
+REMOTE_DEBUG_STATUS_2026-08-18.md  远程浏览器问题排查记录（当前未闭环）
+archive/                     历史诊断报告（GPT5.6-terra、GPT5.6-Luna、GLM5.3）
 ```
 
 ## 文件定位
@@ -49,6 +52,7 @@ ACCEPTANCE_STATUS.md         当前验收事实
 - `/api/rpc` 是当前唯一数据面载体；不要重新引入未加密的旧 WS 载体或扩大 RPC 路径匹配范围。
 - `dsh_remote_session` cookie 不能单独替代加密模式下的 `Ks`；注销必须验证当前 cookie 与 session 的绑定。
 - relay 场景只有配置了 `knownProxy` 才能信任 `X-Forwarded-For`；不要把任意 XFF 当作真实来源。
+- 远程与本地共享同一个 DSH 进程/`DSH_HOME`/启动工作目录；不新增任意路径 readFile/readdir/静态文件下载接口，远程目录选择只能通过 profile overlay 换成 browse 包（`examples/remote-browse-picker.patch.yml`），详见 `REMOTE_PARITY_PLAN.md`。
 - `lib/` 是生成目录，修改 `src/` 后用构建脚本生成，不直接编辑或提交。
 - 包发布依赖 `exports["./package.json"]`、`exports["./client"]` 和 `dsh.client.inject`；改动 package metadata 要运行包元数据测试。
 - token、proof、私钥、测试凭据不得写入源码、文档、日志样例或 Git。
@@ -67,10 +71,9 @@ npm run pack:smoke
 
 当前说明与本次提交覆盖的未提交批次包括：
 
-- 包构建和 DSH client metadata 完善：`package.json`、`scripts/clean.mjs`、`tests/package.test.js`。
-- 客户端 fail-closed、启动超时、slots 注入和 WebSocket gate：`src/client/index.ts`、`src/client/transport.ts`。
-- 认证/限流加固：`src/auth/challenge.ts`、`src/auth/login.ts`、`src/auth/ratelimit.ts` 及对应测试。
-- WS 首帧、upgrade 审计、设置 API 前缀和 LAN HTTP 提示：`src/server/wsutil.ts`、`src/server/proxy.ts`、`src/index.ts`、`tests/integration.test.js`。
-- 文档和验收状态：`README.md`、`PLAN.md`、`CHANGELOG.md`、`ACCEPTANCE_STATUS.md`、`PROJECT.md`、`AGENTS.md`。
+- 远程调试修复：`src/client/transport.ts` 流式响应 header-only `res` 帧拉取修复、WebSocket 最终构造器门控；回归测试在 `tests/transport.test.js`。
+- remote parity 集成覆盖：`tests/integration.test.js`（raw API 封闭、DSH 信封经 AEAD 保持、业务错误结构化、HTTP/WS 信任头）。
+- 远程/本地一致性文档与配置：`README.md`、`examples/remote-browse-picker.patch.yml`、`REMOTE_PARITY_PLAN.md`、`REMOTE_DEBUG_STATUS_2026-08-18.md`、`archive/`。
+- 验收状态回填：`ACCEPTANCE_STATUS.md`（148/148）。
 
-完整变更背景、配置字段和安全边界见 `PROJECT.md`，不要把本索引当作协议规范。
+完整变更背景、配置字段和安全边界见 `PROJECT.md`，不要把本索引当作协议规范；远程问题的当前证据和困境见 `REMOTE_DEBUG_STATUS_2026-08-18.md`。

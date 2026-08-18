@@ -40,6 +40,7 @@
 - rate limit TTL、容量、淘汰和不可信 X-Forwarded-For 处理修复；
 - 构建前清理旧 `lib/`，避免 stale bundle 混入产物；
 - 包元数据和 `dsh.client.inject: ["slots"]` 回归测试补齐。
+- remote parity API 回归覆盖已补齐：workspace/host/settings/credentials/session 通过 AEAD RPC、业务错误信封、未认证 raw API、HTTP/WS 信任头以及 mux/host 基线与增量事件。
 
 ### 2. 自动化构建与测试
 
@@ -52,8 +53,8 @@ npm test
 结果：
 
 ```text
-141 tests
-141 pass
+148 tests
+148 pass
 0 fail
 ```
 
@@ -221,7 +222,7 @@ AGENTS.md
 
 只有同时满足以下条件，才能把当前目标标记为“验收通过”：
 
-- [x] 自动化测试 141/141；
+- [x] 自动化测试 148/148；
 - [x] 构建通过；
 - [x] DSH rc.6 boot manifest/client.js 接缝通过；
 - [x] 真实表单登录并导航到 DSH 首页；

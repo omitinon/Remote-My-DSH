@@ -147,10 +147,121 @@ function connectRejected(port) {
 /** A real node:http server playing the role of the inner DSH webServer. */
 async function startInnerServer() {
   const routes = []; // filled by fakeCtx.webServer.register()
-  const rec = { requests: [], wsPaths: [] };
+  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-parity-fixture-'));
+  const childRoot = path.join(fixtureRoot, 'workspace');
+  fs.mkdirSync(childRoot, { recursive: true });
+  fs.writeFileSync(path.join(fixtureRoot, 'root.txt'), 'fixture-root\n', 'utf8');
+  fs.writeFileSync(path.join(childRoot, 'hello.txt'), 'hello from workspace\n', 'utf8');
+  const apiState = {
+    workspaces: [{ id: 'ws-seed', path: fixtureRoot, name: 'fixture-root' }],
+    sessions: [],
+  };
+  const rec = {
+    requests: [],
+    wsPaths: [],
+    wsHeaders: [],
+    apiCalls: [],
+    lastSessionCreate: null,
+  };
+  const json = (res, status, value) => {
+    const body = Buffer.from(JSON.stringify(value), 'utf8');
+    res.writeHead(status, {
+      'content-type': 'application/json; charset=utf-8',
+      'content-length': String(body.length),
+    });
+    res.end(body);
+  };
+  const readJson = (req) => new Promise((resolve, reject) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      try {
+        resolve(chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {});
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on('error', reject);
+  });
+  const listDirectory = (requestedPath) => {
+    const resolved = path.resolve(String(requestedPath ?? ''));
+    if (resolved !== fixtureRoot && !resolved.startsWith(`${fixtureRoot}${path.sep}`)) {
+      return { status: 403, value: { ok: false, error: { code: 'workspace.forbidden', message: 'outside fixture root' } } };
+    }
+    const entries = fs.readdirSync(resolved, { withFileTypes: true })
+      .map((entry) => ({ name: entry.name, kind: entry.isDirectory() ? 'directory' : 'file' }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    return { status: 200, value: { ok: true, data: { path: resolved, entries } } };
+  };
+  const handleDshApi = async (req, res, pathname) => {
+    const body = await readJson(req);
+    rec.apiCalls.push({ path: pathname, method: req.method, body });
+    if (pathname === '/api/workspace.list') {
+      json(res, 200, { ok: true, data: { workspaces: apiState.workspaces } });
+      return true;
+    }
+    if (pathname === '/api/workspace.create') {
+      const workspace = {
+        id: `ws-${apiState.workspaces.length + 1}`,
+        path: path.resolve(String(body.path ?? '')),
+        name: String(body.name ?? path.basename(String(body.path ?? ''))),
+      };
+      apiState.workspaces.push(workspace);
+      json(res, 200, { ok: true, data: { workspace } });
+      return true;
+    }
+    if (pathname === '/api/host.listDirectory') {
+      const result = listDirectory(body.path);
+      json(res, result.status, result.value);
+      return true;
+    }
+    if (pathname === '/api/settings.describe') {
+      json(res, 200, {
+        ok: true,
+        data: { profile: 'web', version: 'rc.6', fields: ['theme', 'agentPreset'] },
+      });
+      return true;
+    }
+    if (pathname === '/api/settings.openDocument') {
+      json(res, 200, {
+        ok: true,
+        data: { document: body.document, content: 'theme: system\nagentPreset: code\n' },
+      });
+      return true;
+    }
+    if (pathname === '/api/credentials.describe') {
+      json(res, 200, {
+        ok: true,
+        data: { provider: body.provider ?? 'default', fields: ['apiKey'], secret: '[redacted]' },
+      });
+      return true;
+    }
+    if (pathname === '/api/session.create') {
+      rec.lastSessionCreate = body;
+      const session = { id: `session-${apiState.sessions.length + 1}`, cwd: body.cwd, workspaceId: body.workspaceId };
+      apiState.sessions.push(session);
+      json(res, 200, { ok: true, data: { session } });
+      return true;
+    }
+    if (pathname === '/api/session.list') {
+      json(res, 200, { ok: true, data: { sessions: apiState.sessions } });
+      return true;
+    }
+    if (pathname === '/api/business-error') {
+      json(res, 409, { ok: false, error: { code: 'workspace.conflict', message: 'already registered' } });
+      return true;
+    }
+    return false;
+  };
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://x').pathname;
-    rec.requests.push({ path: req.url ?? '/', host: req.headers.host, method: req.method });
+    rec.requests.push({
+      path: req.url ?? '/',
+      host: req.headers.host,
+      origin: req.headers.origin,
+      secFetchSite: req.headers['sec-fetch-site'],
+      method: req.method,
+    });
     if (pathname.startsWith('/api/remote-gateway/')) {
       for (const r of routes) {
         if (r.kind === 'prefix' && pathname.startsWith(r.path)) {
@@ -165,6 +276,24 @@ async function startInnerServer() {
       }
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: 'no-route' }));
+      return;
+    }
+    if ([
+      '/api/workspace.list',
+      '/api/workspace.create',
+      '/api/host.listDirectory',
+      '/api/settings.describe',
+      '/api/settings.openDocument',
+      '/api/credentials.describe',
+      '/api/session.create',
+      '/api/session.list',
+      '/api/business-error',
+    ].includes(pathname)) {
+      void handleDshApi(req, res, pathname).then((handled) => {
+        if (!handled && !res.headersSent) json(res, 404, { ok: false, error: { code: 'not-found' } });
+      }).catch((err) => {
+        if (!res.headersSent) json(res, 400, { ok: false, error: { code: 'bad-json', message: String(err.message) } });
+      });
       return;
     }
     if (pathname === '/') {
@@ -201,6 +330,11 @@ async function startInnerServer() {
   // gateway must drain the HTTP upgrade `head` instead of losing the event.
   server.on('upgrade', (req, socket) => {
     rec.wsPaths.push(new URL(req.url ?? '/', 'http://x').pathname);
+    rec.wsHeaders.push({
+      host: req.headers.host,
+      origin: req.headers.origin,
+      secFetchSite: req.headers['sec-fetch-site'],
+    });
     const key = String(req.headers['sec-websocket-key'] ?? '');
     const accept = crypto.createHash('sha1').update(key + WS_GUID).digest('base64');
     socket.write(
@@ -211,19 +345,28 @@ async function startInnerServer() {
         '\r\n',
     );
     trackSocket(socket);
-    socket.write(encodeWsFrame(0x1, Buffer.from('data: hello from inner\n\n', 'utf8'), false));
+    const eventText = new URL(req.url ?? '/', 'http://x').pathname === '/api/events.host'
+      ? 'host: workspace changed\n\n'
+      : 'data: hello from inner\n\n';
+    socket.write(encodeWsFrame(0x1, Buffer.from(eventText, 'utf8'), false));
+    socket.write(encodeWsFrame(0x1, Buffer.from('data: incremental change\n\n', 'utf8'), false));
     socket.on('error', () => {});
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   return {
     server,
     port: server.address().port,
+    fixtureRoot,
+    childRoot,
     routes,
     rec,
     close: () =>
       new Promise((resolve) => {
         if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
-        server.close(() => resolve());
+        server.close(() => {
+          fs.rmSync(fixtureRoot, { recursive: true, force: true });
+          resolve();
+        });
       }),
   };
 }
@@ -471,6 +614,28 @@ function pingReq(rpcId, path = '/api/ping') {
   return { t: 'req', v: 1, rpcId, method: 'GET', path, headers: {} };
 }
 
+function apiReq(rpcId, path, body, headers = {}) {
+  return {
+    t: 'req',
+    v: 1,
+    rpcId,
+    method: 'POST',
+    path,
+    headers: { 'content-type': 'application/json', ...headers },
+    body: core.b64(Buffer.from(JSON.stringify(body), 'utf8')),
+  };
+}
+
+async function rpcJson(gwBase, sess, payload) {
+  const res = await rpcFrame(gwBase, sess, payload);
+  assert.equal(res.status, 200, 'AEAD carrier response is HTTP 200');
+  const frames = await decodeStream(sess, res.body);
+  const first = frames.find((frame) => frame.payload.t === 'res');
+  assert.ok(first, 'AEAD response contains a res envelope');
+  const body = first.payload.body ? JSON.parse(td.decode(core.unb64(first.payload.body))) : null;
+  return { outerStatus: res.status, status: first.payload.status, headers: first.payload.headers, body, frames };
+}
+
 // ---------------------------------------------------------------------------
 // WS framing helpers (test-side raw TCP client + inner-server encoder)
 // ---------------------------------------------------------------------------
@@ -532,7 +697,7 @@ function tryParseWsFrame(buf) {
 }
 
 /** Raw TCP WebSocket client against the gateway's upgrade listener. */
-function connectWs(port, pathname) {
+function connectWs(port, pathname, extraHeaders = {}) {
   let handshakeResolve;
   let handshakeReject;
   const handshake = new Promise((res, rej) => {
@@ -559,7 +724,9 @@ function connectWs(port, pathname) {
         'Upgrade: websocket\r\n' +
         'Connection: Upgrade\r\n' +
         `Sec-WebSocket-Key: ${key}\r\n` +
-        'Sec-WebSocket-Version: 13\r\n\r\n',
+        'Sec-WebSocket-Version: 13\r\n' +
+        Object.entries(extraHeaders).map(([name, value]) => `${name}: ${value}\r\n`).join('') +
+        '\r\n',
     );
   });
   socket.on('data', (d) => {
@@ -740,6 +907,133 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
     assert.equal(seen.host, `127.0.0.1:${env.inner.port}`);
   });
 
+  test('raw DSH API paths stay closed and do not touch the inner server', async () => {
+    const before = env.inner.rec.requests.length;
+    const raw = await httpJson(gw, '/api/workspace.list', {
+      method: 'POST',
+      json: {},
+    });
+    assert.equal(raw.status, 401);
+    assert.equal(env.inner.rec.requests.length, before, 'unauthenticated raw API was not forwarded');
+  });
+
+  test('workspace, host, settings, credentials and session APIs keep their DSH envelopes through AEAD', async () => {
+    const direct = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/workspace.list', {
+      method: 'POST',
+      json: {},
+    });
+    const remoteList = await rpcJson(
+      gw,
+      session,
+      apiReq('workspace-list-1', '/api/workspace.list', {}, {
+        origin: 'https://remote.example',
+        'sec-fetch-site': 'cross-site',
+      }),
+    );
+    assert.equal(remoteList.status, 200);
+    assert.deepEqual(remoteList.body, direct.json, 'remote and local workspace.list business fields match');
+
+    const created = await rpcJson(
+      gw,
+      session,
+      apiReq('workspace-create-1', '/api/workspace.create', {
+        path: env.inner.childRoot,
+        name: 'workspace-child',
+      }),
+    );
+    assert.equal(created.status, 200);
+    assert.equal(created.body.data.workspace.path, env.inner.childRoot);
+    const listed = await rpcJson(gw, session, apiReq('workspace-list-2', '/api/workspace.list', {}));
+    assert.ok(listed.body.data.workspaces.some((item) => item.path === env.inner.childRoot));
+    const localListed = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/workspace.list', {
+      method: 'POST',
+      json: {},
+    });
+    assert.ok(localListed.json.data.workspaces.some((item) => item.path === env.inner.childRoot));
+
+    const directory = await rpcJson(
+      gw,
+      session,
+      apiReq('host-list-1', '/api/host.listDirectory', { path: env.inner.childRoot }),
+    );
+    assert.equal(directory.status, 200);
+    assert.deepEqual(directory.body.data.entries, [{ name: 'hello.txt', kind: 'file' }]);
+    const forbidden = await rpcJson(
+      gw,
+      session,
+      apiReq('host-list-2', '/api/host.listDirectory', { path: path.dirname(env.inner.fixtureRoot) }),
+    );
+    assert.equal(forbidden.status, 403);
+    assert.deepEqual(forbidden.body, {
+      ok: false,
+      error: { code: 'workspace.forbidden', message: 'outside fixture root' },
+    });
+
+    const settings = await rpcJson(gw, session, apiReq('settings-describe-1', '/api/settings.describe', {}));
+    assert.equal(settings.body.data.profile, 'web');
+    const document = await rpcJson(
+      gw,
+      session,
+      apiReq('settings-open-1', '/api/settings.openDocument', { document: 'gateway.yml' }),
+    );
+    assert.equal(document.body.data.document, 'gateway.yml');
+
+    const credentials = await rpcJson(
+      gw,
+      session,
+      apiReq('credentials-describe-1', '/api/credentials.describe', {
+        provider: 'default',
+        marker: 'credential-secret-marker',
+      }),
+    );
+    assert.equal(credentials.body.data.secret, '[redacted]');
+    const audit = fs.readFileSync(path.join(env.home, 'profiles', 'web', 'remote-audit.log'), 'utf8');
+    assert.equal(audit.includes('credential-secret-marker'), false, 'credentials request data was not audited');
+
+    const createdSession = await rpcJson(
+      gw,
+      session,
+      apiReq('session-create-1', '/api/session.create', {
+        cwd: env.inner.childRoot,
+        workspaceId: 'ws-2',
+      }),
+    );
+    assert.deepEqual(createdSession.body.data.session, {
+      id: 'session-1',
+      cwd: env.inner.childRoot,
+      workspaceId: 'ws-2',
+    });
+    assert.deepEqual(env.inner.rec.lastSessionCreate, {
+      cwd: env.inner.childRoot,
+      workspaceId: 'ws-2',
+    });
+    const sessions = await rpcJson(gw, session, apiReq('session-list-1', '/api/session.list', {}));
+    assert.deepEqual(sessions.body.data.sessions, [createdSession.body.data.session]);
+    const localSessions = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/session.list', {
+      method: 'POST',
+      json: {},
+    });
+    assert.deepEqual(localSessions.json.data.sessions, [createdSession.body.data.session]);
+
+    const forwarded = env.inner.rec.requests
+      .filter((item) => item.path === '/api/workspace.list' && item.origin === `http://127.0.0.1:${env.inner.port}`)
+      .at(-1);
+    assert.ok(forwarded, 'remote workspace.list was forwarded with the rewritten Origin');
+    assert.equal(forwarded.host, `127.0.0.1:${env.inner.port}`);
+    assert.equal(forwarded.origin, `http://127.0.0.1:${env.inner.port}`);
+    assert.equal(forwarded.secFetchSite, 'cross-site');
+  });
+
+  test('inner non-2xx business errors remain structured inside the AEAD response', async () => {
+    const result = await rpcJson(gw, session, apiReq('business-error-1', '/api/business-error', {}));
+    assert.equal(result.outerStatus, 200);
+    assert.equal(result.status, 409);
+    assert.deepEqual(result.body, {
+      ok: false,
+      error: { code: 'workspace.conflict', message: 'already registered' },
+    });
+  });
+
   test('unknown sessionId -> 401; same-seq replay -> 409', async () => {
     // Unknown session (random 16B id): the session table misses -> 401.
     const bogus = await core.encodeFrame(
@@ -832,6 +1126,44 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
       assert.equal(p.text, true);
       const text = td.decode(core.unb64(p.data));
       assert.match(text, /hello from inner/);
+      const next = await nextWsPayload(ws, s);
+      assert.ok(next && next.t === 'evt', 'incremental event arrives after the baseline');
+      assert.match(td.decode(core.unb64(next.data)), /incremental change/);
+      const innerWs = env.inner.rec.wsHeaders.at(-1);
+      assert.equal(innerWs.host, `127.0.0.1:${env.inner.port}`);
+    } finally {
+      ws.destroy();
+    }
+  });
+
+  test('WS events.host carries the inner event path and trust headers through the AEAD carrier', async () => {
+    const lg = await login(gw, env.token);
+    const s = await sessionFromLogin(lg);
+    const ws = connectWs(env.gwPort, '/api/rpc', {
+      Origin: 'https://remote.example',
+      'Sec-Fetch-Site': 'cross-site',
+    });
+    try {
+      const hs = await raceTimeout(ws.handshake, 4000);
+      assert.ok(hs && hs.status.startsWith('HTTP/1.1 101'));
+      const connect = await core.encodeFrame(
+        s.c2sKey,
+        s.sessionId,
+        core.DIR_C2S,
+        s.seq.take(),
+        core.jsonPayload(pingReq('ws-host-1', '/api/events.host')),
+      );
+      ws.sendBinary(Buffer.from(connect));
+      const first = await nextWsPayload(ws, s);
+      assert.ok(first && first.t === 'evt');
+      assert.match(td.decode(core.unb64(first.data)), /workspace changed/);
+      const second = await nextWsPayload(ws, s);
+      assert.ok(second && second.t === 'evt');
+      assert.match(td.decode(core.unb64(second.data)), /incremental change/);
+      assert.deepEqual(env.inner.rec.wsPaths.at(-1), '/api/events.host');
+      const innerWs = env.inner.rec.wsHeaders.at(-1);
+      assert.equal(innerWs.origin, `http://127.0.0.1:${env.inner.port}`);
+      assert.equal(innerWs.secFetchSite, 'cross-site');
     } finally {
       ws.destroy();
     }

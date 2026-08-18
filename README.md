@@ -38,6 +38,22 @@ dsh plugin --profile web add <上一步的 .tgz 路径>
 
 发布包的 `package.json` `exports` 必须包含 `./package.json`（同时保留 `./client`），供 DSH rc.6 的 client-modules 读取 `dsh.client` 声明。
 
+### 远程与本地 UI 一致性
+
+远程访问不会启动第二个 DSH，也不会复制 Workspace 或宿主文件系统。必须让本地 UI 和网关运行在同一个 `dsh --profile web` 进程、同一个 `DSH_HOME`、同一个启动工作目录和同一个 Workspace Registry 上；内层 `webServer` 继续绑定 `127.0.0.1`。
+
+远程浏览器不能使用 Windows 原生目录选择器。若需要远程添加 Workspace，请在同一个 DSH `web` profile 中按 DSH rc.6 的 profile overlay 语法，将最终组合里的
+`@deepseek-ai/dsh-host-directory-picker-auto` **替换**为成对的：
+
+```text
+@deepseek-ai/dsh-host-directory-picker-browse
+@deepseek-ai/dsh-client-ui-directory-picker-browse
+```
+
+不要只添加 Client 包或只添加 Host 包。修改后用 `dsh --profile web --dump-config` 确认 auto picker 已消失，browse 的 Host/Client 包、`dsh-workspace` 和 `dsh-host-apiproxy` 均仍在最终组合中。本项目不提供任意路径文件读取接口；Workspace、目录浏览、Settings、Credentials 和 Session 始终通过 DSH 自己的 `/api/<method>`，加密模式下由 `/api/rpc` AEAD 承载。
+
+需要文件系统能力的 Agent Session 应使用包含 DSH Host 文件工具的 standard 或 code preset，并确认其 cwd、Windows ACL、sandbox 和权限 preset 指向同一个宿主工作目录。远程浏览器的 `process.cwd()` 不代表宿主机目录。
+
 也可用本地目录 / file: 依赖方式安装（`dsh plugin add` 支持任意包名）。之后：
 
 ```bash
@@ -199,7 +215,7 @@ v9 加密后端落地后的本机实测（`node scripts/bench.mjs` 一键复现�
 
 ```bash
 npm run build       # tsc 编译 + 拷贝 web 资源 + 构建客户端/登录页/KDF worker bundle（esbuild）
-npm test            # 135 个用例：协议 / 引擎双引擎一致性 / 登录 / 限流 / 会话 / 安全加固 / crypto:off / 热重载 / 端到端
+npm test            # 全部用例：协议 / 双引擎一致性 / 登录 / 限流 / 会话 / 安全加固 / API parity / 端到端
 npm run test:protocol   # 仅协议用例
 ```
 

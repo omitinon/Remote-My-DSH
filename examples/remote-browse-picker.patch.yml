@@ -1,0 +1,20 @@
+# DSH web profile overlay for an instance that is reachable through the
+# remote gateway. The inner web server stays loopback-only by design, which
+# makes dsh-host-directory-picker-auto choose the Windows native dialog.
+# A remote browser cannot operate that host-local dialog, so pin the paired
+# in-app browse implementation instead.
+
+# Stop auto before adding the fixed pair; otherwise it dynamically mounts the
+# native host/client pair in addition to these entries.
+- id: directory-picker
+  name: '@deepseek-ai/dsh-host-directory-picker-auto'
+  disabled: true
+
+# The two sides are intentionally separate rows: the Host package exposes the
+# bounded filesystem listing capability, and the Client package supplies the
+# matching browser dialog. Neither is a general filesystem HTTP endpoint.
+- insert:
+    - id: remote-directory-picker-browse-host
+      name: '@deepseek-ai/dsh-host-directory-picker-browse'
+    - id: remote-directory-picker-browse-client
+      name: '@deepseek-ai/dsh-client-ui-directory-picker-browse'

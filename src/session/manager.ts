@@ -13,6 +13,7 @@ import type { Audit } from '../auth/audit.js';
 import type { VerifierStore } from '../auth/verifier.js';
 import type { SessionPolicy } from '../config.js';
 
+const SESSION_ZERO_DURATION_MS = 30_000;
 const ROTATE_INTERVAL_MS = 24 * 60 * 60 * 1000; // server-initiated rotation every 24h
 const KEY_GRACE_MS = 5 * 60 * 1000; // in-flight frames tolerated after rotation
 const SWEEP_INTERVAL_MS = 30_000;
@@ -37,11 +38,18 @@ export interface Session {
   /** dsh_remote_session cookie value; guidance marker in crypto:on, identity in crypto:off. */
   cookieValue: string | null;
   createdAt: number;
+  /** Current disconnect grace deadline. Online sessions are protected by connections. */
   expiresAt: number;
+  /** Number of currently attached outer WS connections (including child tabs). */
+  connectionCount: number;
+  /** Connection ids directly owned by this session (ancestors track the count only). */
+  connectionIds: Set<string>;
   rotateAt: number;
   parentId: string | null;
   /** Old c2s key kept within the grace window after rotation. */
   oldC2s: { key: Uint8Array; until: number } | null;
+  /** Stable parent object; survives parent session-id rotation and enables kill cascades. */
+  parentSession: Session | null;
 }
 
 export interface SessionManagerOptions {
@@ -62,6 +70,8 @@ export class SessionManager {
   private aliases = new Map<string, { session: Session; until: number }>();
   /** cookieValue -> idB64 (findByCookie index; crypto:off data-plane identity). */
   private cookieIndex = new Map<string, string>();
+  /** Connection id -> owning session. The id is shared by all ancestors in the parent chain. */
+  private connectionOwners = new Map<string, Session>();
   private opts: SessionManagerOptions;
   private sweeper: NodeJS.Timeout;
   private fpTimer: NodeJS.Timeout;
@@ -95,6 +105,7 @@ export class SessionManager {
       };
     }
     const now = Date.now();
+    const parentSession = opts2.parentId ? this.get(opts2.parentId) ?? null : null;
     const session: Session = {
       id,
       idB64,
@@ -104,10 +115,16 @@ export class SessionManager {
       s2cSeq: new SeqState(),
       cookieValue: opts2.cookieValue ?? null,
       createdAt: now,
-      expiresAt: now + this.opts.policy.durationMs,
+      // A newly-created session gets the configured disconnect grace while the
+      // login/resume HTTP handshake establishes its first Browser connection.
+      // Once attached, the connection count—not this deadline—keeps it online.
+      expiresAt: now + (this.opts.policy.fixed ? this.opts.policy.durationMs : this.sessionGraceMs()),
+      connectionCount: 0,
+      connectionIds: new Set(),
       rotateAt: now + ROTATE_INTERVAL_MS,
-      parentId: opts2.parentId ?? null,
+      parentId: parentSession?.idB64 ?? opts2.parentId ?? null,
       oldC2s: null,
+      parentSession,
     };
     // Capacity bound (M3): evict the oldest session first so a resume/tab
     // flood can never grow the in-memory table (and cookie index) unboundedly.
@@ -138,18 +155,22 @@ export class SessionManager {
   /** Lookup by session id, also resolving old ids inside the rotation grace. */
   get(idB64: string): Session | undefined {
     const s = this.sessions.get(idB64);
-    if (s) return s;
+    if (s) return this.isLive(s) ? s : undefined;
     const a = this.aliases.get(idB64);
-    if (a && a.until > Date.now()) return a.session;
+    if (a && a.until > Date.now() && this.isLive(a.session)) return a.session;
     if (a) this.aliases.delete(idB64);
     return undefined;
+  }
+
+  private isLive(session: Session): boolean {
+    return session.connectionCount > 0 || session.expiresAt > Date.now();
   }
 
   /** Locate a session by its cookie value (crypto:off data plane identity). */
   findByCookie(value: string): Session | undefined {
     const id = this.cookieIndex.get(value);
     if (!id) return undefined;
-    return this.sessions.get(id);
+    return this.get(id);
   }
 
   // --- data-plane helpers (v8) --------------------------------------------
@@ -167,12 +188,76 @@ export class SessionManager {
     return this.sessions.size;
   }
 
+  /**
+   * Register one outer WS connection after its AEAD connect frame is accepted.
+   * The id is global to the manager, so one outer socket cannot be attached
+   * twice. A missing id gets an opaque generated id and can be released by
+   * calling detachConnection(sessionId) (which removes one attached id).
+   *
+   * Child sessions propagate the same online connection through every parent.
+   * This prevents an active resumed tab from allowing its otherwise idle main
+   * session to be swept and killed underneath it.
+   */
+  attachConnection(idB64: string, connectionId?: string): boolean {
+    const session = this.get(idB64);
+    const now = Date.now();
+    if (!session || (session.connectionCount === 0 && session.expiresAt <= now)) return false;
+    const id = connectionId ?? `${session.idB64}:${core.b64(core.randomBytes(16))}`;
+    const owner = this.connectionOwners.get(id);
+    if (owner) return owner === session && session.connectionIds.has(id);
+    this.connectionOwners.set(id, session);
+    for (let current: Session | null = session; current; current = current.parentSession) {
+      current.connectionIds.add(id);
+      current.connectionCount += 1;
+    }
+    return true;
+  }
+
+  /**
+   * Release one attached connection. It is deliberately idempotent: duplicate
+   * close/error/inner-end paths simply return false after the first release.
+   * Omitting connectionId releases one connection belonging to the target (or
+   * one of its child sessions), which keeps the optional API ergonomic in tests.
+   */
+  detachConnection(idB64: string, connectionId?: string): boolean {
+    const target = this.get(idB64);
+    if (!target) return false;
+    let id = connectionId;
+    if (id === undefined) id = target.connectionIds.values().next().value as string | undefined;
+    if (!id || !target.connectionIds.has(id)) return false;
+    const owner = this.connectionOwners.get(id);
+    if (!owner) return false;
+    const now = Date.now();
+    this.connectionOwners.delete(id);
+    for (let current: Session | null = owner; current; current = current.parentSession) {
+      if (!current.connectionIds.delete(id)) continue;
+      current.connectionCount = Math.max(0, current.connectionCount - 1);
+      if (current.connectionCount === 0) current.expiresAt = now + this.sessionGraceMs();
+    }
+    return true;
+  }
+
   /** Kill a session and every child (resume) session bound to it. */
   kill(idB64: string): boolean {
     const s = this.sessions.get(idB64);
     if (!s) return false;
-    for (const [id, child] of this.sessions) {
-      if (child.parentId === idB64) this.kill(id);
+    // Use the stable parent object rather than parentId: rotation changes the
+    // id string, while child sessions must remain kill-cascaded.
+    for (const child of [...this.sessions.values()]) {
+      if (child.parentSession === s) this.kill(child.idB64);
+    }
+    // Drop all attached connections before nulling keys. This also removes the
+    // ids from surviving ancestors when a child is killed independently.
+    for (const connectionId of [...s.connectionIds]) {
+      const owner = this.connectionOwners.get(connectionId);
+      if (owner) {
+        this.connectionOwners.delete(connectionId);
+        for (let current: Session | null = owner; current; current = current.parentSession) {
+          if (current.connectionIds.delete(connectionId)) {
+            current.connectionCount = Math.max(0, current.connectionCount - 1);
+          }
+        }
+      }
     }
     // m2: rotation aliases resolve by object reference — an old id inside its
     // 5-minute grace would otherwise still return this (now dead) session via
@@ -184,10 +269,13 @@ export class SessionManager {
     this.sessions.delete(idB64);
     this.aliases.delete(idB64);
     if (s.cookieValue) this.cookieIndex.delete(s.cookieValue);
+    s.connectionIds.clear();
+    s.connectionCount = 0;
     s.dirKeys = null;
     s.oldC2s = null;
     s.ksBytes = null;
     s.cookieValue = null;
+    s.parentSession = null;
     return true;
   }
 
@@ -196,6 +284,10 @@ export class SessionManager {
       this.kill(id);
       this.opts.audit.audit('info', 'session-close', { sessionId: id, reason });
     }
+  }
+
+  private sessionGraceMs(): number {
+    return this.opts.policy.durationMs === 0 ? SESSION_ZERO_DURATION_MS : this.opts.policy.durationMs;
   }
 
   /** Receiver-side seq gate; 'stale'|'dup'|'ahead' -> drop the connection (v6). */
@@ -220,11 +312,15 @@ export class SessionManager {
    * the "disconnect > 2h clears the session" semantics intact.
    */
   touch(idB64: string): boolean {
-    const s = this.sessions.get(idB64);
+    const s = this.get(idB64);
     if (!s) return false;
     if (this.opts.policy.fixed === true) return false;
+    // A connected session is protected by its connection count. Do not make
+    // touch the mechanism that keeps it alive or reject it because the stale
+    // disconnect deadline has passed while the socket remains open.
+    if (s.connectionCount > 0) return true;
     if (s.expiresAt <= Date.now()) return false;
-    s.expiresAt = Date.now() + this.opts.policy.durationMs;
+    s.expiresAt = Date.now() + this.sessionGraceMs();
     return true;
   }
 
@@ -337,6 +433,11 @@ export class SessionManager {
   private sweep(): void {
     const now = Date.now();
     for (const [id, s] of [...this.sessions]) {
+      // An attached outer WS is the authoritative online signal. Its lifetime
+      // is not extended by touch or a heartbeat; only the final detach starts
+      // the grace deadline. Parent sessions inherit child connections, so this
+      // also keeps a main session alive while a resumed tab is connected.
+      if (s.connectionCount > 0) continue;
       if (s.expiresAt <= now) {
         this.kill(id);
         this.opts.audit.audit('info', 'session-close', { sessionId: id, reason: 'expired' });
@@ -379,5 +480,6 @@ export class SessionManager {
     this.sessions.clear();
     this.aliases.clear();
     this.cookieIndex.clear();
+    this.connectionOwners.clear();
   }
 }

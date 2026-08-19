@@ -2,6 +2,27 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：Browser 在线会话与远程访问面板 UI 优化（2026-08-19）｜✅ 已同步
+
+#### Changed
+
+- `src/config.ts`：session 支持设置页使用的简洁 `数字+s/m/h` 格式，0 值统一按 30 秒兜底；旧 `browser+<dur>` / `fixed:<dur>` 配置继续读取，并统一解析为 Browser 在线策略。
+- `src/session/manager.ts`：增加 WS 在线连接计数、父子会话连接继承、幂等 attach/detach 和断线宽限窗口；连接打开时不因 TTL 到期清理，最后一条连接关闭后才开始保留时间倒计时。
+- `src/server/ws-proxy.ts`、`src/server/proxy.ts`：加密 WS 与 `crypto:off` WS 隧道均接入连接生命周期，所有关闭、升级失败和背压终止路径释放连接。
+- `src/client/panel.ts`：session 设置改为只编辑 `60s` / `30m` / `1h` 形式并提交兼容的 `browser+<dur>`；原生下拉替换为支持键盘、Escape、外部点击和 ARIA 的主题化菜单。
+- `src/client/i18n.ts`、`src/client/panel.css`：同步中英文 Browser 在线/断线保留/0 值兜底说明，重做设置页卡片层次、表单响应式布局、输入框和下拉菜单视觉。
+- `tests/config.test.js`、`tests/session.test.js`：覆盖新时长格式、单位上限、0→30 秒、旧配置兼容、多连接和父子会话生命周期。
+- 活跃文档同步目标为 `README.md`、`PROJECT.md`、`PLAN.md`、`examples/` 与 `AGENTS.md` 批次索引；本批次已统一整理同步，归档历史不改。
+
+#### Verification
+
+- `npm test`：215/215（15 套件）通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：后端会话生命周期与前端面板编码 Agent，主 Agent 复核。）
+
 ### 本批次：会话策略与设置页文案对齐（2026-08-19）｜✅ 已同步
 
 #### Changed

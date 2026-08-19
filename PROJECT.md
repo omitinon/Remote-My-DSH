@@ -49,7 +49,7 @@
 - **客户端维护性**：客户端包装层已完成一次去冗余重构：请求元数据组装、设置面板刷新请求、安装作用域配置缓存和 WebSocket 终止清理逻辑分别集中到对应辅助实现；保持原有请求重建、取消保护、配置快照、协议/事件顺序和 crypto fail-closed 语义不变。
 - **认证**：挑战-应答 + ECDHE 前向保密；默认随机 32B token（可自定义口令），验证器由 PBKDF2 派生密钥 + pepper 加密保护、分离存放；登录 proof 不携带 token（token 明文落盘于受限 `gateway.yml`）。
 - **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble / 网关 node:crypto）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。
-- **会话**：默认 `browser+2h` 滑动续期（数据帧驱动 `touch()`、无心跳帧），`fixed:<dur>` 固定到期不滑动；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
+- **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
 - **配置与运行数据**：`crypto: auto` 仅在 `tls: <真实证书路径>` 于网关终结时让位；`allowIps`（IPv4/IPv6 精确地址与 CIDR）与 `knownProxy`（XFF 信任）可配；审计 JSONL 按 10MiB×3 轮转，不记录 token/proof/密文。
 - **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `dsh-remote` CLI 共用 `gateway.yml`，行为一致。
 - **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）。
@@ -109,7 +109,7 @@ DSH Cordis host
 | `tls` | `'off'`（`auto` 自签 / 证书路径） |
 | `crypto` | `'auto'`（`on` / `off`，默认保持数据面加密） |
 | `token` | `'auto'`（随机 32B / 自定义口令） |
-| `session` | `'browser+2h'`（`browser+` 滑动续期 / `fixed:<dur>` 固定到期） |
+| `session` | `'browser+2h'`（Browser 在线：简洁时长 `60s`/`30m`/`1h`，0 值按 30s 兜底；旧 `browser+`/`fixed:` 前缀兼容读取） |
 | `refresh` | `'12h'`（“记住此设备”的免登录恢复凭据；`once` 一次成功使用后失效） |
 | `tokenLifetime` | `'permanent'`（`once` / 时长档自动轮换，上架前人工切 `12h`） |
 | `padding` | `'off'`（`4k` / `16k`） |

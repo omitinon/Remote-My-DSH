@@ -117,13 +117,22 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 211/211，15 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 215/215，15 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾的三笔提交——**提交3（代码拆分批次，本次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
+当前索引覆盖本次收尾的已提交批次——**提交4（Browser 在线会话 + 面板 UI，本次）**：`session` 简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+`/`fixed:` 前缀兼容读取并统一 Browser 在线语义；`src/session/manager.ts` WS 连接数保护（父子会话共享、幂等 attach/detach、断线宽限窗口），加密/明文 WS 全接入连接生命周期；`src/client/panel.ts` session 只编辑时长并提交 `browser+<dur>`，原生下拉替换为主题化 ARIA 菜单；`npm test` 215/215 全绿。**提交3（代码拆分批次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
 
-- **提交3 · 代码拆分批次（本次）**：
+- **提交4 · Browser 在线会话 + 面板 UI（本次，2026-08-19）**：
+  - `src/config.ts`：`session` 支持设置面板简洁 `数字+s/m/h` 格式，0 值统一按 30 秒兜底；旧 `browser+<dur>` / `fixed:<dur>` 继续读取并统一解析为 Browser 在线策略（`fixed:` 不再固定到期）。
+  - `src/session/manager.ts`：WS 在线连接计数、父子会话连接继承、幂等 attach/detach 和断线宽限窗口；连接打开时不因 TTL 到期清理，最后一条连接关闭后才开始保留时间倒计时。
+  - `src/server/ws-proxy.ts`、`src/server/proxy.ts`：加密 WS 与 `crypto:off` WS 隧道均接入连接生命周期，所有关闭、升级失败和背压终止路径释放连接。
+  - `src/client/panel.ts`：session 设置改为只编辑 `60s` / `30m` / `1h` 形式并提交兼容的 `browser+<dur>`；原生下拉替换为支持键盘、Escape、外部点击和 ARIA 的主题化菜单。
+  - `src/client/i18n.ts`、`src/client/panel.css`：同步中英文 Browser 在线/断线保留/0 值兜底说明，重做设置页卡片层次、表单响应式布局、输入框和下拉菜单视觉。
+  - `tests/config.test.js`、`tests/session.test.js`：覆盖新时长格式、单位上限、0→30 秒、旧配置兼容、多连接和父子会话生命周期。
+  - 全量 `npm test` **215/215**（15 套件）+ `npm run test:protocol` 35/35 + `npm run build` + `npm run pack:smoke`（84 文件）通过。
+- **会话策略与设置页文案对齐（2026-08-19）**：设置面板明确 `session` 的 `browser+2h` 活动续期/断线两小时恢复与 `fixed` 固定到期，并明确 `refresh`（“记住此设备”）恢复凭据的有效期与 `once` 一次成功使用后失效；配置字段、API payload 和后端策略不变。`npm test` 211/211、`npm run test:protocol` 35/35、`npm run build`、`npm run pack:smoke`（84 文件）通过。
+- **提交3 · 代码拆分批次**：
   - 批次 A（拆分方案.md §3）：`src/client/transport.ts` 五拆——新增 `idb.ts` / `session-state.ts` / `frame-io.ts` / `fetch-wrapper.ts` / `ws-wrapper.ts`，transport 薄壳化（1779 → 412 行，公开导出面 5 符号 esbuild 实测不变）；`src/client/index.ts` 三拆——新增 `i18n.ts` / `panel.ts`（821 行逐字守恒）；`src/server/allowips.ts` 提取（14 个单测）；`tests/integration.test.js`（1955 行）按 7 个 describe 拆为 `tests/integration/` 7 个 test 文件 + `helpers.js` 公共夹具。
   - 批次 B1（拆分方案.md §4 B1）：`src/server/proxy.ts` 四拆——新增 `proxy-util.ts` / `rpc-proxy.ts` / `ws-proxy.ts`，proxy 薄壳化（1050 → 350 行）；45 个搬移声明块与 HEAD 逐字一致，依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环。
   - 批次 B2（拆分方案.md §4 B2）：`src/index.ts` 拆 listener + settings-api——新增 `src/server/listener.ts`（热重载先关后绑 + 失败回滚）/ `settings-api.ts`（6 端点），index 薄壳化（1083 → 669 行）；导出面（name/inject/apply + default）不变。

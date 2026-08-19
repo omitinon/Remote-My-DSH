@@ -58,7 +58,7 @@ export async function confirmConnectFrame(
   return { ok: true, session, realPath: p.path };
 }
 
-/** After confirmation, open the inner upgrade and pump evt frames down. */
+/** After confirmation, register the outer WS, open the inner upgrade, and pump evt frames down. */
 export async function startEventPump(
   innerCtx: ProxyContext,
   outer: WsEndpoint,
@@ -66,6 +66,54 @@ export async function startEventPump(
   session: Session,
   realPath: string,
 ): Promise<void> {
+  const connectionId = `ws-${Date.now().toString(36)}-${core.b64(core.randomBytes(16))}`;
+  const eventQueue: { data: Buffer; opcode: number }[] = [];
+  let eventQueueBytes = 0;
+  let pumping = false;
+  let innerEnded = false;
+  let stopped = false;
+  let attached = false;
+  let released = false;
+  let innerSocket: import('node:stream').Duplex | null = null;
+  let innerEp: WsEndpoint | null = null;
+
+  // Every teardown path converges here. Session ids can rotate while this
+  // socket is alive, so use the Session object's current id at release time.
+  const releaseConnection = (): void => {
+    if (!attached || released) return;
+    released = true;
+    innerCtx.sessions.detachConnection(session.idB64, connectionId);
+  };
+
+  // Install these guards before the inner upgrade: the peer may close while
+  // openClientWebSocket is still waiting for the loopback server.
+  outer.onClose(() => {
+    stopped = true;
+    eventQueue.length = 0;
+    eventQueueBytes = 0;
+    releaseConnection();
+    if (innerEp) innerEp.destroy();
+    else innerSocket?.destroy();
+  });
+  // Downlink-only carrier (matches the host's close(1008) rule), including the
+  // short window while the inner upgrade is in flight.
+  outer.onMessage(() => {
+    if (stopped) return;
+    stopped = true;
+    eventQueue.length = 0;
+    eventQueueBytes = 0;
+    releaseConnection();
+    outer.close(1008);
+  });
+
+  if (outer.isClosed || stopped) return;
+  attached = innerCtx.sessions.attachConnection(session.idB64, connectionId);
+  if (!attached) {
+    stopped = true;
+    outer.close(1008);
+    return;
+  }
+
   let inner;
   try {
     inner = await openClientWebSocket({
@@ -73,17 +121,20 @@ export async function startEventPump(
       path: realPath,
       headers: innerUpgradeHeaders(req, innerCtx.innerPort),
     });
+    innerSocket = inner.socket;
+    if (stopped || outer.isClosed) {
+      inner.socket.destroy();
+      releaseConnection();
+      return;
+    }
   } catch {
+    releaseConnection();
     innerCtx.audit?.audit('warn', 'upgrade-reject', { path: realPath, reason: 'inner-upgrade' });
-    outer.close(1008);
+    if (!outer.isClosed) outer.close(1008);
     return;
   }
-  const innerEp = new WsEndpoint(inner.socket, true, inner.head);
-  const eventQueue: { data: Buffer; opcode: number }[] = [];
-  let eventQueueBytes = 0;
-  let pumping = false;
-  let innerEnded = false;
-  let stopped = false;
+
+  innerEp = new WsEndpoint(inner.socket, true, inner.head);
 
   const stopForBackpressure = (): void => {
     if (stopped) return;
@@ -94,7 +145,8 @@ export async function startEventPump(
       path: realPath,
       reason: 'event-backpressure',
     });
-    innerEp.destroy();
+    innerEp?.destroy();
+    releaseConnection();
     outer.close(1013);
   };
 
@@ -105,7 +157,7 @@ export async function startEventPump(
       while (!stopped && !outer.isClosed && eventQueue.length > 0) {
         const msg = eventQueue.shift()!;
         eventQueueBytes -= msg.data.length;
-        if (eventQueue.length <= EVENT_QUEUE_RESUME_FRAMES) innerEp.resumeInput();
+        if (eventQueue.length <= EVENT_QUEUE_RESUME_FRAMES) innerEp?.resumeInput();
         await sendWsEvent(innerCtx, outer, session, msg);
       }
     } finally {
@@ -113,22 +165,14 @@ export async function startEventPump(
       if (innerEnded && eventQueue.length === 0 && !stopped && !outer.isClosed) {
         stopped = true;
         await sendWsClose(innerCtx, outer, session);
+        releaseConnection();
         outer.close(1000);
+      } else if (stopped || outer.isClosed) {
+        releaseConnection();
       }
     }
   };
 
-  // Downlink-only carrier (matches the host's close(1008) rule).
-  outer.onMessage(() => {
-    stopped = true;
-    eventQueue.length = 0;
-    outer.close(1008);
-  });
-  outer.onClose(() => {
-    stopped = true;
-    eventQueue.length = 0;
-    inner.socket.destroy();
-  });
   innerEp.onMessage((msg) => {
     if (stopped || outer.isClosed) return;
     const nextBytes = eventQueueBytes + msg.data.length;
@@ -138,13 +182,18 @@ export async function startEventPump(
     }
     eventQueue.push(msg);
     eventQueueBytes = nextBytes;
-    if (eventQueue.length >= EVENT_QUEUE_PAUSE_FRAMES) innerEp.pauseInput();
+    if (eventQueue.length >= EVENT_QUEUE_PAUSE_FRAMES) innerEp?.pauseInput();
     void pumpEvents();
   });
   innerEp.onClose(() => {
     innerEnded = true;
     void pumpEvents();
   });
+  // A loopback peer can close between the handshake and listener registration.
+  if (innerEp.isClosed) {
+    innerEnded = true;
+    void pumpEvents();
+  }
 }
 
 /** Re-encrypt one inner WS message as an 'evt' frame on the outer socket. */

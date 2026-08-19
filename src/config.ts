@@ -33,7 +33,7 @@ export interface GatewayConfig {
   crypto: 'auto' | 'on' | 'off';
   /** 'auto' (random 32B on first start) | custom passphrase. */
   token: string;
-  /** 'browser+2h' | 'fixed:8h' — session lifetime policy (browser mode slides). */
+  /** '60s' | '30m' | '1h' — browser-online session grace policy; legacy browser+/fixed: forms remain readable. */
   session: string;
   /** 'off' | '4k' | '16k' frame padding. */
   padding: 'off' | '4k' | '16k';
@@ -120,9 +120,10 @@ export function validateConfig(cfg: GatewayConfig): void {
   if (cfg.tls !== 'off' && cfg.tls !== 'auto' && !cfg.tls.trim()) {
     throw new Error('gateway: tls must be "off", "auto", or a certificate file path');
   }
-  if (!/^browser\+(\d+[hdms])$/.test(cfg.session) && !/^fixed:(\d+[hdms])$/.test(cfg.session)) {
-    throw new Error('gateway: session must be "browser+<dur>" or "fixed:<dur>" (e.g. browser+12h, fixed:8h)');
-  }
+  // Session accepts the panel's concise duration (60s/30m/1h) and the two
+  // legacy gateway.yml forms. parseSessionPolicy is the single source of truth
+  // so validation and runtime cannot drift apart.
+  parseSessionPolicy(cfg.session);
   if (!(REFRESH_POLICIES as readonly string[]).includes(cfg.refresh)) {
     throw new Error(
       'gateway: refresh must be one of ' +
@@ -221,20 +222,55 @@ export function paddingBytes(cfg: GatewayConfig): number {
   return 0;
 }
 
+/** Zero session duration (including `0s`) is normalised to a short 30s grace. */
+export const SESSION_ZERO_DURATION_MS = 30_000;
+/** Backward-compatible exported name for callers that used the old floor term. */
+export const SESSION_MIN_DURATION_MS = SESSION_ZERO_DURATION_MS;
+/** Units accepted by the settings panel's concise session value. */
+export const SESSION_DURATION_UNITS = {
+  s: 1_000,
+  m: 60_000,
+  h: 3_600_000,
+} as const;
+
 export interface SessionPolicy {
-  /** fixed: true = fixed duration; false = browser session + grace. */
+  /**
+   * Kept for callers that construct policies directly. Config values are
+   * always normalised to the Browser online strategy, including legacy fixed:.
+   */
   fixed: boolean;
-  /** Duration in ms (grace for browser mode, total for fixed mode). */
+  /** Browser disconnect grace in ms. A configured zero is normalised to 30s. */
   durationMs: number;
 }
 
+/** Parse the concise panel duration (`60s`, `30m`, `1h`). */
+export function parseSessionDuration(s: string): number {
+  if (s === '0') return SESSION_MIN_DURATION_MS;
+  const m = /^(\d+)([smh])$/.exec(s);
+  if (!m) throw new Error(`gateway: bad session duration "${s}" (use <number>s, <number>m, or <number>h)`);
+  const amount = Number(m[1]);
+  const durationMs = amount * SESSION_DURATION_UNITS[m[2] as keyof typeof SESSION_DURATION_UNITS];
+  if (!Number.isSafeInteger(durationMs)) throw new Error(`gateway: session duration is too large "${s}"`);
+  return durationMs === 0 ? SESSION_ZERO_DURATION_MS : durationMs;
+}
+
+/**
+ * Parse the session value used by gateway.yml and the settings panel.
+ * Concise values are Browser online policies; browser+ and fixed: are retained
+ * for old files. Session units are intentionally limited to s/m/h, with h the
+ * largest unit; `fixed:` is deliberately normalised to Browser online semantics.
+ */
 export function parseSessionPolicy(s: string): SessionPolicy {
-  const fixed = s.startsWith('fixed:');
-  const body = fixed ? s.slice(6) : s.slice(8);
-  const m = /^(\d+)([hdms])$/.exec(body);
-  if (!m) throw new Error(`gateway: bad session policy "${s}"`);
-  const mult = { h: 3600_000, d: 86400_000, m: 60_000, s: 1000 }[m[2]]!;
-  return { fixed, durationMs: Number(m[1]) * mult };
+  const legacyBrowser = s.startsWith('browser+');
+  const legacyFixed = s.startsWith('fixed:');
+  const body = legacyBrowser ? s.slice(8) : legacyFixed ? s.slice(6) : s;
+  if ((legacyBrowser || legacyFixed) && /^\d+d$/.test(body)) {
+    const amount = Number(body.slice(0, -1));
+    const durationMs = amount * 86_400_000;
+    if (!Number.isSafeInteger(durationMs)) throw new Error(`gateway: session duration is too large "${s}"`);
+    return { fixed: false, durationMs: durationMs === 0 ? SESSION_ZERO_DURATION_MS : durationMs };
+  }
+  return { fixed: false, durationMs: parseSessionDuration(body) };
 }
 
 /** Refresh-credential lifetime policies (cfg.refresh, REMOTE_AUTH_REFRESH_PLAN §3.2). */

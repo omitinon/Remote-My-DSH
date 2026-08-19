@@ -33,4 +33,4 @@ gateway:
     - 10.0.0.5        # ← 替换为中转服务器实际 IP（示例值，必须修改）
 
   # 其余字段（会话策略、端口、padding、allowIps 等）按需调整，默认即安全。
-  session: browser+2h        # 默认：浏览器使用期 + 2h 滑动续期
+  session: browser+2h        # 默认：Browser 在线，断开后保留 2h（简洁 60s/30m/1h，0 值按 30s 兜底）

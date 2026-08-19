@@ -15,6 +15,8 @@ import {
   cryptoEnabled,
   paddingBytes,
   parseSessionPolicy,
+  parseSessionDuration,
+  SESSION_ZERO_DURATION_MS,
   parseRefreshExp,
   parseTokenLifetimeExp,
   REFRESH_POLICIES,
@@ -71,13 +73,27 @@ test('parseConfig merges overrides and keeps controlPort optional', () => {
 // 2. session policy
 // ---------------------------------------------------------------------------
 
-test('session policy parser: explicit browser+2h default sample plus other durations', () => {
+test('session policy parser: concise values and legacy prefixes use Browser online semantics', () => {
+  assert.deepEqual(parseSessionPolicy('60s'), { fixed: false, durationMs: 60_000 });
+  assert.deepEqual(parseSessionPolicy('30m'), { fixed: false, durationMs: 1_800_000 });
+  assert.deepEqual(parseSessionPolicy('1h'), { fixed: false, durationMs: 3_600_000 });
   assert.deepEqual(parseSessionPolicy('browser+2h'), { fixed: false, durationMs: 7_200_000 });
   assert.deepEqual(parseSessionPolicy('browser+12h'), { fixed: false, durationMs: 43_200_000 });
-  assert.deepEqual(parseSessionPolicy('fixed:8h'), { fixed: true, durationMs: 28_800_000 });
-  assert.deepEqual(parseSessionPolicy('fixed:30m'), { fixed: true, durationMs: 1_800_000 });
-  assert.deepEqual(parseSessionPolicy('fixed:45s'), { fixed: true, durationMs: 45_000 });
-  assert.deepEqual(parseSessionPolicy('browser+1d'), { fixed: false, durationMs: 86_400_000 });
+  assert.deepEqual(parseSessionPolicy('fixed:8h'), { fixed: false, durationMs: 28_800_000 });
+  assert.deepEqual(parseSessionPolicy('fixed:30m'), { fixed: false, durationMs: 1_800_000 });
+  assert.deepEqual(parseSessionPolicy('fixed:45s'), { fixed: false, durationMs: 45_000 });
+});
+
+test('session duration: only s/m/h are accepted and zero maps to 30s', () => {
+  assert.equal(parseSessionDuration('0'), SESSION_ZERO_DURATION_MS);
+  assert.equal(parseSessionDuration('0s'), SESSION_ZERO_DURATION_MS);
+  assert.equal(parseSessionDuration('1s'), 1_000, 'positive short durations are not clamped');
+  assert.equal(parseSessionDuration('2s'), 2_000, 'positive short durations are not clamped');
+  assert.equal(parseSessionDuration('0m'), SESSION_ZERO_DURATION_MS);
+  assert.equal(parseSessionDuration('0h'), SESSION_ZERO_DURATION_MS);
+  for (const bad of ['', 'browser', 'fixed', '5x', '12', '1d', '1ms', '1w']) {
+    assert.throws(() => parseSessionDuration(bad), /session duration/);
+  }
 });
 
 test('session policy: malformed strings throw', () => {
@@ -87,7 +103,8 @@ test('session policy: malformed strings throw', () => {
   assert.throws(() => parseConfig({ session: 'bogus' }), /session/);
   assert.throws(() => parseConfig({ session: 'browser+12x' }), /session/);
   assert.doesNotThrow(() => parseConfig({ session: 'browser+1h' }));
-  assert.doesNotThrow(() => parseConfig({ session: 'fixed:1d' }));
+  assert.doesNotThrow(() => parseConfig({ session: 'fixed:1h' }));
+  assert.doesNotThrow(() => parseConfig({ session: '30m' }));
 });
 
 // ---------------------------------------------------------------------------

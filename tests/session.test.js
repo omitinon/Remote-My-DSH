@@ -1,37 +1,16 @@
-// SessionManager sliding-renewal unit tests (REMOTE_SESSION_TOKEN_POLICY_PLAN
-// §3.2/§4.2).
-//
-// Covers the server-side session lifecycle semantics introduced by the sliding
-// renewal model:
-//   - browser mode: create sets expiresAt = createdAt + durationMs; touch()
-//     slides the expiry forward by durationMs without touching rotateAt (the
-//     24h key-rotation timeline is independent).
-//   - fixed mode: touch() is a no-op (fixed sessions never slide).
-//   - expired-but-not-yet-swept sessions: touch() returns false and must NOT
-//     resurrect them (the ">2h disconnect clears the session" semantics).
-//   - unknown ids: touch() returns false.
-//   - the sweep path still reclaims expired sessions — verified by invoking the
-//     manager's sweep routine directly rather than waiting out the production
-//     30s sweeper interval (the interval cadence itself is a timer concern, not
-//     a behaviour contract; making it observable in a unit test would need a
-//     production change, which is out of scope).
-//
-// Each manager is constructed with the real 30s sweeper / verifier-watcher
-// intervals (unref'd, so the runner never hangs) and disposed explicitly.
+// SessionManager Browser-online lifecycle tests.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionManager } from '../lib/session/manager.js';
-import * as core from '../lib/protocol/core.js';
+import { SessionManager } from '../src/session/manager.ts';
+import * as core from '../src/protocol/core.js';
 
-const DURATION_MS = 43_200_000; // Explicit 12h duration used by these session semantics tests
+const DURATION_MS = 43_200_000;
 
 function sleep(ms) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-/** In-memory audit stub recording every audit() call (same shape as the real
- * Audit: audit(level, event, fields)). */
 function makeAudit() {
   const lines = [];
   return {
@@ -42,8 +21,6 @@ function makeAudit() {
   };
 }
 
-/** Minimal VerifierStore stand-in; the verifier-watcher only reads the file
- * fingerprint and never writes, so a constant promise is enough. */
 const fakeVerifier = {
   verifyFileFingerprint: async () => 'fp-unchanged',
 };
@@ -54,48 +31,77 @@ function makeManager(policy = { fixed: false, durationMs: DURATION_MS }) {
   return { m, audit };
 }
 
-// ---------------------------------------------------------------------------
-// browser mode (sliding)
-// ---------------------------------------------------------------------------
-
-test('browser mode: create sets expiresAt = createdAt + durationMs', async () => {
+test('browser mode: create starts with configured disconnect grace', async () => {
   const { m } = makeManager();
   try {
     const s = await m.create(core.randomSessionId(), null);
     assert.equal(s.expiresAt, s.createdAt + DURATION_MS);
+    assert.equal(s.connectionCount, 0);
     assert.equal(m.activeCount, 1);
   } finally {
     m.dispose();
   }
 });
 
-test('browser mode: touch slides expiresAt forward and leaves rotateAt alone', async () => {
+test('browser mode: attached connection keeps session online and touch does not drive expiry', async () => {
   const { m } = makeManager();
   try {
     const s = await m.create(core.randomSessionId(), null);
-    const expiresAtBefore = s.expiresAt;
-    const rotateAtBefore = s.rotateAt;
-    // Let real time pass so the pushed-forward deadline is strictly later.
-    await sleep(10);
-    assert.equal(m.touch(s.idB64), true, 'touch returns true for a live browser session');
-    assert.equal(s.rotateAt, rotateAtBefore, 'touch never touches the 24h rotation deadline');
-    // New expiry = touch-time + durationMs (clock granularity tolerant).
-    const remaining = s.expiresAt - Date.now();
-    assert.ok(remaining > DURATION_MS - 50 && remaining <= DURATION_MS, `expiry window reset (remaining ${remaining})`);
-    assert.ok(s.expiresAt > expiresAtBefore, 'expiry moved strictly forward');
-    // A second touch extends again — sliding, not pinning.
-    const afterFirst = s.expiresAt;
-    await sleep(10);
+    const connectionId = 'ws-test-1';
+    assert.equal(m.attachConnection(s.idB64, connectionId), true);
+    assert.equal(m.attachConnection(s.idB64, connectionId), true, 'duplicate attach is idempotent');
+    assert.equal(s.connectionCount, 1);
+    s.expiresAt = Date.now() - 1;
+    assert.equal(m.get(s.idB64), s, 'an online session remains live after its stale deadline');
     assert.equal(m.touch(s.idB64), true);
-    assert.ok(s.expiresAt > afterFirst, 'repeated touch keeps sliding');
+    assert.equal(s.expiresAt, Date.now() - 1, 'touch does not rewrite online expiry');
+    m['sweep']();
+    assert.equal(m.activeCount, 1, 'sweep protects an attached session');
+    assert.equal(m.detachConnection(s.idB64, connectionId), true);
+    assert.equal(m.detachConnection(s.idB64, connectionId), false, 'duplicate detach is idempotent');
+    assert.equal(s.connectionCount, 0);
+    assert.ok(s.expiresAt > Date.now(), 'final detach starts a new grace window');
   } finally {
     m.dispose();
   }
 });
 
-// ---------------------------------------------------------------------------
-// fixed mode
-// ---------------------------------------------------------------------------
+test('browser mode: multiple connections require the final detach', async () => {
+  const { m } = makeManager();
+  try {
+    const s = await m.create(core.randomSessionId(), null);
+    assert.equal(m.attachConnection(s.idB64, 'ws-a'), true);
+    assert.equal(m.attachConnection(s.idB64, 'ws-b'), true);
+    assert.equal(s.connectionCount, 2);
+    assert.equal(m.detachConnection(s.idB64, 'ws-a'), true);
+    assert.equal(s.connectionCount, 1);
+    assert.equal(m.get(s.idB64), s);
+    assert.equal(m.detachConnection(s.idB64, 'ws-b'), true);
+    assert.equal(s.connectionCount, 0);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('resumed child connection keeps its parent online', async () => {
+  const { m } = makeManager();
+  try {
+    const parent = await m.create(core.randomSessionId(), null);
+    const child = await m.create(core.randomSessionId(), null, { parentId: parent.idB64 });
+    assert.equal(m.attachConnection(child.idB64, 'ws-child'), true);
+    assert.equal(parent.connectionCount, 1);
+    assert.equal(child.connectionCount, 1);
+    parent.expiresAt = Date.now() - 1;
+    m['sweep']();
+    assert.equal(m.get(parent.idB64), parent);
+    assert.equal(m.get(child.idB64), child);
+    assert.equal(m.detachConnection(child.idB64, 'ws-child'), true);
+    assert.equal(parent.connectionCount, 0);
+    assert.equal(child.connectionCount, 0);
+  } finally {
+    m.dispose();
+  }
+});
 
 test('fixed mode: touch returns false and does not extend expiresAt', async () => {
   const { m } = makeManager({ fixed: true, durationMs: DURATION_MS });
@@ -103,25 +109,21 @@ test('fixed mode: touch returns false and does not extend expiresAt', async () =
     const s = await m.create(core.randomSessionId(), null);
     const before = s.expiresAt;
     await sleep(10);
-    assert.equal(m.touch(s.idB64), false, 'fixed sessions never slide');
-    assert.equal(s.expiresAt, before, 'fixed session expiry untouched');
+    assert.equal(m.touch(s.idB64), false);
+    assert.equal(s.expiresAt, before);
   } finally {
     m.dispose();
   }
 });
 
-// ---------------------------------------------------------------------------
-// expiry / unknown-id semantics
-// ---------------------------------------------------------------------------
-
-test('touch on an already-expired (not yet swept) session returns false and does not resurrect', async () => {
+test('touch on an already-expired unattached session returns false and does not resurrect', async () => {
   const { m } = makeManager();
   try {
     const s = await m.create(core.randomSessionId(), null);
-    s.expiresAt = Date.now() - 1; // expired, but the 30s sweeper has not run yet
-    assert.equal(m.touch(s.idB64), false, 'expired session is not touchable');
-    assert.ok(s.expiresAt <= Date.now(), 'expired session not resurrected');
-    assert.equal(m.activeCount, 1, 'session stays until the sweep actually runs');
+    s.expiresAt = Date.now() - 1;
+    assert.equal(m.touch(s.idB64), false);
+    assert.ok(s.expiresAt <= Date.now());
+    assert.equal(m.activeCount, 1);
   } finally {
     m.dispose();
   }
@@ -136,26 +138,29 @@ test('touch on an unknown id returns false', async () => {
   }
 });
 
-// ---------------------------------------------------------------------------
-// sweep path (no regression)
-// ---------------------------------------------------------------------------
-
-test('sweep still reclaims expired sessions and audits session-close/expired', async () => {
-  const SHORT_MS = 30;
-  const { m, audit } = makeManager({ fixed: false, durationMs: SHORT_MS });
+test('zero duration uses the 30-second fallback while positive short values stay exact', async () => {
+  const { m } = makeManager({ fixed: false, durationMs: 0 });
   try {
     const s = await m.create(core.randomSessionId(), null);
-    assert.equal(m.activeCount, 1);
-    await sleep(60); // safely past SHORT_MS; way below the 30s production interval
-    // Drive the same sweep routine the 30s interval calls — the timer cadence
-    // itself is not a contract and waiting 30s is not viable for a unit test.
+    assert.ok(s.expiresAt - s.createdAt >= 29_900);
+    assert.ok(s.expiresAt - s.createdAt <= 30_000);
+    assert.equal(m.attachConnection(s.idB64, 'ws-zero'), true);
+    assert.equal(m.detachConnection(s.idB64, 'ws-zero'), true);
+    assert.ok(s.expiresAt - Date.now() > 29_900);
+  } finally {
+    m.dispose();
+  }
+});
+
+test('sweep reclaims expired unattached sessions and audits session-close/expired', async () => {
+  const { m, audit } = makeManager({ fixed: false, durationMs: 1 });
+  try {
+    const s = await m.create(core.randomSessionId(), null);
+    s.expiresAt = Date.now() - 1;
     m['sweep']();
-    assert.equal(m.activeCount, 0, 'expired session swept');
-    assert.ok(
-      audit.lines.some((l) => l.event === 'session-close' && l.reason === 'expired'),
-      'sweep audits session-close with reason expired',
-    );
-    assert.equal(m.get(s.idB64), undefined, 'swept session no longer resolvable');
+    assert.equal(m.activeCount, 0);
+    assert.ok(audit.lines.some((l) => l.event === 'session-close' && l.reason === 'expired'));
+    assert.equal(m.get(s.idB64), undefined);
   } finally {
     m.dispose();
   }

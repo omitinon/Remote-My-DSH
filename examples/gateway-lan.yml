@@ -38,8 +38,9 @@ gateway:
   # 之后用 `dsh-remote token` 查看 / `dsh-remote token --rotate` 轮换。
   token: auto
 
-  # 会话策略：浏览器使用期 + 2h 滑动续期（默认；数据帧到达驱动续命，
-  # 断线 ≤2h 重开可 resume 且倒计时重新计满）；也可用 fixed:8h 固定到期（8h/8m/8s）
+  # 会话保留策略（Browser 在线，默认）：简洁时长 60s/30m/1h，0 值按 30s 兜底；
+  # WS 在线期间会话一直有效，断开后按此时间保留，断线 ≤保留时长重开可 resume。
+  # 旧 browser+2h / fixed:8h 前缀仍兼容读取，统一为 Browser 在线语义。
   session: browser+2h
 
   # --- 以下均为可选加固项，按需取消注释 --------------------------------

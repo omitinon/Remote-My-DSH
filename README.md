@@ -9,7 +9,7 @@
 - **挑战-应答认证，token proof 不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，proof 不携带 token，绝不写入网络链路。**但管理员 token 会以明文保存在受限权限的 `gateway.yml` 中**，并可由本机 CLI `dsh-remote token` 或受保护的 loopback 设置 API 读取；因此必须保护 profile 目录、文件权限与本机管理员权限。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
 - **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
-- **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器使用期 + 2h 窗口"且**滑动续期**（`browser+` 模式数据帧到达即续命，断线 ≤2h 重开可 resume、2h 倒计时重新计满；`fixed:` 固定到期不滑动）；token 轮换周期可配 `tokenLifetime`（`once`/时长档自动轮换，默认 `permanent` 仅手动轮换）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效；需立即吊销用 `logout-all`/`token/disable`）。
+- **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器在线 + 2h 断线保留"——`session` 以简洁时长（`60s`/`30m`/`1h`，0 值按 30s 兜底）配置 Browser 在线策略：**WebSocket 在线期间会话一直有效**（连接数驱动，最后一条连接关闭后才开始保留倒计时），断线 ≤保留时长可 resume；旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；token 轮换周期可配 `tokenLifetime`（`once`/时长档自动轮换，默认 `permanent` 仅手动轮换）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效；需立即吊销用 `logout-all`/`token/disable`）。
 - **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
 - **设置面板 + CLI**：DSH 设置内"远程访问"分区（DSH 设计系统外观、明暗主题跟随系统、zh/en 文案）与 `dsh-remote` 命令行共用同一份 `gateway.yml`，行为一致。
 - **DSH 设计令牌 UI**：登录页与设置面板使用 DSH 官方设计令牌（tokens.css），中性字标，手机适配（单列居中、44px 触控目标）。
@@ -114,7 +114,7 @@ $ dsh-remote enable
 $ dsh-remote status
   监听:      [::]:3443 (tls: auto)
   加密模式:  crypto: auto → 开启 (仅 tls:path 真证书让位)
-  会话策略:  browser+2h (浏览器使用期 + 2h 滑动续期)
+  会话策略:  browser+2h (浏览器在线，断开后保留 2h)
   最近审计:
   1755...  login-ok    192.168.1.5
   1755...  session-create 192.168.1.5
@@ -136,7 +136,7 @@ $ dsh-remote status
 | `tls` | `off` / `auto` / 证书路径 | `off` | `auto` = 自签（SAN 自动枚举本机地址）；路径 = 真证书（PEM bundle，或目录 `cert.pem`+`key.pem`，或 key 文件 + 旁路 `.crt`/`.cert.pem`） |
 | `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
 | `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
-| `session` | `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话策略；`<dur>` 如 `30m`/`2h`/`12h`。`browser+` = **滑动续期**：数据帧到达驱动续命（无心跳帧），浏览器持续连接会话一直存在；断线 ≤`<dur>`（默认 2h）重开可 resume 且倒计时重新计满，断线 >2h 会话被清需重新登录。`fixed:` = 固定到期不滑动 |
+| `session` | 简洁时长 `60s`/`30m`/`1h`；兼容 `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话保留策略（Browser 在线）；`<dur>` 仅支持 `s`/`m`/`h`（`d` 仅旧 `browser+1d`/`fixed:1d` 兼容，换算为小时）。**Browser 在线**：WebSocket 在线期间会话一直有效（连接数驱动），最后一条连接关闭后才开始保留倒计时，断线 ≤保留时长重开可 resume 且倒计时重新计满，超时会话被清需重新登录；`0`/`0s`/`0m`/`0h` 统一按 30 秒兜底。旧 `browser+` 与 `fixed:` 前缀均兼容读取并统一为 Browser 在线语义（不再有固定到期模式） |
 | `refresh` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `12h` | “记住此设备”的免登录恢复凭据有效期；`once` 在一次成功使用后失效，过期后需重新输入访问令牌 |
 | `tokenLifetime` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `permanent` | token 自动轮换周期：`permanent` 永久有效仅手动 `token --rotate` 轮换（当前默认，**上架前人工切 `12h`**，见发布清单）；`once` 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`。轮换统一不杀已保持会话，仅旧 token 登录与 R 刷新凭据失效 |
 | `padding` | `off` / `4k` / `16k` | `off` | 帧填充：每帧密文长度取整到固定块，抹平长度/时序元数据 |

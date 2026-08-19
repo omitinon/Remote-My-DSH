@@ -53,8 +53,10 @@ const zh = {
   'config.tls.auto': '自动（自签证书）',
   'config.tls.path': '自定义证书',
   'config.tls.pathHint': '证书文件路径',
-  'config.session': '会话有效期与续期方式',
-  'config.sessionHint': '例如 browser+2h（活动时自动续期；断线不超过 2 小时可恢复）或 fixed:8h（固定到期）',
+  'config.session': '会话保留时间',
+  'config.sessionHint': '只填写时间值，例如 60s、30m 或 1h。Browser 在线时有效；断开后按填写时间保留。保存时使用浏览器活动续期策略。',
+  'config.sessionZeroHint': '0、0s、0m 或 0h 会按 30 秒处理，提交时将规范为 30s。',
+  'config.sessionError': '请输入数字加单位，例如 60s、30m 或 1h；仅支持 s、m、h。',
   'config.padding': '帧填充',
   'config.padding.off': '关闭',
   'config.padding.4k': '4KB',
@@ -86,6 +88,8 @@ const zh = {
   'config.reloadFailed': '配置保存失败，已自动回滚到之前的配置。',
   'config.sessionsKilled': '加密或 TLS 模式已切换，所有会话已被终止，需要重新登录。',
   'config.needsRestart': '以下变更需要重启 DSH 才能生效',
+  'select.open': '打开选项',
+  'select.close': '关闭选项',
   'misc.na': '—',
 };
 
@@ -131,8 +135,10 @@ const en = {
   'config.tls.auto': 'Auto (self-signed)',
   'config.tls.path': 'Custom certificate',
   'config.tls.pathHint': 'Certificate file path',
-  'config.session': 'Session lifetime & renewal',
-  'config.sessionHint': 'e.g. browser+2h (renews automatically while active; recoverable after disconnects up to 2 hours) or fixed:8h (fixed expiry)',
+  'config.session': 'Session retention',
+  'config.sessionHint': 'Enter a duration only, such as 60s, 30m, or 1h. Browser mode is valid while online; after disconnecting, the session is retained for the entered time. Saving uses the browser sliding-session policy.',
+  'config.sessionZeroHint': '0, 0s, 0m, or 0h is treated as 30 seconds and submitted as 30s.',
+  'config.sessionError': 'Enter a number with s, m, or h, such as 60s, 30m, or 1h.',
   'config.padding': 'Frame padding',
   'config.padding.off': 'Off',
   'config.padding.4k': '4KB',
@@ -164,6 +170,8 @@ const en = {
   'config.reloadFailed': 'Configuration save failed and was rolled back.',
   'config.sessionsKilled': 'Encryption or TLS mode changed: all sessions were terminated, sign in again.',
   'config.needsRestart': 'These changes require a DSH restart to take effect',
+  'select.open': 'Open options',
+  'select.close': 'Close options',
   'misc.na': '—',
 };
 

@@ -130,12 +130,20 @@ export async function proxyUpgrade(
   try {
     if (!innerCtx.crypto) {
       const cookie = getCookie(req, SESSION_COOKIE);
-      if (!cookie || !innerCtx.sessions.findByCookie(cookie)) {
+      const session = cookie ? innerCtx.sessions.findByCookie(cookie) : undefined;
+      if (!session) {
         innerCtx.audit?.audit('warn', 'upgrade-reject', { path: req.url ?? targetPath, reason: 'unauthorized' });
         rejectUpgrade(socket, 403, 'unauthorized');
         return;
       }
-      tunnelUpgrade(innerCtx.innerPort, req, socket, head, targetPath);
+      const connectionId = `ws-off-${Date.now().toString(36)}-${core.b64(core.randomBytes(16))}`;
+      if (!innerCtx.sessions.attachConnection(session.idB64, connectionId)) {
+        rejectUpgrade(socket, 403, 'session expired');
+        return;
+      }
+      tunnelUpgrade(innerCtx.innerPort, req, socket, head, targetPath, () => {
+        innerCtx.sessions.detachConnection(session.idB64, connectionId);
+      });
       return;
     }
 
@@ -293,7 +301,21 @@ function pipeBody(req: IncomingMessage, out: http.ClientRequest, limit: number):
 // ---------------------------------------------------------------------------
 
 /** Plaintext WS tunnel to the inner server (crypto:off path). */
-function tunnelUpgrade(innerPort: number, req: IncomingMessage, socket: Duplex, head: Buffer, targetPath: string): void {
+function tunnelUpgrade(
+  innerPort: number,
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  targetPath: string,
+  onClose: () => void,
+): void {
+  let released = false;
+  const release = (): void => {
+    if (released) return;
+    released = true;
+    onClose();
+  };
+  socket.once('close', release);
   const headers = rewriteHeaders(req.headers, innerPort);
   headers.connection = 'Upgrade';
   headers.upgrade = (req.headers.upgrade as string) ?? 'websocket';
@@ -308,14 +330,22 @@ function tunnelUpgrade(innerPort: number, req: IncomingMessage, socket: Duplex, 
     if (innerHead && innerHead.length) innerSocket.write(innerHead);
     socket.pipe(innerSocket);
     innerSocket.pipe(socket);
+    innerSocket.once('close', release);
     socket.on('error', () => innerSocket.destroy());
-    innerSocket.on('error', () => socket.destroy());
+    innerSocket.on('error', () => {
+      release();
+      socket.destroy();
+    });
   });
   out.on('response', (res) => {
     res.resume();
+    release();
     socket.destroy();
   });
-  out.on('error', () => socket.destroy());
+  out.on('error', () => {
+    release();
+    socket.destroy();
+  });
   if (head && head.length) out.write(head);
   out.end();
 }

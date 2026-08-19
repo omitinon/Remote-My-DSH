@@ -14,7 +14,7 @@
 // @ts-nocheck is historical (inherited from the pre-split entry file) — this
 // batch does not touch TS strictness or add type annotations (拆分方案.md §7).
 import { jsx as h, jsxs as hs } from 'react/jsx-runtime';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { useI18n } from './i18n.js';
 import { setPadding, hasGatewaySession } from './transport.js';
@@ -77,6 +77,29 @@ function formatAuditTs(ts) {
   }
 }
 
+const SESSION_DURATION_RE = /^(\d+)([smh])$/;
+
+function sessionDurationFromConfig(value) {
+  const raw = String(value || '').trim();
+  const match = raw.match(/^(?:browser\+|fixed:)(\d+)([smhd])$/);
+  if (!match) return raw;
+  if (match[2] === 'd') return `${Number(match[1]) * 24}h`;
+  return `${match[1]}${match[2]}`;
+}
+
+function normalizeSessionDuration(value) {
+  const raw = String(value || '').trim();
+  if (!SESSION_DURATION_RE.test(raw)) {
+    if (raw !== '0') return null;
+    return { value: '30s', isZero: true };
+  }
+  const match = raw.match(SESSION_DURATION_RE);
+  const amount = Number(match[1]);
+  // Every zero-duration spelling is shown explicitly and submitted using the
+  // server's canonical 30-second fallback.
+  return { value: amount === 0 ? '30s' : raw, isZero: amount === 0 };
+}
+
 function formFromConfig(config) {
   const isPath = config.tls !== 'off' && config.tls !== 'auto';
   return {
@@ -84,13 +107,151 @@ function formFromConfig(config) {
     crypto: config.crypto,
     tlsMode: isPath ? 'path' : config.tls,
     tlsPath: isPath ? config.tls : '',
-    session: config.session,
+    session: sessionDurationFromConfig(config.session),
     padding: config.padding,
     refresh: config.refresh,
     allowIps: (config.allowIps || []).join(', '),
     knownProxy: (config.knownProxy || []).join(', '),
     iterations: String(config.iterations),
   };
+}
+
+// Accessible replacement for a native select. It keeps the original field id
+// and controlled value while providing a themed menu and keyboard interaction.
+function CustomSelect({ id, label, openLabel, closeLabel, value, options, onChange, disabled = false }) {
+  const [open, setOpen] = useState(false);
+  const [activeIndex, setActiveIndex] = useState(0);
+  const rootRef = useRef(null);
+  const buttonRef = useRef(null);
+  const listId = `${id}-menu`;
+  const selected = options.find((option) => option.value === value) || options[0];
+  const selectedIndex = Math.max(0, options.findIndex((option) => option.value === selected.value));
+  const active = options[activeIndex] || selected;
+
+  useEffect(() => {
+    if (open) setActiveIndex(selectedIndex);
+  }, [open, selectedIndex]);
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (rootRef.current && !rootRef.current.contains(event.target)) setOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('touchstart', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('touchstart', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [open]);
+
+  const choose = (option) => {
+    if (disabled || !option || option.disabled) return;
+    onChange({ target: { id, value: option.value } });
+    setOpen(false);
+    buttonRef.current?.focus();
+  };
+
+  const nextEnabledIndex = (step) => {
+    if (!options.length) return activeIndex;
+    let index = activeIndex;
+    for (let i = 0; i < options.length; i += 1) {
+      index = (index + step + options.length) % options.length;
+      if (!options[index].disabled) return index;
+    }
+    return activeIndex;
+  };
+
+  const onButtonKeyDown = (event) => {
+    if (disabled) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
+      event.preventDefault();
+      if (!open) setOpen(true);
+      else setActiveIndex(nextEnabledIndex(1));
+    } else if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      if (!open) setOpen(true);
+      else setActiveIndex(nextEnabledIndex(-1));
+    } else if (event.key === 'Home' && open) {
+      event.preventDefault();
+      setActiveIndex(options.findIndex((option) => !option.disabled));
+    } else if (event.key === 'End' && open) {
+      event.preventDefault();
+      for (let i = options.length - 1; i >= 0; i -= 1) {
+        if (!options[i].disabled) {
+          setActiveIndex(i);
+          break;
+        }
+      }
+    } else if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      if (open) choose(active);
+      else setOpen(true);
+    }
+  };
+
+  return E(
+    'div',
+    { ref: rootRef, className: 'dsh-remote-custom-select' },
+    E(
+      'button',
+      {
+        ref: buttonRef,
+        id,
+        type: 'button',
+        className: 'dsh-remote-select',
+        role: 'combobox',
+        'aria-haspopup': 'listbox',
+        'aria-expanded': open,
+        'aria-controls': listId,
+        'aria-activedescendant': open && active ? `${listId}-${active.value}` : undefined,
+        'aria-label': `${label}: ${selected ? selected.label : ''} — ${open ? closeLabel : openLabel}`,
+        disabled,
+        onClick: () => setOpen((isOpen) => !isOpen),
+        onKeyDown: onButtonKeyDown,
+      },
+      selected ? selected.label : '',
+      E('span', { className: 'dsh-remote-select-chevron', 'aria-hidden': 'true' }, '⌄'),
+    ),
+    open
+      ? E(
+          'ul',
+          { id: listId, className: 'dsh-remote-select-menu', role: 'listbox', 'aria-labelledby': id },
+          options.map((option, index) =>
+            E(
+              'li',
+              {
+                id: `${listId}-${option.value}`,
+                key: option.value,
+                className:
+                  'dsh-remote-select-option' +
+                  (option.value === selected.value ? ' is-selected' : '') +
+                  (index === activeIndex ? ' is-active' : ''),
+                role: 'option',
+                'aria-selected': option.value === selected.value,
+                'aria-disabled': option.disabled || undefined,
+                onMouseEnter: () => setActiveIndex(index),
+                onClick: () => choose(option),
+              },
+              option.label,
+            ),
+          ),
+        )
+      : null,
+  );
 }
 
 // JSX helper: single child → h, multiple children → hs (jsx/jsxs split keeps
@@ -311,6 +472,11 @@ export function RemoteAccessPanel() {
       setNotice({ kind: 'error', text: t('config.refreshError') });
       return;
     }
+    const session = normalizeSessionDuration(form.session);
+    if (!session) {
+      setNotice({ kind: 'error', text: t('config.sessionError') });
+      return;
+    }
     setBusy(true);
     setNotice(null);
     try {
@@ -320,7 +486,9 @@ export function RemoteAccessPanel() {
         port: parseInt(form.port, 10) || cfg.port,
         crypto: form.crypto,
         tls,
-        session: form.session.trim(),
+        // The UI edits only the duration; the API continues to receive the
+        // browser sliding-session policy and never receives refresh here.
+        session: `browser+${session.value}`,
         padding: form.padding,
         refresh: form.refresh,
         allowIps: splitList(form.allowIps),
@@ -404,7 +572,7 @@ export function RemoteAccessPanel() {
     // --- status row ---------------------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section' },
+      { className: 'dsh-remote-section dsh-remote-section--status' },
       E('h3', { className: 'dsh-remote-section-title' }, t('state.title')),
       E(
         'div',
@@ -448,7 +616,7 @@ export function RemoteAccessPanel() {
     // --- enable / disable switch --------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section' },
+      { className: 'dsh-remote-section dsh-remote-section--enable' },
       E(
         'div',
         { className: 'dsh-remote-row' },
@@ -473,7 +641,7 @@ export function RemoteAccessPanel() {
     // --- access addresses + QR + token ---------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section' },
+      { className: 'dsh-remote-section dsh-remote-section--access' },
       E('h3', { className: 'dsh-remote-section-title' }, t('access.title')),
       addresses.length === 0
         ? E('p', { className: 'dsh-remote-hint' }, t('misc.na'))
@@ -523,7 +691,7 @@ export function RemoteAccessPanel() {
     // --- config form ---------------------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section' },
+      { className: 'dsh-remote-section dsh-remote-section--config' },
       E('h3', { className: 'dsh-remote-section-title' }, t('config.title')),
       E(
         'form',
@@ -546,25 +714,37 @@ export function RemoteAccessPanel() {
           'div',
           { className: 'dsh-remote-form-row' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-crypto' }, t('config.crypto')),
-          E(
-            'select',
-            { id: 'dsh-remote-crypto', className: 'dsh-remote-select', value: form.crypto, onChange: setField('crypto') },
-            E('option', { value: 'auto' }, t('config.crypto.auto')),
-            E('option', { value: 'on' }, t('config.crypto.on')),
-            E('option', { value: 'off' }, t('config.crypto.off')),
-          ),
+          E(CustomSelect, {
+            id: 'dsh-remote-crypto',
+            label: t('config.crypto'),
+            openLabel: t('select.open'),
+            closeLabel: t('select.close'),
+            value: form.crypto,
+            onChange: setField('crypto'),
+            options: [
+              { value: 'auto', label: t('config.crypto.auto') },
+              { value: 'on', label: t('config.crypto.on') },
+              { value: 'off', label: t('config.crypto.off') },
+            ],
+          }),
         ),
         E(
           'div',
           { className: 'dsh-remote-form-row' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-tls' }, t('config.tls')),
-          E(
-            'select',
-            { id: 'dsh-remote-tls', className: 'dsh-remote-select', value: form.tlsMode, onChange: setField('tlsMode') },
-            E('option', { value: 'off' }, t('config.tls.off')),
-            E('option', { value: 'auto' }, t('config.tls.auto')),
-            E('option', { value: 'path' }, t('config.tls.path')),
-          ),
+          E(CustomSelect, {
+            id: 'dsh-remote-tls',
+            label: t('config.tls'),
+            openLabel: t('select.open'),
+            closeLabel: t('select.close'),
+            value: form.tlsMode,
+            onChange: setField('tlsMode'),
+            options: [
+              { value: 'off', label: t('config.tls.off') },
+              { value: 'auto', label: t('config.tls.auto') },
+              { value: 'path', label: t('config.tls.path') },
+            ],
+          }),
         ),
         form.tlsMode === 'path'
           ? E(
@@ -583,40 +763,63 @@ export function RemoteAccessPanel() {
           : null,
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
+          { className: 'dsh-remote-form-row dsh-remote-form-row--session' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-session' }, t('config.session')),
-          E('input', {
-            id: 'dsh-remote-session',
-            className: 'dsh-remote-input',
-            type: 'text',
-            value: form.session,
-            onChange: setField('session'),
-            placeholder: 'browser+2h',
-          }),
-          E('div', { className: 'dsh-remote-field-desc' }, t('config.sessionHint')),
+          E(
+            'div',
+            { className: 'dsh-remote-form-control' },
+            E('input', {
+              id: 'dsh-remote-session',
+              className: 'dsh-remote-input',
+              type: 'text',
+              inputMode: 'text',
+              value: form.session,
+              onChange: setField('session'),
+              placeholder: '30m',
+              'aria-describedby': 'dsh-remote-session-hint',
+            }),
+            E('div', { id: 'dsh-remote-session-hint', className: 'dsh-remote-field-desc' }, t('config.sessionHint')),
+            /^0(?:s|m|h)?$/.test(String(form.session || '').trim())
+              ? E('div', { className: 'dsh-remote-field-warning' }, t('config.sessionZeroHint'))
+              : null,
+          ),
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
+          { className: 'dsh-remote-form-row dsh-remote-form-row--with-hint' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-refresh' }, t('config.refresh')),
           E(
-            'select',
-            { id: 'dsh-remote-refresh', className: 'dsh-remote-select', value: form.refresh, onChange: setField('refresh') },
-            ...REFRESH_OPTIONS.map((value) => E('option', { key: value, value }, t(`config.refresh.${value}`))),
+            'div',
+            { className: 'dsh-remote-form-control' },
+            E(CustomSelect, {
+              id: 'dsh-remote-refresh',
+              label: t('config.refresh'),
+              openLabel: t('select.open'),
+              closeLabel: t('select.close'),
+              value: form.refresh,
+              onChange: setField('refresh'),
+              options: REFRESH_OPTIONS.map((value) => ({ value, label: t(`config.refresh.${value}`) })),
+            }),
+            E('div', { className: 'dsh-remote-field-desc' }, t('config.refreshHint')),
           ),
-          E('div', { className: 'dsh-remote-field-desc' }, t('config.refreshHint')),
         ),
         E(
           'div',
           { className: 'dsh-remote-form-row' },
           E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-padding' }, t('config.padding')),
-          E(
-            'select',
-            { id: 'dsh-remote-padding', className: 'dsh-remote-select', value: form.padding, onChange: setField('padding') },
-            E('option', { value: 'off' }, t('config.padding.off')),
-            E('option', { value: '4k' }, t('config.padding.4k')),
-            E('option', { value: '16k' }, t('config.padding.16k')),
-          ),
+          E(CustomSelect, {
+            id: 'dsh-remote-padding',
+            label: t('config.padding'),
+            openLabel: t('select.open'),
+            closeLabel: t('select.close'),
+            value: form.padding,
+            onChange: setField('padding'),
+            options: [
+              { value: 'off', label: t('config.padding.off') },
+              { value: '4k', label: t('config.padding.4k') },
+              { value: '16k', label: t('config.padding.16k') },
+            ],
+          }),
         ),
         E(
           'div',

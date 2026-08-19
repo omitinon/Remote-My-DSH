@@ -22,6 +22,7 @@
 | v8 | 设置入口与完全跟随 DSH | 设置面板（官方 `settings.section` 插槽 + 自建 `/api/remote-gateway/*`，D21）；客户端改官方 dsh.client 模块机制（D20，反转 v4 注入式）；热重载语义（D23）；DSH 设计令牌 UI（D22）；本地安装为主 + 性能基准 |
 | v9 | 加密后端统一（noble + ChaCha） | 浏览器引擎切 noble 家族、服务端 node:crypto 原生双引擎（D24）；AEAD 切 ChaCha20-Poly1305、PROTOCOL_VERSION 1→2（D25）；KDF 分档（随机 token 100k / 口令 600k / 口令硬下限 300k，D26）；登录 KDF 移 Web Worker；esbuild 双 bundle；解除明文 LAN 的 WebCrypto P0 限制 |
 | v11 | 会话滑动续期 + tokenLifetime | `session` 默认 `browser+2h` 且 browser 模式滑动续期（数据帧驱动 `touch()`，无心跳帧，断线 ≤2h 可 resume）；新增配置 `tokenLifetime`（once/时长档自动轮换，默认 permanent，上架前人工切 12h，D27）；轮换不再杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留 `logout-all`/`token/disable` 显式吊销口）；客户端 bfcache 断 WS 重连守卫 |
+| v12 | Browser 在线会话 + 面板 UI | `session` 改为简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底）统一 Browser 在线语义：WebSocket 在线期间会话由连接数保护（父子会话共享），最后一条连接关闭后才开始保留倒计时，`fixed:` 前缀兼容读取但不再固定到期；加密/明文 WS 全部接入连接生命周期（D10 修订）；设置面板 session 只编辑时长并提交 `browser+<dur>`，原生下拉替换为支持键盘/ARIA 的主题化菜单 |
 
 ---
 
@@ -56,7 +57,7 @@
 | D7 | 验证器 = pepper 加密的派生密钥；服务端持有解密 proof 的能力，但 pepper 与验证器分离存放，存储泄露不足登录 | 纯"比对型"验证器无法支撑挑战-应答（服务器必须能验证 proof）；pepper 隔离实现"泄露不可用"（v2 修正） |
 | D8 | 内网可信场景下自加密依然默认开（无感），但允许 `crypto: off` 减负 | 默认安全，用户可显式降级 |
 | D9 | token 双模式：默认随机 32B；可选自定义口令（低强度，必须保持高强度 KDF 拉伸 + 限流） | 兼顾安全默认与用户习惯；随机 token 无字典攻击面，不依赖拉伸（v2 新增） |
-| D10 | 会话默认 **`browser+2h`** 且 browser 模式**滑动续期**——数据帧到达驱动续命、断线 ≤2h 可 resume 且倒计时重新计满、断线 >2h 会话被清；可配固定时长模式，`fixed:` 固定到期不滑动（v11 已实施） | 兼顾便利与泄露窗口（v2 新增） |
+| D10 | 会话默认 **`browser+2h`** Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume 且倒计时重新计满、超时会话被清；`session` 支持设置面板简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+`/`fixed:` 前缀兼容读取并统一为 Browser 在线语义（v11 已实施，v12 修订） | 兼顾便利与泄露窗口（v2 新增） |
 | D11 | Windows 防火墙首启放行提示 | OS 强制行为，插件无法代码绕过；属"零步骤"承诺的例外（v2 新增） |
 | D12 | 数据面加密：静态资产（公开代码）经 cookie 授权反代（v6 更正授权语义），/api 与 WS 事件流全 AEAD；relay 拓扑自加密保持开启 | 浏览器原生加载无法被 JS 包装层拦截、明文 HTTP 下 SW 不可注册，零证书下全量 AEAD 不可行（v5 审查修正）；静态资产为公开代码，cookie 授权泄露无损（v6） |
 | D13 | 会话绑定 = Ks 持有即认证：帧头带 sessionId，数据面每帧必须可解，解不开即拒；cookie 仅作登录引导 | 明文 cookie 可被被动嗅探者劫持已认证通道；"一 cookie 一会话"导致多标签页互顶（v5 审查修正） |
@@ -94,7 +95,7 @@ gateway:
   tls: off | auto | <证书路径>              # auto = 自签证书（远程无中转访问，配合 dsh-remote ca）
   crypto: auto | on | off                  # 默认 auto：仅 tls:<path> 真证书在网关终结时让位；tls:auto 自签（未装根证书=未验证）与 relay 拓扑保持开启（v7）
   token: auto | <自定义口令>                # auto = 首启生成 32B 随机值；自定义口令必须保持强度
-  session: browser+2h | fixed:8h          # 默认浏览器使用期+2h 滑动续期（v11）；fixed 为固定到期（可配）
+  session: 60s | 30m | 1h | browser+2h   # Browser 在线保留时长（0 值按 30s 兜底；旧 browser+/fixed: 前缀兼容读取，统一 Browser 在线语义，v12）
   tokenLifetime: permanent | 12h | once   # token 自动轮换周期（v11 新增；默认 permanent，上架前切 12h）
   padding: off | 4k | 16k                  # 帧填充抹平长度/时序元数据，默认 off
   allowIps: [...]                          # 可选 IP 白名单
@@ -234,7 +235,7 @@ gateway:
 - 启用/停用开关（停用 = 网关不监听 + 拒绝远程访问；配置保留）
 - 访问地址（`http://<本机IP>:<port>`，列出本机 IP）+ token 二维码 + token 文本（复制按钮）
 - token：轮换 / 禁用（轮换=新 token 重派生验证器、旧 token 登录与 R 刷新凭据失效、**已保持会话保留**；禁用=删除验证器+pepper，显式吊销口）
-- 配置项：监听端口、加密模式（crypto: auto/on/off）、TLS（off/auto/证书路径）、会话策略（browser+2h 滑动 / fixed:Nh，v11）、tokenLifetime（once/时长档/permanent，v11 新增）、padding、allowIps、knownProxy、PBKDF2 迭代数（自定义口令模式硬校验 ≥100k）
+- 配置项：监听端口、加密模式（crypto: auto/on/off）、TLS（off/auto/证书路径）、会话策略（Browser 在线保留时长，简洁 `60s`/`30m`/`1h`，0 值按 30s 兜底；旧 `browser+`/`fixed:` 前缀兼容，v12）、tokenLifetime（once/时长档/permanent，v11 新增）、padding、allowIps、knownProxy、PBKDF2 迭代数（自定义口令模式硬校验 ≥100k）
 - 状态行：监听地址、加密模式生效值、活跃会话数、最近审计
 - 生效提示（v8 热生效）：端口/TLS/crypto/padding 改动提交后触发热重载（重建监听器，失败自动回滚并提示）；crypto/TLS 切换会杀掉全部会话（客户端重新登录）；其余项按项说明
 - 登录页品牌：**中性字标 + DSH 同风格**（v8 用户确认）——不用官方 HARNESS 字标/鲸鱼图标，用中性字标（如 "Remote Access"）配 DSH 设计令牌
@@ -329,7 +330,7 @@ gateway:
 - Range / multipart / chunked 由包装层透明重建（解密后按原语义交给应用层）。
 - **密钥轮换（v5 补协议，v6 改链式派生）**：Ks 超时（默认 24h，可配）或显式登出后作废；轮换由服务器发起——推送"会话轮换"帧（新 sessionId），新密钥 **Ks′ = HKDF(Ks, server_random)** 链式派生，**不再回到 k**--否则轮换后的流量退回“k 泄露即可解”，ECDHE 前向保密被悄悄破坏（v6）；**轮换帧须在旧 Ks_s2c 下可解且 MAC 通过才执行切换（v7：未验证的轮换指令一律忽略，防注入伪造轮换）**；旧 Ks 保留 5 分钟宽限处理在途帧后从内存清除。token 轮换/禁用（`dsh-remote token`）时网关杀死全部活跃会话。（v11 修订注【已实施】：token **轮换不再杀会话**——仅旧 token 登录与 R 刷新凭据失效，已保持会话保留；`token/disable` 与 `/remote/logout-all` 仍为显式吊销口，见 D27）
 - **网关重启语义（v5 补）**：Ks 与 seq 窗口仅存内存；进程重启 = 全部会话失效；客户端任何帧被拒 → 引导重新登录（登录页即恢复路径），无磁盘会话状态。
-- 会话生命周期：默认 `browser+2h` 滑动续期（可配固定时长模式）；支持显式登出（客户端丢弃 Ks）。超时/登出后所有帧解密失败即断开。
+- 会话生命周期：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话由连接数保护，最后一条连接关闭后开始保留倒计时（可配简洁时长 `60s`/`30m`/`1h`，0 值按 30s 兜底）；支持显式登出（客户端丢弃 Ks）。超时/登出后所有帧解密失败即断开。
 - **内层 Set-Cookie 边界（v5 补）**：内层 DSH 应用自身的 cookie 经 AEAD 返回后由 JS 重建，无法保持 HttpOnly（JS 无此权限）；内层 cookie 无安全价值时可接受，此语义丢失写入文档。
 - **静态资产（v5 D12，v6 更正授权语义）**：应用 JS/CSS/图片（公开代码、无用户数据）经 session cookie **presence gate** 明文反代；在 `crypto:on` 下该 cookie 只控制公开资源获取，不是有效会话认证，数据面仍由 Ks/AEAD 认证。浏览器原生加载无法被 JS 包装层拦截，明文 HTTP 下 Service Worker 不可注册；SPA 全部用户内容经 /api 与事件流（AEAD）到达应用。`crypto:off` 才以会话 cookie 作为数据面身份。
 
@@ -369,7 +370,7 @@ gateway:
 - **限流（v5，D14）**：登录失败按来源指数退避（1s→2s→4s…，上限可配），不整体锁死；成功登录后复位；反代场景 `X-Forwarded-For` 只信任已知代理，退避键退化为会话维度。
 - **审计**：登录成功/失败、会话建立/登出、异常帧、恢复握手，结构化日志；**不记录 token、proof、密文内容**（v7：v6 的 TOFU 验签审计事件随机制移除）；**轮转策略**（v8）：默认单文件 10MB 上限、超出轮转保留 3 份历史，大小/份数可配。
 - **WS 拦截（v5，D13）**：upgrade 必须完成密钥确认（首帧为可解的 Ks 帧，sessionId 在帧头），仅凭 cookie/Origin 不通过即 destroy socket。
-- **会话（v5，D13；v7 补存储策略）**：默认 `browser+2h` 滑动续期（可配固定时长）；登录成功后轮换 sessionId（≥128-bit CSPRNG）；每登录 = 独立会话（独立 Ks，帧头 sessionId 区分，多标签互不干扰）；Ks 仅存内存（服务端）/ sessionStorage（客户端默认，D19），重启全失效、客户端重登录；可选"记住此设备"（IndexedDB 持久 Ks + 恢复握手派生子会话，显式 opt-in、文档明示剩余风险）；token 轮换/禁用杀死全部会话；（v11 修订注【已实施】：token **轮换不再杀会话**，见 D27——主/子会话均保留，仅旧 token 登录与 R 刷新凭据失效；登出/超时/禁用仍失效）cookie 仅作引导（HttpOnly/SameSite），不承载数据面身份（`crypto: off` 模式例外：该模式数据面即以会话 cookie 认证，见 §5.2）。
+- **会话（v5，D13；v7 补存储策略）**：默认 `browser+2h` 滑动续期（可配固定时长）；登录成功后轮换 sessionId（≥128-bit CSPRNG）；每登录 = 独立会话（独立 Ks，帧头 sessionId 区分，多标签互不干扰）；Ks 仅存内存（服务端）/ sessionStorage（客户端默认，D19），重启全失效、客户端重登录；可选"记住此设备"（IndexedDB 持久 Ks + 恢复握手派生子会话，显式 opt-in、文档明示剩余风险）；token 轮换/禁用杀死全部会话；（v11 修订注【已实施】：token **轮换不再杀会话**，见 D27——主/子会话均保留，仅旧 token 登录与 R 刷新凭据失效；登出/超时/禁用仍失效）（v12 修订注【已实施】：**Browser 在线**——WS 在线期间会话由连接数保护，最后一条连接关闭后才开始保留倒计时；`session` 简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+`/`fixed:` 前缀兼容读取并统一为 Browser 在线语义，不再有固定到期模式，见 D10）cookie 仅作引导（HttpOnly/SameSite），不承载数据面身份（`crypto: off` 模式例外：该模式数据面即以会话 cookie 认证，见 §5.2）。
 - **密钥分离与前向保密（v5，v6 补 ECDHE，v7 补方向子密钥）**：登录 proof 用 kp = HKDF(k, "login-proof")，会话用 Ks = HKDF(k ‖ ECDH 共享秘密 ss, "session")（D17），k 与 ss 均不单独构成 Ks；ECDH 私钥一次性、用后即毁；数据面分方向派生 Ks_c2s / Ks_s2c（v7，防跨方向 GCM nonce 复用）。算法固定 AES-GCM（不提供 ChaCha 选项：浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5）。（v9 修订注【已实施】：AEAD 算法已切换为 ChaCha20-Poly1305，见 D25 与 §5.2；此句为 v7 时期决策记录）
 - **密钥连续性：不做页面级完整性检测（v5 曾引 TOFU、v6 曾改签名清单，v7 移除，D15）**：明文源无 Service Worker/证书锚点，页面内验签代码可被整页替换，任何页面级检测无证明力；数据面安全由 k+ECDHE 绑定自护；页面级 MITM 边界 = TLS，文档明示。
 - **方向子密钥与恢复握手（v7）**：Ks_c2s/Ks_s2c 分方向派生（nonce 计数器随方向，杜绝跨方向 GCM 复用）；"记住此设备"恢复握手 Ks_tab = HKDF(Ks, "tab" ‖ tab_nonce ‖ server_random)，子会话独立 sessionId/seq/方向子密钥、随主会话联动失效（D19）。

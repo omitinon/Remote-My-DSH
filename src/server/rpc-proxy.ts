@@ -21,6 +21,7 @@ import {
   HOP_BY_HOP,
   MAX_FRAME_BODY_BYTES,
   prefixLen,
+  readReqBody,
   secureResponseHeaders,
   type ProxyContext,
 } from './proxy-util.js';
@@ -51,9 +52,11 @@ export async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessag
   let head: Buffer;
   let overflow: Buffer;
   try {
-    const p = await readPrefix(req, HEADER_LEN);
-    head = p.head;
-    overflow = p.overflow;
+    const chunks = await readReqBody(req, { prefix: HEADER_LEN });
+    // All bytes up to the prefix are the header; the rest of that same first
+    // chunk is the ciphertext that follows (must be handed to the next read).
+    head = Buffer.concat(chunks).subarray(0, HEADER_LEN);
+    overflow = Buffer.concat(chunks).subarray(HEADER_LEN);
   } catch {
     rejectRpc(res, 400, 'bad frame');
     return;
@@ -68,13 +71,25 @@ export async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessag
   // Session known: consume the remaining ciphertext, still capped. The cap
   // covers the base64-expanded inner body (160MB) + framing overhead + padding.
   // `overflow` is whatever arrived together with the header in the first chunk
-  // — it was already pulled out of the stream by readPrefix and must be counted
-  // as part of the ciphertext.
+  // — it was already pulled out of the stream by the prefix read and must be
+  // counted as part of the ciphertext.
   let rest: Buffer;
   try {
-    rest = await readBodyLimited(req, MAX_FRAME_BODY_BYTES - HEADER_LEN, overflow);
+    rest = Buffer.concat(
+      await readReqBody(req, {
+        limit: MAX_FRAME_BODY_BYTES - HEADER_LEN,
+        initial: overflow,
+      }),
+    );
   } catch {
     rejectRpc(res, 413, 'request body too large');
+    // Expose the bounded response before tearing down the oversized upload.
+    if (!req.destroyed) {
+      res.once('finish', () => req.destroy());
+      res.once('close', () => {
+        if (!res.writableFinished && !req.destroyed) req.destroy();
+      });
+    }
     return;
   }
   const body = Buffer.concat([head, rest]);
@@ -383,71 +398,4 @@ function contentLength(headers: IncomingHttpHeaders): number | null {
   if (v === undefined) return null;
   const n = Number(Array.isArray(v) ? v[0] : v);
   return Number.isFinite(n) && n >= 0 ? Math.floor(n) : null;
-}
-
-/**
- * Read the first `n` bytes of a request body. Bytes already delivered together
- * with the prefix in the same chunk are returned as `overflow` — they were
- * pulled out of the stream by this data handler and must be passed into the
- * next reader or they would be lost. Rejects when the request ends (or is
- * aborted) before n bytes arrive.
- */
-function readPrefix(req: IncomingMessage, n: number): Promise<{ head: Buffer; overflow: Buffer }> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let done = false;
-    const fail = (err: Error): void => {
-      if (done) return;
-      done = true;
-      req.removeListener('data', onData);
-      reject(err);
-    };
-    const onData = (c: Buffer): void => {
-      if (done) return;
-      if (size + c.length < n) {
-        chunks.push(c);
-        size += c.length;
-        return;
-      }
-      done = true;
-      req.removeListener('data', onData);
-      const all = Buffer.concat([...chunks, c]);
-      resolve({ head: Buffer.from(all.subarray(0, n)), overflow: Buffer.from(all.subarray(n)) });
-    };
-    req.on('data', onData);
-    req.on('end', () => fail(new Error('truncated request body')));
-    req.on('error', fail);
-    req.on('aborted', () => fail(new Error('request aborted')));
-  });
-}
-
-function readBodyLimited(req: IncomingMessage, limit: number, initial: Buffer | null = null): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = initial && initial.length > 0 ? [initial] : [];
-    let size = initial ? initial.length : 0;
-    let done = false;
-    const fail = (err: Error): void => {
-      if (done) return;
-      done = true;
-      reject(err);
-    };
-    req.on('data', (c: Buffer) => {
-      if (done) return;
-      size += c.length;
-      if (size > limit) {
-        fail(new Error('request body too large'));
-        req.destroy();
-        return;
-      }
-      chunks.push(c);
-    });
-    req.on('end', () => {
-      if (done) return;
-      done = true;
-      resolve(Buffer.concat(chunks));
-    });
-    req.on('error', fail);
-    req.on('aborted', () => fail(new Error('request aborted')));
-  });
 }

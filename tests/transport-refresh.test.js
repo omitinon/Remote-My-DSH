@@ -26,7 +26,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
  * The mock records every IDB op (get/put/delete) and exposes the current
  * store contents through `getStore()`.
  */
-async function loadTransport(idbStore = null) {
+async function loadTransport(idbStore = null, options = {}) {
   const result = await build({
     entryPoints: [path.join(root, 'src', 'client', 'transport.ts')],
     bundle: true,
@@ -43,6 +43,7 @@ async function loadTransport(idbStore = null) {
 
   const idb = {
     open() {
+      if (options.idbError) throw options.idbError;
       const openReq = {
         onupgradeneeded: null,
         onsuccess: null,
@@ -133,7 +134,10 @@ async function loadTransport(idbStore = null) {
       replace() {},
     },
     sessionStorage: {
-      getItem(key) { return session.get(key) ?? null; },
+      getItem(key) {
+        if (options.sessionGetError) throw options.sessionGetError;
+        return session.get(key) ?? null;
+      },
       setItem(key, value) { session.set(key, value); },
       removeItem(key) { session.delete(key); },
     },
@@ -199,6 +203,29 @@ async function makeRefreshResponse(core, rid, sessionId, seq = 0) {
       ttlMs: 12 * 3600 * 1000,
       frame: core.b64(frame),
       setCookie: true,
+    },
+  };
+}
+
+// Build a crypto:on resume response body the way the server would, using the
+// key both sides derive from (remembered Ks, tabNonce, serverRandom). The mock
+// fetch must parse the client's request body to learn the tabNonce.
+async function makeResumeResponse(core, { tabNonce, sessionId }, ksB64) {
+  const serverRandom = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const ksTab = await core.deriveTabKey(core.unb64(ksB64), core.unb64(tabNonce), serverRandom);
+  const dirs = await core.deriveDirectionKeys(ksTab);
+  const frame = await core.encodeFrame(
+    dirs.s2c,
+    sessionId,
+    core.DIR_S2C,
+    0,
+    core.jsonPayload({ t: 'conf', v: 1, sessionId: core.b64(sessionId) }),
+  );
+  return {
+    body: {
+      tabSessionId: core.b64(sessionId),
+      serverRandom: core.b64(serverRandom),
+      frame: core.b64(frame),
     },
   };
 }
@@ -359,6 +386,114 @@ test('IDB record with ks: resume 401 falls through to a successful refresh (no /
   const stored = getStore();
   assert.equal(stored.sessionId, core.b64(sessionId), 'refreshed sessionId must be persisted');
   assert.equal(stored.r, rBlob, 'r must survive the resume-401 → refresh path');
+});
+
+test('corrupt sessionStorage record fails closed without installing wrappers', async () => {
+  const { context, transport } = await loadTransport();
+  const raw = '{not-json';
+  context.sessionStorage.setItem('dsh_remote_ks', raw);
+  const calls = [];
+  context.fetch = async (input) => {
+    calls.push(String(input));
+    return new Response(null, { status: 204 });
+  };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.deepEqual(calls, [], 'corrupt session must not attempt refresh');
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after corruption');
+  assert.deepEqual(replaced, ['/login'], 'corrupt session must route to login');
+  assert.equal(context.sessionStorage.getItem('dsh_remote_ks'), raw, 'corrupt record remains available for diagnosis');
+});
+
+test('resume network failure fails closed without refresh and preserves the remembered record', async () => {
+  const core = await import('../src/protocol/core.js');
+  const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const oldSessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const rBlob = makeRBlob(core, rid);
+  const remembered = {
+    v: 2, sessionId: core.b64(oldSessionId),
+    ks: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+    seqC2s: 0, seqS2cNext: 0, remember: true, r: rBlob,
+  };
+  const { context, transport, getStore } = await loadTransport(remembered);
+  const calls = [];
+  context.fetch = async (input) => {
+    calls.push(String(input));
+    throw new Error('network down');
+  };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.deepEqual(calls, ['/remote/resume']);
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.deepEqual(replaced, ['/login']);
+  assert.deepEqual(getStore(), remembered, 'network failure must not clear remembered record');
+});
+
+test('IndexedDB ordinary read failure fails closed without refresh or wrapper', async () => {
+  const { context, transport } = await loadTransport(null, { idbError: new Error('idb unavailable') });
+  const calls = [];
+  context.fetch = async (input) => { calls.push(String(input)); return new Response(null, { status: 204 }); };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.deepEqual(calls, []);
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.deepEqual(replaced, ['/login']);
+});
+
+test('sessionStorage access exception is not corruption: IDB resume still recovers the session', async () => {
+  const core = await import('../src/protocol/core.js');
+  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const remembered = {
+    v: 2,
+    sessionId: core.b64(sessionId),
+    ks: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+    seqC2s: 0,
+    seqS2cNext: 0,
+    remember: true,
+  };
+  // getItem throws (privacy mode / policy): readSession must treat it as "no
+  // record" and fall through to the IndexedDB remember-device resume tier.
+  const { context, transport } = await loadTransport(remembered, {
+    sessionGetError: new Error('storage blocked'),
+  });
+  let resumeBody = null;
+  const calls = [];
+  context.fetch = async (input, init) => {
+    calls.push(String(input));
+    if (String(input).includes('/remote/resume')) {
+      const payload = JSON.parse(init.body);
+      resumeBody = await makeResumeResponse(core, { tabNonce: payload.tabNonce, sessionId }, remembered.ks);
+      return new Response(JSON.stringify(resumeBody.body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return new Response(null, { status: 204 });
+  };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+
+  assert.ok(calls.some((u) => u.includes('/remote/resume')), 'resume must be attempted when storage is blocked');
+  assert.ok(!calls.some((u) => u.includes('/remote/refresh')), 'no refresh on a successful resume');
+  assert.deepEqual(replaced, [], 'a recovered session must not route to /login');
+  // A recovered session installs the wrapped transport (finalize sets logout).
+  assert.equal(typeof context.__dshRemoteLogout, 'function', 'data plane must be wrapped after IDB resume');
+  assert.ok(resumeBody, 'resume request must have been answered');
 });
 
 test('IDB record with ks + r: resume 401 and refresh 401 clears the record and routes to /login', async () => {

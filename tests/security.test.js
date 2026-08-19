@@ -30,6 +30,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import yaml from 'js-yaml';
 import * as core from '../lib/protocol/core.js';
+import { MAX_FRAME_BODY_BYTES } from '../lib/server/proxy-util.js';
 
 const te = new TextEncoder();
 const td = new TextDecoder();
@@ -618,6 +619,18 @@ describe('M1 /api/rpc 头先鉴权（不读大 body）', () => {
       'no /api/rpc request reached the inner server',
     );
   });
+
+  test('known session -> 413 when the header chunk already overflows the body cap', async () => {
+    const lg = await login(gw, env.token);
+    const sess = await sessionFromLogin(lg);
+    const header = Buffer.alloc(core.HEADER_LEN);
+    Buffer.from(sess.sessionId).copy(header, 0);
+    header[core.SESSION_ID_LEN] = core.DIR_C2S;
+    const overflow = Buffer.alloc(MAX_FRAME_BODY_BYTES - core.HEADER_LEN + 1);
+    const r = await rpcPartial(gw, header.length + overflow.length, Buffer.concat([header, overflow]));
+    assert.equal(r.status, 413, 'initial overflow is rejected before waiting for end');
+    assert.equal(r.body, 'request body too large');
+  });
 });
 
 // ===========================================================================
@@ -652,6 +665,44 @@ describe('M2 /api/rpc/* 前缀一律拒绝', () => {
         env.inner.rec.requests.some((x) => String(x.path).startsWith('/api/rpc')),
         false,
         'inner server never saw the /api/rpc/* request',
+      );
+    } finally {
+      await env.close();
+    }
+  });
+});
+
+// ===========================================================================
+// H1: exact /api/rpc is never a plaintext proxy when crypto is off
+// ===========================================================================
+
+describe('H1 crypto:off 精确 /api/rpc 禁止明文代理', () => {
+  test('GET/POST with no, forged, and valid cookies all deny before inner', async () => {
+    const env = await bootEnv({ crypto: 'off' });
+    try {
+      const gw = `http://127.0.0.1:${env.gwPort}`;
+      const loginResult = await login(gw, env.token);
+      assert.equal(loginResult.res.status, 200);
+      const validCookie = (await sessionFromLogin(loginResult)).cookieValue;
+      const cases = [
+        {},
+        { headers: { cookie: 'dsh_remote_session=forged' } },
+        { headers: { cookie: validCookie } },
+      ];
+      for (const method of ['GET', 'POST']) {
+        for (const opts of cases) {
+          const r = await httpRequest(gw, '/api/rpc', {
+            method,
+            ...opts,
+            ...(method === 'POST' ? { body: 'plaintext rpc attempt' } : {}),
+          });
+          assert.equal(r.status, 401, `${method} /api/rpc must deny regardless of cookie`);
+        }
+      }
+      assert.equal(
+        env.inner.rec.requests.some((x) => new URL(x.path, 'http://inner').pathname === '/api/rpc'),
+        false,
+        'exact /api/rpc never reached the inner server',
       );
     } finally {
       await env.close();

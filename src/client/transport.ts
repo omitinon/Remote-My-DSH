@@ -399,12 +399,9 @@ export function installDataPlaneWrapper() {
     .catch((err) => {
       console.error('[dsh-remote] data-plane boot failed:', err);
       // Fail closed: keep the gates installed so fetch/WebSocket cannot fall
-      // back to native plaintext while the application is redirected.
-      try {
-        sessionStorage.removeItem(SESSION_KEY);
-      } catch {
-        // ignore
-      }
+      // back to native plaintext while the application is redirected. Keep
+      // the sessionStorage record: transient network/bootstrap failures must
+      // not destroy the remembered recovery state.
       bootReject(err);
       if (typeof location !== 'undefined') {
         location.replace('/login');

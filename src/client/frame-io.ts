@@ -14,34 +14,89 @@
 class AsyncFrameReader {
   constructor(reader) {
     this.reader = reader;
-    this.buffer = new Uint8Array(0);
+    // Keep received chunks intact and consume them with a head offset. This
+    // avoids repeatedly copying the whole unread stream as it grows.
+    this.chunks = [];
+    this.headOffset = 0;
+    this.available = 0;
   }
 
   append(chunk) {
-    const out = new Uint8Array(this.buffer.length + chunk.length);
-    out.set(this.buffer, 0);
-    out.set(chunk, this.buffer.length);
-    this.buffer = out;
+    if (chunk.length === 0) return;
+    this.chunks.push(chunk);
+    this.available += chunk.length;
+  }
+
+  // Read through the queue without consuming it. The wire header is allowed
+  // to straddle any number of input chunks.
+  peekUint32BE() {
+    let remaining = 4;
+    let value = 0;
+    let index = 0;
+    let offset = this.headOffset;
+    while (remaining > 0) {
+      const chunk = this.chunks[index++];
+      // First chunk resumes from headOffset; the rest are consumed from 0.
+      const start = index === 1 ? offset : 0;
+      const count = Math.min(remaining, chunk.length - start);
+      for (let i = 0; i < count; i++) value = value * 256 + chunk[start + i];
+      remaining -= count;
+      offset = 0;
+    }
+    return value;
+  }
+
+  consume(count) {
+    while (count > 0) {
+      const chunk = this.chunks[0];
+      const take = Math.min(count, chunk.length - this.headOffset);
+      this.headOffset += take;
+      this.available -= take;
+      count -= take;
+      if (this.headOffset === chunk.length) {
+        this.chunks.shift();
+        this.headOffset = 0;
+      }
+    }
+  }
+
+  copy(count) {
+    const out = new Uint8Array(count);
+    let written = 0;
+    let index = 0;
+    let offset = this.headOffset;
+    while (written < count) {
+      const chunk = this.chunks[index++];
+      // First chunk resumes from headOffset; the rest are consumed from 0.
+      const start = index === 1 ? offset : 0;
+      const take = Math.min(count - written, chunk.length - start);
+      out.set(chunk.subarray(start, start + take), written);
+      written += take;
+      offset = 0;
+    }
+    return out;
+  }
+
+  async readUntil(count) {
+    while (this.available < count) {
+      const { done, value } = await this.reader.read();
+      if (done) return false;
+      this.append(value);
+    }
+    return true;
   }
 
   /** Pull the next wire frame, or {done:true} at end of stream. */
   async next() {
-    while (this.buffer.length < 4) {
-      const { done, value } = await this.reader.read();
-      if (done) {
-        if (this.buffer.length > 0) throw new Error('truncated frame stream');
-        return { done: true, value: undefined };
-      }
-      this.append(value);
+    if (!(await this.readUntil(4))) {
+      if (this.available > 0) throw new Error('truncated frame stream');
+      return { done: true, value: undefined };
     }
-    const len = new DataView(this.buffer.buffer, this.buffer.byteOffset, 4).getUint32(0, false);
-    while (this.buffer.length < 4 + len) {
-      const { done, value } = await this.reader.read();
-      if (done) throw new Error('truncated frame stream');
-      this.append(value);
-    }
-    const frame = this.buffer.slice(4, 4 + len);
-    this.buffer = this.buffer.slice(4 + len);
+    const len = this.peekUint32BE();
+    if (!(await this.readUntil(4 + len))) throw new Error('truncated frame stream');
+    this.consume(4);
+    const frame = this.copy(len);
+    this.consume(len);
     return { done: false, value: frame };
   }
 

@@ -2,6 +2,66 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：审查修复（2026-08-19）｜✅ 已同步
+
+#### Changed
+
+- **F-1 回归修复**：`src/client/session-state.ts` `readSession` 拆两个 try，区分「存储访问异常」（`sessionStorage.getItem` 抛错，如隐私模式/策略禁用 → 一律返回 `null` 视同无记录，IndexedDB resume 层保持可达）与「记录内容损坏」（JSON 解析失败/非对象/Array → strict 下才抛 `DSH_CORRUPT_SESSION`），收敛错误构造到 `corruptSessionError()` helper；修复存储被禁环境下 boot 硬失败 → 无限 /login 循环的回归。
+- **F-2 错误传播顺序**：`src/client/fetch-wrapper.ts` 流式响应 pull 错误路径先 `controller.error(err)` 再 `void cancelReader()`，避免错误传播被无界上游 cancel 阻塞导致消费者 read() 永不 reject。
+- **F-3 连接销毁兜底**：`src/server/rpc-proxy.ts` 413 超限后补 `res.once('close')` 兜底（`!res.writableFinished && !req.destroyed` 时 destroy），客户端 RST 走 close 而非 finish 时超大上传连接仍被关闭。
+- **S-1 模板收敛**：`src/server/proxy-util.ts` 新增 `readReqBody(req, {prefix?, limit?, initial?, guardClose?, tooLargeMessage?, destroyOnTooLarge?})`，统一收口 `settings-api.ts readBody` / `rpc-proxy.ts readPrefix` / `readBodyLimited` 三份重复的 settled+cleanup 模板，行为逐字保持（错误消息、destroy、prefix 跨 chunk + overflow、close 守卫、initial 初始超限）；删除旧函数无死代码。
+- **S-3/S-4 死代码清理**：`src/client/session-state.ts` `decodeHandshakeConf` 直接返回 `seq`（省中间变量）；`src/client/panel.ts` `validateConfigForm` 去掉 `ok:false` 分支无用的 `iterations` 字段。
+- **杂项**：删除根目录 `NUL` 文件（Windows `> NUL` 重定向意外产物）。
+
+#### Verification
+
+- `npm test`：**233/233**（16 套件）通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：审查修复方案.md 批次 1-4，3 个 CodingAgent 执行，主 Agent 复核验收。）
+
+### 本批次：安全边界与资源清理修复（2026-08-19）｜✅ 已同步
+
+#### Changed
+
+- `src/server/proxy.ts`：crypto:off 下精确 `/api/rpc` 明确拒绝，避免有效会话 cookie 触发明文回源。
+- `src/server/rpc-proxy.ts`：已知会话的请求体首块及后续数据均执行 frame body 上限检查；超限先返回 413，再关闭上传连接，避免客户端等待响应永久挂起。
+- `src/client/fetch-wrapper.ts`：流式响应错误路径幂等取消底层 reader，并校验非法 HTTP 状态及禁止带 body 的 204/205/304。
+- `src/server/settings-api.ts`：请求体读取处理 aborted/incomplete close 并清理监听器。
+- `src/server/listener.ts`：监听器绑定/热重载失败时关闭失败实例，避免资源泄漏。
+- 相关安全、传输、设置 API 与热重载测试同步补充回归覆盖。
+
+#### Verification
+
+- `npm test`：232/232 通过。
+- `tests/security.test.js`：11/11 通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：总体审查修复批次，主 Agent 复核。）
+
+### 本批次：恢复链 fail-closed 与数据流读取重构（2026-08-19）｜✅ 已同步
+
+#### Changed
+
+- `src/client/session-state.ts`、`src/client/transport.ts`：已识别的 sessionStorage、IndexedDB、resume 握手损坏/网络/非 401 失败统一保持数据面 gate 并跳转登录，避免恢复失败落入明文 passthrough；保留 resume 401→refresh、明确 401 清理和 refresh 既有语义，瞬时启动失败不再无条件删除 remembered record。
+- `src/client/frame-io.ts`：`AsyncFrameReader` 改为 chunk queue + 偏移消费，避免未消费缓冲区反复全量复制；保持 u32 BE、跨 chunk、零长度、多帧、截断错误和独立 frame 副本语义。
+- `src/server/settings-api.ts`、`src/server/rpc-proxy.ts`：请求体读取增加 settled guard 与 listener cleanup，保持 body limit、overflow、错误文本、`req.destroy()` 和 `/api/rpc` header-first 鉴权边界；`settings-api.ts` 继续直接依赖 `proxy-util.ts` 的安全响应头。
+- `src/client/fetch-wrapper.ts`、`src/client/panel.ts`、`src/index.ts`：保留前一批握手/响应流/面板纯逻辑提取与 proxy context 复用改动。
+- `tests/transport-refresh.test.js`、`tests/transport.test.js`：新增恢复失败 fail-closed、记录保留、跨 chunk/EOF/截断/reader 异常及响应重建回归覆盖。
+
+#### Verification
+
+- `npm test`：225/225（15 套件）通过。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 84 个文件。
+
+（来源：并发安全修复/客户端重构/服务端健壮性 Agent，主 Agent 复核。）
+
 ### 本批次：Browser 在线会话与远程访问面板 UI 优化（2026-08-19）｜✅ 已同步
 
 #### Changed

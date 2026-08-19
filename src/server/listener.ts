@@ -140,10 +140,17 @@ export class GatewayListener {
   async start(cfg: GatewayConfig): Promise<void> {
     if (this.server || !cfg.enabled) return;
     const server = this.buildGatewayServer(cfg);
-    const bound = await this.bindServer(server, cfg.host, cfg.port);
-    this.server = server;
-    this.lastBound = bound;
-    this.activeCfg = cfg;
+    try {
+      const bound = await this.bindServer(server, cfg.host, cfg.port);
+      this.server = server;
+      this.lastBound = bound;
+      this.activeCfg = cfg;
+    } catch (err) {
+      // A failed bind can leave a partially initialized server (notably after
+      // the IPv6 fallback attempt). Always release it before propagating.
+      await this.closeServer(server);
+      throw err;
+    }
   }
 
   stop(): void {
@@ -189,15 +196,22 @@ export class GatewayListener {
         sync.onSwap(bound);
         return bound;
       } catch (err) {
-        void this.closeServer(server);
+        await this.closeServer(server);
         try {
           // Rollback: restore the previous listener with the previous config.
           const restored = this.buildGatewayServer(prevCfg);
-          const b = await this.bindServer(restored, prevCfg.host, prevCfg.port);
-          this.server = restored;
-          this.lastBound = b;
-          this.activeCfg = prevCfg;
-          sync.onRollback(prevCfg, b);
+          try {
+            const b = await this.bindServer(restored, prevCfg.host, prevCfg.port);
+            this.server = restored;
+            this.lastBound = b;
+            this.activeCfg = prevCfg;
+            sync.onRollback(prevCfg, b);
+          } catch (err2) {
+            // Rollback itself may fail after creating a server (for example if
+            // another process claims the port); do not strand that instance.
+            await this.closeServer(restored);
+            throw err2;
+          }
         } catch (err2) {
           this.deps.logger.error('gateway: rollback of the previous listener failed: %s', (err2 as Error).message);
           this.server = null;
@@ -208,12 +222,19 @@ export class GatewayListener {
       }
     }
 
-    const bound = await this.bindServer(server, nextCfg.host, nextCfg.port); // throws on failure
-    this.server = server;
-    this.lastBound = bound;
-    this.activeCfg = nextCfg;
-    sync.onSwap(bound);
-    if (old) void this.closeServer(old);
-    return bound;
+    try {
+      const bound = await this.bindServer(server, nextCfg.host, nextCfg.port); // throws on failure
+      this.server = server;
+      this.lastBound = bound;
+      this.activeCfg = nextCfg;
+      sync.onSwap(bound);
+      if (old) void this.closeServer(old);
+      return bound;
+    } catch (err) {
+      // A different-port bind failure must not strand the newly-created server;
+      // the old listener remains authoritative and continues serving.
+      await this.closeServer(server);
+      throw err;
+    }
   }
 }

@@ -6,12 +6,39 @@
 // BUILT plugin (../../lib/index.js) exactly as a DSH host would load it.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
 import { httpJson, waitFor, connectRejected, bootEnv, login, sessionFromLogin, rpcStatus, pingReq } from './helpers.js';
+import { SettingsApi } from '../../lib/server/settings-api.js';
 
 // §9 组6 / §4.6: 设置面板 API
 // ===========================================================================
+
+test('settings readBody rejects aborted requests and removes stream listeners', async () => {
+  const api = new SettingsApi({});
+  const req = new EventEmitter();
+  req.complete = false;
+  const pending = api.readBody(req, 1024);
+  assert.equal(req.listenerCount('data'), 1);
+  req.emit('aborted');
+  await assert.rejects(pending, { message: 'request aborted' });
+  assert.equal(req.listenerCount('data'), 0);
+  assert.equal(req.listenerCount('end'), 0);
+  assert.equal(req.listenerCount('error'), 0);
+  assert.equal(req.listenerCount('aborted'), 0);
+  assert.equal(req.listenerCount('close'), 0);
+});
+
+test('settings readBody treats an incomplete close as an aborted request', async () => {
+  const api = new SettingsApi({});
+  const req = new EventEmitter();
+  req.complete = false;
+  const pending = api.readBody(req, 1024);
+  req.emit('close');
+  await assert.rejects(pending, { message: 'request aborted' });
+  assert.equal(req.listenerCount('close'), 0);
+});
 
 describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
   let env;

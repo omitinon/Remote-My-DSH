@@ -68,7 +68,10 @@ export function decideAuth(req: IncomingMessage, ctx: ProxyContext, pathname: st
   // Exact carrier only; every /api/rpc/<suffix> is denied below.
   const isRpc = pathname === core.RPC_PATH;
   if (pathname.startsWith(core.RPC_PATH + '/')) return 'deny';
-  if (pathname === '/login' || pathname.startsWith('/remote/') || isRpc) return 'ok';
+  // The exact carrier is only meaningful in crypto:on mode. In crypto:off,
+  // never fall through to the plaintext inner proxy, even with a valid cookie.
+  if (isRpc) return ctx.crypto ? 'ok' : 'deny';
+  if (pathname === '/login' || pathname.startsWith('/remote/')) return 'ok';
   if (ctx.crypto) {
     if (isApi) return 'deny';
     if (cookie) return 'ok';

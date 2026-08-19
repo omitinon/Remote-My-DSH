@@ -53,10 +53,12 @@ npm test
 结果：
 
 ```text
-148 tests
-148 pass
+233 tests
+233 pass
 0 fail
 ```
+
+（当前工作树 2026-08-19 全量跑通；随批次逐批增长的数字见 `CHANGELOG.md`。协议测试 `npm run test:protocol` 35/35，打包 `npm run pack:smoke` 84 文件均通过。）
 
 构建也已通过：
 

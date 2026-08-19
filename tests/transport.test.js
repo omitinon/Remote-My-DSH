@@ -7,6 +7,23 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
+async function loadFrameIo() {
+  const result = await build({
+    entryPoints: [path.join(root, 'src', 'client', 'frame-io.ts')],
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    target: ['es2020'],
+    write: false,
+    logLevel: 'silent',
+  });
+  const module = { exports: {} };
+  const context = { module, exports: module.exports, Uint8Array, ArrayBuffer, DataView, Promise, Symbol };
+  context.globalThis = context;
+  vm.runInNewContext(result.outputFiles[0].text, context, { filename: 'frame-io.test.bundle.js' });
+  return module.exports;
+}
+
 async function loadTransport() {
   const result = await build({
     entryPoints: [path.join(root, 'src', 'client', 'transport.ts')],
@@ -104,6 +121,54 @@ async function loadTransport() {
   };
 }
 
+test('AsyncFrameReader preserves frames across chunks and returns independent copies', async () => {
+  const { AsyncFrameReader } = await loadFrameIo();
+  const wire = new Uint8Array([0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 0]);
+  const chunks = [wire.subarray(0, 2), wire.subarray(2, 5), wire.subarray(5, 8), wire.subarray(8)];
+  const reader = new AsyncFrameReader({ read: async () => chunks.length
+    ? { done: false, value: chunks.shift() } : { done: true, value: undefined } });
+  const first = await reader.next();
+  assert.deepEqual([...first.value], [1, 2, 3]);
+  first.value[0] = 9;
+  const second = await reader.next();
+  assert.deepEqual([...second.value], []);
+  assert.notStrictEqual(first.value.buffer, second.value.buffer);
+  const end = await reader.next();
+  assert.equal(end.done, true);
+  assert.equal(end.value, undefined);
+});
+
+test('AsyncFrameReader preserves non-zero byteOffset chunks', async () => {
+  const { AsyncFrameReader } = await loadFrameIo();
+  const source = new Uint8Array([99, 0, 0, 0, 2, 7, 8, 88]);
+  const reader = new AsyncFrameReader({
+    read: async () => ({ done: false, value: source.subarray(1, 7) }),
+  });
+  assert.deepEqual([...((await reader.next()).value)], [7, 8]);
+});
+
+test('AsyncFrameReader reports EOF and truncated streams with original errors', async () => {
+  const { AsyncFrameReader } = await loadFrameIo();
+  const eof = new AsyncFrameReader({ read: async () => ({ done: true, value: undefined }) });
+  const end = await eof.next();
+  assert.equal(end.done, true);
+  assert.equal(end.value, undefined);
+  const truncatedChunks = [new Uint8Array([0, 0, 0, 4, 1, 2])];
+  const truncated = new AsyncFrameReader({
+    read: async () => truncatedChunks.length
+      ? { done: false, value: truncatedChunks.shift() }
+      : { done: true, value: undefined },
+  });
+  await assert.rejects(() => truncated.next(), { message: 'truncated frame stream' });
+});
+
+test('AsyncFrameReader propagates reader rejection unchanged', async () => {
+  const { AsyncFrameReader } = await loadFrameIo();
+  const error = new Error('reader failed');
+  const reader = new AsyncFrameReader({ read: async () => { throw error; } });
+  await assert.rejects(() => reader.next(), (actual) => actual === error);
+});
+
 test('pending gated WebSocket close does not construct a native socket', async () => {
   const { context, transport, getNativeCreated } = await loadTransport();
   transport.installDataPlaneWrapper();
@@ -134,6 +199,49 @@ test('pending receive-only event WebSocket is handed to the encrypted carrier af
   assert.equal(getNativeCreated(), 1);
   assert.deepEqual(getNativeUrls(), ['ws://gateway.test/api/rpc']);
 });
+
+async function installRpcResponse(context, transport, payloads) {
+  const ks = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const core = await import('../src/protocol/core.js');
+  const dirs = await core.deriveDirectionKeys(ks);
+  const wire = [];
+  for (let index = 0; index < payloads.length; index++) {
+    const frame = await core.encodeFrame(
+      dirs.s2c,
+      sessionId,
+      core.DIR_S2C,
+      index,
+      core.jsonPayload(payloads[index]),
+    );
+    const prefix = new Uint8Array(4 + frame.length);
+    new DataView(prefix.buffer).setUint32(0, frame.length, false);
+    prefix.set(frame, 4);
+    wire.push(prefix);
+  }
+  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+    v: 2,
+    sessionId: core.b64(sessionId),
+    ks: core.b64(ks),
+    seqC2s: 0,
+    seqS2cNext: 0,
+    remember: false,
+  }));
+  context.fetch = async (input) => {
+    if (String(input) === '/api/rpc') {
+      return new Response(new ReadableStream({
+        start(controller) {
+          for (const chunk of wire) controller.enqueue(chunk);
+          controller.close();
+        },
+      }), { status: 200, headers: { 'content-type': 'application/octet-stream' } });
+    }
+    return new Response(null, { status: 204 });
+  };
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  return { core };
+}
 
 test('streaming response consumes the header-only frame before exposing body bytes', async () => {
   const { context, transport } = await loadTransport();
@@ -184,6 +292,63 @@ test('streaming response consumes the header-only frame before exposing body byt
   const response = await context.fetch('http://gateway.test/api/workspace.list', { method: 'POST', body: '{}' });
   assert.equal(response.status, 200);
   assert.equal(await response.text(), 'hello');
+});
+
+test('single-frame responses preserve status, headers, and body', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [
+    { t: 'res', v: 1, rpcId: 'test-rpc-id', status: 201, headers: { 'x-test': 'ok' }, body: btoa('one'), done: true },
+  ]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 201);
+  assert.equal(response.headers.get('x-test'), 'ok');
+  assert.equal(await response.text(), 'one');
+});
+
+test('close before a response becomes 204', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [{ t: 'close', v: 1 }]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 204);
+  assert.equal(await response.text(), '');
+});
+
+test('invalid first response status becomes an authenticated 502 response', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [
+    { t: 'res', v: 1, rpcId: 'test-rpc-id', status: 99, done: true },
+  ]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /response frame failed authentication/);
+});
+
+test('204 response with a body becomes an authenticated 502 response', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [
+    { t: 'res', v: 1, rpcId: 'test-rpc-id', status: 204, body: btoa('illegal'), done: true },
+  ]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /response frame failed authentication/);
+});
+
+test('204 streaming response without a body becomes an authenticated 502 response', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [
+    { t: 'res', v: 1, rpcId: 'test-rpc-id', status: 204, done: false },
+  ]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /response frame failed authentication/);
+});
+
+test('unknown first frame becomes an authenticated 502 response', async () => {
+  const { context, transport } = await loadTransport();
+  await installRpcResponse(context, transport, [{ t: 'event', v: 1 }]);
+  const response = await context.fetch('http://gateway.test/api/item');
+  assert.equal(response.status, 502);
+  assert.match(await response.text(), /response frame failed authentication/);
 });
 
 test('a remembered session rejected by resume (401) clears the record and routes to /login instead of plaintext passthrough', async () => {

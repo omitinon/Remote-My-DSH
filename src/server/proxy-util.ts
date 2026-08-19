@@ -91,6 +91,92 @@ export function passthroughHeaders(headers: IncomingHttpHeaders): Record<string,
   return out;
 }
 
+/**
+ * One request-body reader for every caller (settings-api.readBody /
+ * rpc-proxy.readPrefix / rpc-proxy.readBodyLimited): the settled guard + full
+ * removeListener cleanup + end/error/aborted(+close) -> settle skeleton each of
+ * them duplicated. Collects and returns the raw chunks; consumers assemble
+ * their own result (utf8 string / prefix+overflow split / capped Buffer).
+ *
+ * - `prefix`: resolve mid-stream once `prefix` bytes have accumulated, keeping
+ *   the whole arriving chunk so the caller can split off the overflow; 'end'
+ *   before the prefix is a truncated request.
+ * - `limit`: reject once the accumulated size exceeds the cap (with
+ *   `tooLargeMessage`, optionally `destroyOnTooLarge` — the settings-api tears
+ *   the request down on an oversized POST, the rpc-proxy only rejects).
+ * - `initial`: seed the accumulator with bytes a prefix read already pulled out
+ *   of the stream (rpc-proxy's overflow hand-off).
+ * - `guardClose`: also listen for 'close' and reject while !req.complete
+ *   (settings-api distinguishes a normal end from an incomplete close).
+ */
+export function readReqBody(
+  req: IncomingMessage,
+  opts: {
+    prefix?: number;
+    limit?: number;
+    initial?: Buffer | null;
+    guardClose?: boolean;
+    tooLargeMessage?: string;
+    destroyOnTooLarge?: boolean;
+  } = {},
+): Promise<Buffer[]> {
+  const { prefix, limit, initial, guardClose, tooLargeMessage = 'request body too large', destroyOnTooLarge } = opts;
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = initial && initial.length > 0 ? [initial] : [];
+    let size = initial ? initial.length : 0;
+    if (limit !== undefined && size > limit) {
+      // The seed alone already overflows the cap (rpc-proxy 413 path).
+      reject(new Error(tooLargeMessage));
+      return;
+    }
+    let settled = false;
+    const cleanup = (): void => {
+      req.removeListener('data', onData);
+      req.removeListener('end', onEnd);
+      req.removeListener('error', onError);
+      req.removeListener('aborted', onAborted);
+      if (guardClose) req.removeListener('close', onClose);
+    };
+    const settleReject = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+    const settleResolve = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(chunks);
+    };
+    const onData = (c: Buffer): void => {
+      if (settled) return;
+      size += c.length;
+      if (limit !== undefined && size > limit) {
+        if (destroyOnTooLarge) req.destroy();
+        settleReject(new Error(tooLargeMessage));
+        return;
+      }
+      chunks.push(c);
+      if (prefix !== undefined && size >= prefix) settleResolve();
+    };
+    const onEnd = (): void => {
+      if (prefix !== undefined) settleReject(new Error('truncated request body'));
+      else settleResolve();
+    };
+    const onError = (err: Error): void => settleReject(err);
+    const onAborted = (): void => settleReject(new Error('request aborted'));
+    const onClose = (): void => {
+      if (!settled && !req.complete) settleReject(new Error('request aborted'));
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', onError);
+    req.on('aborted', onAborted);
+    if (guardClose) req.on('close', onClose);
+  });
+}
+
 /** Write `u32 BE len ‖ frame` and resolve when the buffer is accepted. */
 export function drainWrite(res: ServerResponse, buf: Buffer): Promise<void> {
   return new Promise((resolve, reject) => {

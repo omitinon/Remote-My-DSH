@@ -81,5 +81,18 @@ describe('热重载 (v8 D23)', () => {
     } finally {
       await new Promise((resolve) => blocker.close(resolve));
     }
+
+    // The failed replacement must be fully released, not merely rejected.
+    // Rebinding the formerly occupied port makes that resource guarantee
+    // observable while the original listener remains available.
+    const probe = net.createServer();
+    await new Promise((resolve, reject) => {
+      probe.once('error', reject);
+      probe.listen(busyPort, '127.0.0.1', resolve);
+    });
+    await new Promise((resolve) => probe.close(resolve));
+
+    const stillServing = await httpRequest(`http://127.0.0.1:${env.gwPort}`, '/login');
+    assert.equal(stillServing.status, 200, 'old listener still serves after replacement cleanup');
   });
 });

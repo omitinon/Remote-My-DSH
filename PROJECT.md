@@ -177,7 +177,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ## 8. 当前实现状态与本次整理范围
 
-`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 211/211，2026-08-18 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
+`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 233/233，2026-08-19 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
 
 本次提交会把原工作区全部未提交内容与本文件、`AGENTS.md` 一并纳入版本控制，范围包括：
 

@@ -185,83 +185,88 @@ function wrapFetch(origFetch, state, paddingBytes) {
 }
 
 /** Decode and re-frame a /api/rpc response body into a browser Response. */
-async function rebuildResponse(rpcRes, state, expectedRpcId) {
-  const reader = rpcRes.body.getReader();
-  const frames = new AsyncFrameReader(reader);
-
-  // --- read until the first 'res' payload (rot head frames are applied) -----
-  let firstP = null;
-  let firstErr = null;
-  {
-    let candidate = await frames.next();
-    for (;;) {
-      if (candidate.done) return new Response(null, { status: 204 });
-      let p;
-      try {
-        p = await decodeS2c(state, candidate.value);
-      } catch (err) {
-        firstErr = err;
-        break;
-      }
-      if (!p) {
-        candidate = await frames.next();
-        continue;
-      }
-      if (p.t === 'rot') {
-        candidate = await frames.next();
-        continue;
-      }
-      if (p.t === 'close') return new Response(null, { status: 204 });
-      if (p.t !== 'res') {
-        // Unknown frame type: fail loud instead of silently skipping — a skip
-        // here was the SSE-hang bug (bootstrap.js, fixed).
-        firstErr = new Error(`dsh-remote: unknown frame type "${p.t}"`);
-        break;
-      }
-      if (expectedRpcId && p.rpcId && p.rpcId !== expectedRpcId) {
-        candidate = await frames.next();
-        continue;
-      }
-      firstP = p;
-      break;
+async function readResponseHead(frames, state, expectedRpcId) {
+  // Read through rot/duplicate frames until the first response payload. Keep
+  // terminal responses here so rebuildResponse owns only the error boundary.
+  let candidate = await frames.next();
+  for (;;) {
+    if (candidate.done) return { response: new Response(null, { status: 204 }) };
+    let payload;
+    try {
+      payload = await decodeS2c(state, candidate.value);
+    } catch (error) {
+      return { error };
     }
-  }
-
-  if (firstErr) {
-    // MAC failure (or unknown frame): the socket died but the session survives
-    // (PLAN §5.2). Surface a 502 so the app can retry; never clear the session.
-    console.error('[dsh-remote] response frame decode failed:', firstErr);
-    return new Response('dsh-remote: response frame failed authentication', {
-      status: 502,
-      headers: { 'content-type': 'text/plain; charset=utf-8' },
-    });
-  }
-
-  const status = typeof firstP.status === 'number' ? firstP.status : 200;
-  const headers = new Headers(firstP.headers || {});
-
-  // Single-frame (non-streaming) response.
-  if (firstP.done === true) {
-    if (firstP.body) {
-      const chunk = unb64(firstP.body);
-      return new Response(
-        new ReadableStream({
-          start(controller) {
-            controller.enqueue(chunk);
-            controller.close();
-          },
-        }),
-        { status, headers },
-      );
+    if (!payload) {
+      candidate = await frames.next();
+      continue;
     }
-    return new Response(null, { status, headers });
+    if (payload.t === 'rot') {
+      candidate = await frames.next();
+      continue;
+    }
+    if (payload.t === 'close') return { response: new Response(null, { status: 204 }) };
+    if (payload.t !== 'res') {
+      // Unknown frame type: fail loud instead of silently skipping — a skip
+      // here was the SSE-hang bug (bootstrap.js, fixed).
+      return { error: new Error(`dsh-remote: unknown frame type "${payload.t}"`) };
+    }
+    if (expectedRpcId && payload.rpcId && payload.rpcId !== expectedRpcId) {
+      candidate = await frames.next();
+      continue;
+    }
+    return { payload };
   }
+}
 
+function responseFrameError(error) {
+  console.error('[dsh-remote] response frame decode failed:', error);
+  return new Response('dsh-remote: response frame failed authentication', {
+    status: 502,
+    headers: { 'content-type': 'text/plain; charset=utf-8' },
+  });
+}
+
+function validateResponseStatus(firstP, status) {
+  if (!Number.isInteger(status) || status < 200 || status > 599) {
+    throw new Error(`dsh-remote: invalid response status ${String(status)}`);
+  }
+  const noBodyStatus = status === 204 || status === 205 || status === 304;
+  const hasBody = firstP.body !== undefined && firstP.body !== null;
+  if (noBodyStatus && (firstP.done !== true || hasBody)) {
+    throw new Error(`dsh-remote: response status ${status} cannot have a body`);
+  }
+}
+
+function rebuildSingleResponse(firstP, status, headers) {
+  if (firstP.body) {
+    const chunk = unb64(firstP.body);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      { status, headers },
+    );
+  }
+  return new Response(null, { status, headers });
+}
+
+function rebuildStreamResponse(reader, frames, state, expectedRpcId, firstP, status, headers) {
   // Streaming response: let ReadableStream.pull drive the upstream reader so
   // a slow application cannot make the gateway response queue grow forever.
   let pending = firstP;
   let finished = false;
   let pulling = null;
+  let cancelPromise = null;
+  const cancelReader = () => {
+    if (!cancelPromise) {
+      cancelPromise = Promise.resolve().then(() => reader.cancel()).catch(() => {});
+    }
+    return cancelPromise;
+  };
   const stream = new ReadableStream({
     async pull(controller) {
       if (finished) return;
@@ -316,6 +321,7 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
           } catch {
             // controller already closed
           }
+          void cancelReader();
         } finally {
           pulling = null;
         }
@@ -324,14 +330,43 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
     },
     async cancel() {
       finished = true;
-      try {
-        await reader.cancel();
-      } catch {
-        // already done
-      }
+      await cancelReader();
     },
   });
   return new Response(stream, { status, headers });
+}
+
+/** Decode and re-frame a /api/rpc response body into a browser Response. */
+async function rebuildResponse(rpcRes, state, expectedRpcId) {
+  const reader = rpcRes.body.getReader();
+  const frames = new AsyncFrameReader(reader);
+  const head = await readResponseHead(frames, state, expectedRpcId);
+  if (head.response) return head.response;
+  if (head.error) {
+    // MAC failure (or unknown frame): the socket died but the session survives
+    // (PLAN §5.2). Surface a 502 so the app can retry; never clear the session.
+    console.error('[dsh-remote] response frame decode failed:', head.error);
+    return new Response('dsh-remote: response frame failed authentication', {
+      status: 502,
+      headers: { 'content-type': 'text/plain; charset=utf-8' },
+    });
+  }
+
+  const firstP = head.payload;
+  const status = firstP.status === undefined ? 200 : firstP.status;
+  try {
+    validateResponseStatus(firstP, status);
+  } catch (error) {
+    try {
+      await reader.cancel();
+    } catch {
+      // already done
+    }
+    return responseFrameError(error);
+  }
+  const headers = new Headers(firstP.headers || {});
+  if (firstP.done === true) return rebuildSingleResponse(firstP, status, headers);
+  return rebuildStreamResponse(reader, frames, state, expectedRpcId, firstP, status, headers);
 }
 
 export { wrapFetch };

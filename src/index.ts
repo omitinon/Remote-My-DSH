@@ -56,6 +56,7 @@ import {
   proxyUpgrade,
   secureResponseHeaders,
 } from './server/proxy.js';
+import type { ProxyContext } from './server/proxy-util.js';
 import { wsIsUpgrade } from './server/wsutil.js';
 import {
   allowIpAllowed,
@@ -259,6 +260,11 @@ export async function apply(ctx: Context): Promise<void> {
     return normalizeIp(req.socket.remoteAddress ?? 'unknown');
   }
 
+  /** Build the shared proxy context from the current gateway configuration. */
+  function buildProxyContext(c: GatewayConfig): ProxyContext {
+    return { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
+  }
+
   // --- runtime assembly (batch B2 split) ------------------------------------
   // GatewayListener owns the http(s) listener lifecycle (incl. hot-reload
   // rollback); SettingsApi owns /api/remote-gateway/* plus the shared http
@@ -425,7 +431,7 @@ export async function apply(ctx: Context): Promise<void> {
         }
         // Everything else (data plane, /api/remote-gateway/* proxied to the
         // inner webServer, static reverse proxy, SPA) -> proxy seam.
-        const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
+        const proxyCtx = buildProxyContext(c);
         const decision = decideAuth(req, proxyCtx, pathname);
         if (decision === 'deny') {
           settingsApi.writeJson(res, 401, { ok: false, error: 'unauthorized' });
@@ -492,7 +498,7 @@ export async function apply(ctx: Context): Promise<void> {
         socket.destroy();
         return;
       }
-      const proxyCtx = { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
+      const proxyCtx = buildProxyContext(c);
       if (decideAuth(req, proxyCtx, pathname) !== 'ok') {
         socket.destroy(); // unauthenticated upgrade: never touch the inner layer
         return;

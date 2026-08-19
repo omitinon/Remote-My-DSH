@@ -38,6 +38,7 @@ PROJECT.md                   完整项目说明
 README.md                    用户使用说明
 PLAN.md                      设计决策、协议规格和规划记录（章节编号为代码引用锚点）
 拆分方案.md                  代码拆分与重构方案（transport/index/proxy 大文件拆分，批次 A/B，已执行完毕）
+审查修复方案.md              审查结论 + 修复实施（安全边界/恢复链 fail-closed/简洁化批次 1-4，已实施）
 REMOTE_MOBILE_ADAPT_PLAN.md  远程手机竖屏适配方案（阶段一待执行）
 CHANGELOG.md                 统一变更记录入口（批次分节、已同步/未同步标记）
 archive/                     已实施的一次性方案、验收记录与历史诊断报告（归档冻结，不索引）
@@ -117,11 +118,11 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 215/215，15 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 233/233，16 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾的已提交批次——**提交4（Browser 在线会话 + 面板 UI，本次）**：`session` 简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+`/`fixed:` 前缀兼容读取并统一 Browser 在线语义；`src/session/manager.ts` WS 连接数保护（父子会话共享、幂等 attach/detach、断线宽限窗口），加密/明文 WS 全接入连接生命周期；`src/client/panel.ts` session 只编辑时长并提交 `browser+<dur>`，原生下拉替换为主题化 ARIA 菜单；`npm test` 215/215 全绿。**提交3（代码拆分批次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
+当前索引覆盖本次收尾的已提交批次——**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化，本次）**：3 个只读审查 Agent 并行总审查（审查结论见 `审查修复方案.md`）后实施——F-1 `readSession` 区分存储访问异常与内容损坏（修复隐私模式/存储禁用下无限 /login 回归）；F-2 流式 pull 错误先报错再清理上游；F-3 rpc 413 补 close 兜底；S-1 `proxy-util.ts` 新增 `readReqBody` 统一收口三处 body reader 模板；S-3/S-4 死代码清理；删除根目录 `NUL`；`npm test` 233/233 全绿。更早提交为**提交4（Browser 在线会话 + 面板 UI）**（215/215）：`session` 简洁时长、WS 连接生命周期、主题化面板；**提交3（代码拆分批次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
 
 - **提交4 · Browser 在线会话 + 面板 UI（本次，2026-08-19）**：
   - `src/config.ts`：`session` 支持设置面板简洁 `数字+s/m/h` 格式，0 值统一按 30 秒兜底；旧 `browser+<dur>` / `fixed:<dur>` 继续读取并统一解析为 Browser 在线策略（`fixed:` 不再固定到期）。

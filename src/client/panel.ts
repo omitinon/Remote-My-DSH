@@ -100,6 +100,43 @@ function normalizeSessionDuration(value) {
   return { value: amount === 0 ? '30s' : raw, isZero: amount === 0 };
 }
 
+// Keep saveConfig's form checks independent from React state and translations.
+// Returning stable error keys lets the event handler preserve the existing
+// localized notice behavior while making the validation logic directly
+// testable in isolation if needed.
+function validateConfigForm(form) {
+  const iterations = parseInt(form.iterations, 10);
+  if (!Number.isFinite(iterations) || iterations < PBKDF2_ITERATIONS_MIN) {
+    return { ok: false, error: 'iterations' };
+  }
+  if (!REFRESH_OPTIONS.includes(form.refresh)) {
+    return { ok: false, error: 'refresh' };
+  }
+  const session = normalizeSessionDuration(form.session);
+  if (!session) {
+    return { ok: false, error: 'session' };
+  }
+  return { ok: true, iterations, session };
+}
+
+function configPayloadFromForm(cfg, form, validation) {
+  const tls = form.tlsMode === 'path' ? form.tlsPath.trim() || cfg.tls : form.tlsMode;
+  return {
+    ...cfg,
+    port: parseInt(form.port, 10) || cfg.port,
+    crypto: form.crypto,
+    tls,
+    // The UI edits only the duration; the API continues to receive the
+    // browser sliding-session policy and never receives refresh here.
+    session: `browser+${validation.session.value}`,
+    padding: form.padding,
+    refresh: form.refresh,
+    allowIps: splitList(form.allowIps),
+    knownProxy: splitList(form.knownProxy),
+    iterations: validation.iterations,
+  };
+}
+
 function formFromConfig(config) {
   const isPath = config.tls !== 'off' && config.tls !== 'auto';
   return {
@@ -461,40 +498,20 @@ export function RemoteAccessPanel() {
   const saveConfig = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     if (!cfg || !form || busy) return;
-    // Hard validation before submit: PBKDF2 iterations must be >= 300k.
-    const iterations = parseInt(form.iterations, 10);
-    if (!Number.isFinite(iterations) || iterations < PBKDF2_ITERATIONS_MIN) {
-      setNotice({ kind: 'error', text: t('config.iterationsError') });
-      return;
-    }
-    // The refresh TTL must be one of the server's enumerated values.
-    if (!REFRESH_OPTIONS.includes(form.refresh)) {
-      setNotice({ kind: 'error', text: t('config.refreshError') });
-      return;
-    }
-    const session = normalizeSessionDuration(form.session);
-    if (!session) {
-      setNotice({ kind: 'error', text: t('config.sessionError') });
+    const validation = validateConfigForm(form);
+    if (!validation.ok) {
+      const errorText = {
+        iterations: 'config.iterationsError',
+        refresh: 'config.refreshError',
+        session: 'config.sessionError',
+      }[validation.error];
+      setNotice({ kind: 'error', text: t(errorText) });
       return;
     }
     setBusy(true);
     setNotice(null);
     try {
-      const tls = form.tlsMode === 'path' ? form.tlsPath.trim() || cfg.tls : form.tlsMode;
-      const next = {
-        ...cfg,
-        port: parseInt(form.port, 10) || cfg.port,
-        crypto: form.crypto,
-        tls,
-        // The UI edits only the duration; the API continues to receive the
-        // browser sliding-session policy and never receives refresh here.
-        session: `browser+${session.value}`,
-        padding: form.padding,
-        refresh: form.refresh,
-        allowIps: splitList(form.allowIps),
-        knownProxy: splitList(form.knownProxy),
-        iterations,
-      };
+      const next = configPayloadFromForm(cfg, form, validation);
       const res = await putJson(API_CONFIG, next);
       if (res.ok) {
         const data = res.data || {};

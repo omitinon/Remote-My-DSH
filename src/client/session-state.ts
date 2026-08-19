@@ -50,18 +50,88 @@ function withTimeout(promise, ms, label, onTimeout) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-function readSession() {
+function readSession({ strict = false } = {}) {
+  // Storage unavailability (private mode / policy blocking getItem) is "no
+  // record", never corruption: the IndexedDB remember-device resume tier must
+  // stay reachable (mirrors hasGatewaySession/persist's lenient semantics).
+  let raw;
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    if (!raw) return null;
-    return JSON.parse(raw);
+    raw = sessionStorage.getItem(SESSION_KEY);
   } catch {
     return null;
   }
+  if (!raw) return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return strict ? corruptSessionError() : null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return strict ? corruptSessionError() : null;
+  }
+  return parsed;
+}
+
+function corruptSessionError() {
+  const failure = new Error('corrupt session record');
+  failure.code = 'DSH_CORRUPT_SESSION';
+  return failure;
 }
 
 function toNonNeg(v) {
   return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+}
+
+/**
+ * Execute one bootstrap JSON request with the same bounded request/JSON parse
+ * windows used by both recovery handshakes. The controller is shared so either
+ * timeout can cancel the underlying fetch, while HTTP errors retain the
+ * handshake-specific status and message consumed by restoreSession.
+ */
+async function fetchHandshakeJson(origFetch, path, body, label, responseLabel) {
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const request = origFetch(path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+    ...(controller ? { signal: controller.signal } : {}),
+  });
+  const abort = () => {
+    try {
+      if (controller) controller.abort();
+    } catch {
+      // ignore
+    }
+  };
+  const res = await withTimeout(request, BOOT_TIMEOUT_MS, label, abort);
+  if (!res.ok) {
+    const err = new Error(`${label.replace('remote ', '')} failed: HTTP ${res.status}`);
+    err.httpStatus = res.status;
+    throw err;
+  }
+  return withTimeout(res.json(), BOOT_TIMEOUT_MS, responseLabel, abort);
+}
+
+function validateHandshakeResponse(data, fields, label) {
+  if (!data || fields.some((field) => typeof data[field] !== 'string')) {
+    throw new Error(`${label} response incomplete`);
+  }
+  return data;
+}
+
+async function decodeHandshakeConf(s2cKey, frame, sessionId, label) {
+  let decoded;
+  try {
+    decoded = await decodeFrame(s2cKey, unb64(frame));
+  } catch {
+    throw new Error(`${label} conf frame MAC failure`);
+  }
+  const conf = parsePayload(decoded.payload);
+  if (decoded.dir !== DIR_S2C || conf.t !== 'conf' || conf.v !== 1 || conf.sessionId !== sessionId) {
+    throw new Error(`${label} conf mismatch`);
+  }
+  return decoded.seq;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,55 +237,23 @@ async function restoreFromRecord(rec) {
 
 async function resumeHandshake(origFetch, idb) {
   const tabNonce = randomBytes(32);
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const request = origFetch('/remote/resume', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ sessionId: idb.sessionId, tabNonce: b64(tabNonce) }),
-    ...(controller ? { signal: controller.signal } : {}),
-  });
-  const res = await withTimeout(request, BOOT_TIMEOUT_MS, 'remote resume', () => {
-    try {
-      if (controller) controller.abort();
-    } catch {
-      // ignore
-    }
-  });
-  if (!res.ok) {
-    const err = new Error(`resume failed: HTTP ${res.status}`);
-    err.httpStatus = res.status;
-    throw err;
-  }
-  const data = await withTimeout(res.json(), BOOT_TIMEOUT_MS, 'remote resume response', () => {
-    try {
-      if (controller) controller.abort();
-    } catch {
-      // ignore
-    }
-  });
-  if (
-    !data ||
-    typeof data.tabSessionId !== 'string' ||
-    typeof data.serverRandom !== 'string' ||
-    typeof data.frame !== 'string'
-  ) {
-    throw new Error('resume response incomplete');
-  }
+  const data = validateHandshakeResponse(
+    await fetchHandshakeJson(
+      origFetch,
+      '/remote/resume',
+      { sessionId: idb.sessionId, tabNonce: b64(tabNonce) },
+      'remote resume',
+      'remote resume response',
+    ),
+    ['tabSessionId', 'serverRandom', 'frame'],
+    'resume',
+  );
   // Ks_tab = HKDF(Ks, info='tab' ‖ tab_nonce ‖ server_random); the IndexedDB
   // ikm is the persisted Ks bytes (v9: idb stores b64 bytes, no CryptoKey).
   const ksTab = await deriveTabKey(unb64(idb.ks), tabNonce, unb64(data.serverRandom));
   const dirs = await deriveDirectionKeys(ksTab);
   const s2cKey = await aeadKeyFromBytes(dirs.s2c);
-  let decoded;
-  try {
-    decoded = await decodeFrame(s2cKey, unb64(data.frame));
-  } catch {
-    throw new Error('resume conf frame MAC failure');
-  }
-  const conf = parsePayload(decoded.payload);
-  if (decoded.dir !== DIR_S2C || conf.t !== 'conf' || conf.v !== 1 || conf.sessionId !== data.tabSessionId) {
-    throw new Error('resume conf mismatch');
-  }
+  const confSeq = await decodeHandshakeConf(s2cKey, data.frame, data.tabSessionId, 'resume');
   const c2sKey = await aeadKeyFromBytes(dirs.c2s);
   return new SessionState({
     sessionId: unb64(data.tabSessionId),
@@ -224,7 +262,7 @@ async function resumeHandshake(origFetch, idb) {
     c2sKey,
     s2cKey,
     c2sNext: 0,
-    s2cNext: decoded.seq + 1,
+    s2cNext: confSeq + 1,
     remember: true,
   });
 }
@@ -245,56 +283,24 @@ async function resumeHandshake(origFetch, idb) {
  * is configured with refresh==='once' (the server enforces single-use).
  */
 async function refreshHandshake(origFetch, rBlob) {
-  const controller = typeof AbortController === 'function' ? new AbortController() : null;
-  const request = origFetch('/remote/refresh', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ r: rBlob }),
-    ...(controller ? { signal: controller.signal } : {}),
-  });
-  const res = await withTimeout(request, BOOT_TIMEOUT_MS, 'remote refresh', () => {
-    try {
-      if (controller) controller.abort();
-    } catch {
-      // ignore
-    }
-  });
-  if (!res.ok) {
-    const err = new Error(`refresh failed: HTTP ${res.status}`);
-    err.httpStatus = res.status;
-    throw err;
-  }
-  const data = await withTimeout(res.json(), BOOT_TIMEOUT_MS, 'remote refresh response', () => {
-    try {
-      if (controller) controller.abort();
-    } catch {
-      // ignore
-    }
-  });
-  if (
-    !data ||
-    typeof data.sessionId !== 'string' ||
-    typeof data.salt !== 'string' ||
-    typeof data.frame !== 'string'
-  ) {
-    throw new Error('refresh response incomplete');
-  }
+  const data = validateHandshakeResponse(
+    await fetchHandshakeJson(
+      origFetch,
+      '/remote/refresh',
+      { r: rBlob },
+      'remote refresh',
+      'remote refresh response',
+    ),
+    ['sessionId', 'salt', 'frame'],
+    'refresh',
+  );
   // The rid prefix is all the client needs from the R blob — the tag and the
   // rest of the envelope are for the server to verify.
   const rid = unb64(rBlob).subarray(0, 32);
   const ksRefresh = await deriveRefreshKey(rid, unb64(data.salt));
   const dirs = await deriveDirectionKeys(ksRefresh);
   const s2cKey = await aeadKeyFromBytes(dirs.s2c);
-  let decoded;
-  try {
-    decoded = await decodeFrame(s2cKey, unb64(data.frame));
-  } catch {
-    throw new Error('refresh conf frame MAC failure');
-  }
-  const conf = parsePayload(decoded.payload);
-  if (decoded.dir !== DIR_S2C || conf.t !== 'conf' || conf.v !== 1 || conf.sessionId !== data.sessionId) {
-    throw new Error('refresh conf mismatch');
-  }
+  const confSeq = await decodeHandshakeConf(s2cKey, data.frame, data.sessionId, 'refresh');
   const c2sKey = await aeadKeyFromBytes(dirs.c2s);
   return new SessionState({
     sessionId: unb64(data.sessionId),
@@ -303,27 +309,28 @@ async function refreshHandshake(origFetch, rBlob) {
     c2sKey,
     s2cKey,
     c2sNext: 0,
-    s2cNext: decoded.seq + 1,
+    s2cNext: confSeq + 1,
     remember: true,
   });
 }
 
 async function restoreSession(origFetch) {
-  const rec = readSession();
+  const rec = readSession({ strict: true });
   // v9: sessionStorage records v1 (b64 Ks bytes) and v2 both restore cleanly —
   // the record shape never carried a CryptoKey. Only IndexedDB v1 records do
-  // (handled below).
-  if (rec && (rec.v === 1 || rec.v === 2) && typeof rec.sessionId === 'string' && typeof rec.ks === 'string') {
+  // (handled below). Any non-empty record that is not a usable Ks record is
+  // corrupt; do not silently fall through to a weaker recovery path.
+  if (rec) {
+    if (!((rec.v === 1 || rec.v === 2) && typeof rec.sessionId === 'string' && typeof rec.ks === 'string')) {
+      const failure = new Error('corrupt session record');
+      failure.code = 'DSH_CORRUPT_SESSION';
+      throw failure;
+    }
     try {
       return await restoreFromRecord(rec);
     } catch (err) {
       console.error('[dsh-remote] corrupt session record:', err);
-      try {
-        sessionStorage.removeItem(SESSION_KEY);
-      } catch {
-        // ignore
-      }
-      return null;
+      throw err;
     }
   }
   // No sessionStorage record → try the remember-this-device resume handshake.
@@ -332,9 +339,9 @@ async function restoreSession(origFetch) {
     idb = await withTimeout(idbGet(), BOOT_TIMEOUT_MS, 'IndexedDB read');
   } catch (err) {
     console.error('[dsh-remote] IndexedDB read failed:', err);
-    // A timeout is not equivalent to "no remembered session": allowing the
-    // passthrough path here would downgrade a crypto-on tab to plaintext.
-    if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
+    // Any ordinary IndexedDB failure is a bootstrap failure, not an empty
+    // store. Falling through would downgrade a crypto-on tab to plaintext.
+    throw err;
   }
   // Three-tier recovery chain (REMOTE_AUTH_REFRESH_PLAN §3.3):
   //   1. sessionStorage Ks record (handled above, zero network round-trips)
@@ -378,7 +385,10 @@ async function restoreSession(origFetch) {
           throw err;
         }
       } else {
-        return null;
+        // Only resume HTTP 401 is recoverable via the refresh tier. Network,
+        // malformed, MAC and conf-mismatch failures must reject so the
+        // transport remains gated and the tab is sent to /login.
+        throw err;
       }
     }
   }

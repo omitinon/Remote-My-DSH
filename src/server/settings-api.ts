@@ -24,7 +24,7 @@ import type { VerifierStore, VerifierRecord } from '../auth/verifier.js';
 import type { SessionManager } from '../session/manager.js';
 import type { Audit } from '../auth/audit.js';
 import type { LoginHandler } from '../auth/login.js';
-import { secureResponseHeaders } from './proxy.js';
+import { readReqBody, secureResponseHeaders } from './proxy-util.js';
 
 const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
 
@@ -170,21 +170,12 @@ export class SettingsApi {
   }
 
   readBody(req: IncomingMessage, limit: number): Promise<string> {
-    return new Promise((resolve, reject) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      req.on('data', (c: Buffer) => {
-        size += c.length;
-        if (size > limit) {
-          req.destroy();
-          reject(new Error('body too large'));
-          return;
-        }
-        chunks.push(c);
-      });
-      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-      req.on('error', reject);
-    });
+    return readReqBody(req, {
+      limit,
+      guardClose: true,
+      destroyOnTooLarge: true,
+      tooLargeMessage: 'body too large',
+    }).then((chunks) => Buffer.concat(chunks).toString('utf8'));
   }
 
   serveFile(res: ServerResponse, filePath: string, contentType: string): void {

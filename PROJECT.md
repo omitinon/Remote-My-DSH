@@ -25,6 +25,7 @@
 - `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
 - `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一/二已实现部署；缩放机制困境已暂停，待后续方向）。
 - `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数签名 + TLS 证书指纹核对实现计划（已拍板，未实施）。
+- `REMOTE_PASSIVE_MITM_PLAN.md`：HTTP 被动中间人防护增强计划（四项内容全部实施完成 + 两轮审查修复，2026-08-20；实施状态标注见该文件文首）。
 - `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
 
@@ -113,6 +114,7 @@ DSH Cordis host
 | `refresh` | `'12h'`（“记住此设备”的免登录恢复凭据；`once` 一次成功使用后失效） |
 | `tokenLifetime` | `'permanent'`（`once` / 时长档自动轮换，上架前人工切 `12h`） |
 | `padding` | `'off'`（`4k` / `16k`） |
+| `allowInsecureRemote` | `false`（显式降级开关；仅当 `tls:off` + `crypto:off` 且绑定地址非 loopback 时生效，为 `true` 才放行否则启动 fail-loud） |
 | `allowIps` | `[]` |
 | `knownProxy` | `[]` |
 | `iterations` | `600000`（口令模式下限 300000；随机 token 取 100k 档） |
@@ -166,6 +168,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 - challenge 表、并发登录、登录参数拉取和失败退避均有容量或频率限制。
 - AEAD 保护完整性，session 级序号窗口抵抗重放；会话密钥链式轮换不杀会话；验证器指纹变化使旧 R 刷新凭据与旧 token 登录失效（已保持会话保留；需要立即吊销全部会话时用 `/remote/logout-all` 或 `token/disable`）。
 - relay 未配置 `knownProxy` 时不会盲目信任任意 XFF；不可信来源使用有界的尝试键，避免限流状态无限增长。
+- 被动中间人防护（2026-08-20 加固）：resume 需一次性 challenge + main `Ks` AEAD proof（错误三态 `no-session`/`no-challenge`/`bad-proof`，仅 `no-session` 才允许客户端降级、其余保持 fail-closed 不清恢复材料）；refresh 的 `R` 绑定设备公钥——有 `Ks` 时只走 AEAD 控制层、无 `Ks` 时走设备密钥证明，完整 `R` 永不进 HTTP 明文 body；非 loopback 的 `crypto:off` 明文远程在启动时被拒（唯一例外是显式 `allowInsecureRemote: true`）；refresh 消费/撤销状态经 `<profile>/remote-refresh-registry.json` 持久化，重启后旧 R 重放仍被拒。
 - 当前注销请求必须携带当前会话 cookie，不能凭 body 中的其他 session ID 注销他人会话。
 
 ### 明确不防护的内容
@@ -177,7 +180,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ## 8. 当前实现状态与本次整理范围
 
-`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 233/233，2026-08-19 全量跑通），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
+`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 **285/285**，19 套件，2026-08-20 全量跑通；`npm run test:protocol` 40/40），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
 
 本次提交会把原工作区全部未提交内容与本文件、`AGENTS.md` 一并纳入版本控制，范围包括：
 

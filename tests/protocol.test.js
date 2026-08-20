@@ -33,6 +33,13 @@ import {
   importEcdhPublicKey,
   ecdhSecret,
   deriveProofKey,
+  deriveResumeProofKey,
+  encodeResumeProofPlain,
+  deriveRidProofKey,
+  encodeRidProofPlain,
+  deriveRefreshProofKey,
+  encodeRefreshProofPlain,
+  b64,
   deriveSessionKey,
   deriveDirectionKeys,
   deriveRotatedKey,
@@ -468,6 +475,108 @@ test('deriveTabKey: byte-ikm only (v9: the CryptoKey branch was removed)', async
   // raw bytes are the only ikm form — stability and sensitivity hold.
   assert.deepEqual(await deriveTabKey(ks, tabNonce, sr), await deriveTabKey(ks, tabNonce, sr));
   assert.ok(!bytesEqual(await deriveTabKey(ks, tabNonce, sr), await deriveTabKey(randomBytes(KEY_LEN), tabNonce, sr)));
+});
+
+// ---------------------------------------------------------------------------
+// 11b. resume-proof key + canonical plaintext (REMOTE_PASSIVE_MITM_PLAN §6)
+// ---------------------------------------------------------------------------
+
+test('deriveResumeProofKey: domain-separated from login proof and direction keys', async () => {
+  const ks = randomBytes(KEY_LEN);
+  const kpResume = await deriveResumeProofKey(ks);
+  assert.equal(kpResume.length, KEY_LEN);
+  // Deterministic for the same Ks.
+  assert.deepEqual(kpResume, await deriveResumeProofKey(ks));
+  // Domain separation: a resume proof key is NOT the login proof key, NOT a
+  // direction subkey and NOT Ks itself.
+  assert.ok(!bytesEqual(kpResume, await deriveProofKey(ks)));
+  const dirs = await deriveDirectionKeys(ks);
+  assert.ok(!bytesEqual(kpResume, dirs.c2s));
+  assert.ok(!bytesEqual(kpResume, dirs.s2c));
+  assert.ok(!bytesEqual(kpResume, ks));
+  // A different Ks yields a different resume proof key.
+  assert.ok(!bytesEqual(kpResume, await deriveResumeProofKey(randomBytes(KEY_LEN))));
+});
+
+test('encodeResumeProofPlain: canonical, unambiguous, and round-trips through AEAD', async () => {
+  const ks = randomBytes(KEY_LEN);
+  const kp = await aeadKeyFromBytes(await deriveResumeProofKey(ks));
+  const plain = encodeResumeProofPlain({
+    op: 'resume',
+    version: PROTOCOL_VERSION,
+    sessionId: b64(randomSessionId()),
+    tabNonce: b64(randomBytes(32)),
+    challenge: b64(randomBytes(32)),
+    serverRandom: b64(randomBytes(32)),
+  });
+  // NUL-joined UTF-8 string.
+  const decoded = td.decode(plain);
+  assert.ok(decoded.startsWith('resume\u0000'));
+  const nonce = randomBytes(NONCE_LEN);
+  const ct = await aeadEncrypt(kp, nonce, plain);
+  const back = await aeadDecrypt(kp, nonce, ct);
+  assert.deepEqual(back, plain);
+  // A different field (e.g. op) changes every byte-string.
+  const other = encodeResumeProofPlain({
+    op: 'refresh',
+    version: PROTOCOL_VERSION,
+    sessionId: b64(randomSessionId()),
+    tabNonce: b64(randomBytes(32)),
+    challenge: b64(randomBytes(32)),
+    serverRandom: b64(randomBytes(32)),
+  });
+  assert.ok(!bytesEqual(plain, other));
+});
+
+// ---------------------------------------------------------------------------
+// 11c. rid-proof key + canonical plaintext (审查修复 F4: register-device
+// possession proof) — and the client-compat refresh-proof primitives (F2)
+// ---------------------------------------------------------------------------
+
+test('deriveRidProofKey: domain-separated from every other proof key; deterministic per rid', async () => {
+  const rid = randomBytes(32);
+  const kpRid = await deriveRidProofKey(rid);
+  assert.equal(kpRid.length, KEY_LEN);
+  // Deterministic for the same rid.
+  assert.deepEqual(kpRid, await deriveRidProofKey(rid));
+  // A different rid yields a different key.
+  assert.ok(!bytesEqual(kpRid, await deriveRidProofKey(randomBytes(32))));
+  // Domain separation: NOT the login proof key, NOT the resume proof key, NOT
+  // a direction subkey, NOT the refresh-proof key.
+  assert.ok(!bytesEqual(kpRid, await deriveProofKey(rid)));
+  assert.ok(!bytesEqual(kpRid, await deriveResumeProofKey(rid)));
+  assert.ok(!bytesEqual(kpRid, await deriveRefreshProofKey(rid)));
+  const dirs = await deriveDirectionKeys(rid);
+  assert.ok(!bytesEqual(kpRid, dirs.c2s));
+  assert.ok(!bytesEqual(kpRid, dirs.s2c));
+});
+
+test('encodeRidProofPlain: canonical and round-trips through AEAD; op is bound', async () => {
+  const rid = randomBytes(32);
+  const deviceId = b64(randomBytes(16));
+  const kp = await aeadKeyFromBytes(await deriveRidProofKey(rid));
+  const plain = encodeRidProofPlain({ op: 'rid-proof', version: PROTOCOL_VERSION, deviceId });
+  const decoded = td.decode(plain);
+  assert.ok(decoded.startsWith('rid-proof\u0000'), 'op domain is rid-proof');
+  const nonce = randomBytes(NONCE_LEN);
+  const ct = await aeadEncrypt(kp, nonce, plain);
+  assert.deepEqual(await aeadDecrypt(kp, nonce, ct), plain);
+  // A different op (e.g. a recorded device proof op) changes every byte-string.
+  const other = encodeRidProofPlain({ op: 'refresh', version: PROTOCOL_VERSION, deviceId });
+  assert.ok(!bytesEqual(plain, other));
+});
+
+test('refresh-proof primitives are CLIENT-COMPAT only (F2): present but the server no longer verifies them', async () => {
+  const rid = randomBytes(32);
+  const deviceId = b64(randomBytes(16));
+  const kp = await aeadKeyFromBytes(await deriveRefreshProofKey(rid));
+  assert.equal(kp.length, KEY_LEN);
+  const plain = encodeRefreshProofPlain({ op: 'refresh', version: PROTOCOL_VERSION, deviceId, ridHex: Buffer.from(rid).toString('hex') });
+  const nonce = randomBytes(NONCE_LEN);
+  const ct = await aeadEncrypt(kp, nonce, plain);
+  assert.deepEqual(await aeadDecrypt(kp, nonce, ct), plain);
+  // Domain-separated from the rid proof.
+  assert.ok(!bytesEqual(await deriveRefreshProofKey(rid), await deriveRidProofKey(rid)));
 });
 
 // ---------------------------------------------------------------------------

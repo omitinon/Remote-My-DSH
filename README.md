@@ -8,6 +8,7 @@
 
 - **挑战-应答认证，token proof 不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，proof 不携带 token，绝不写入网络链路。**但管理员 token 会以明文保存在受限权限的 `gateway.yml` 中**，并可由本机 CLI `dsh-remote token` 或受保护的 loopback 设置 API 读取；因此必须保护 profile 目录、文件权限与本机管理员权限。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
 - **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
+- **恢复链路被动中间人加固（2026-08-20）**：resume 增加一次性 challenge + main `Ks` AEAD proof（错误语义区分 `no-session`/`no-challenge`/`bad-proof`，只有 `no-session` 才允许客户端降级，弱网/重放不会误删 `Ks`）；“记住此设备”的 `R` 绑定设备公钥——传输只走 AEAD 控制层（有 `Ks`）或设备密钥证明（无 `Ks`），完整 `R` 永不进 HTTP 明文 body，refresh 成功后旧 `R` 立即轮换、消费/撤销状态持久化（重启后重放仍被拒）；非 loopback 明文远程（`crypto:off` + HTTP）默认拒绝启动，`allowInsecureRemote` 提供显式降级。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
 - **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器在线 + 2h 断线保留"——`session` 以简洁时长（`60s`/`30m`/`1h`，0 值按 30s 兜底）配置 Browser 在线策略：**WebSocket 在线期间会话一直有效**（连接数驱动，最后一条连接关闭后才开始保留倒计时），断线 ≤保留时长可 resume；旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；token 轮换周期可配 `tokenLifetime`（`once`/时长档自动轮换，默认 `permanent` 仅手动轮换）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效；需立即吊销用 `logout-all`/`token/disable`）。
 - **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
@@ -71,7 +72,7 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 ## 默认场景（v9 起任意源可用）
 
 - **默认零步骤 = 本机 `http://localhost:3443`**：回环地址登录与数据面加密开箱即用，零安装零配置。
-- **局域网 / 远程明文 HTTP 可直接使用（v9 起）**：浏览器加密后端为 noble 纯 JS 引擎（@noble/hashes / @noble/ciphers / @noble/curves），**任何安全上下文都可用**——非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`，甚至公网明文 HTTP）下登录握手与数据面加密全部工作，不再依赖 `crypto.subtle`（此前 P0 fail-loud 探测已移除）。
+- **局域网 / 远程明文 HTTP 可直接使用（v9 起）**：浏览器加密后端为 noble 纯 JS 引擎（@noble/hashes / @noble/ciphers / @noble/curves），**任何安全上下文都可用**——非回环 IP 明文 HTTP（如 `http://192.168.1.5:3443`，甚至公网明文 HTTP）下登录握手与数据面加密全部工作，不再依赖 `crypto.subtle`（此前 P0 fail-loud 探测已移除）。**注意（2026-08-20 加固）**：非 loopback 的明文远程仅限数据面加密模式（`crypto:on` / `auto`，默认即此）；若显式配 `crypto:off` + 非 loopback host，网关会拒绝启动（唯一例外是显式 `allowInsecureRemote: true` 的降级场景）。
 - **TLS 仍是推荐项，但不再是功能前提**：
   - `tls: auto` 自签证书：`dsh-remote ca` 导出根证书可选安装（安装后浏览器无告警）；不装根证书则首次访问点一次"继续访问"，加密功能仍然完整可用。
   - 或 `tls: <证书路径>` 使用真证书（如 Let's Encrypt）。
@@ -135,6 +136,7 @@ $ dsh-remote status
 | `port` | integer 1–65535 | `3443` | 监听端口 |
 | `tls` | `off` / `auto` / 证书路径 | `off` | `auto` = 自签（SAN 自动枚举本机地址）；路径 = 真证书（PEM bundle，或目录 `cert.pem`+`key.pem`，或 key 文件 + 旁路 `.crt`/`.cert.pem`） |
 | `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
+| `allowInsecureRemote` | boolean | `false` | 显式降级开关：仅当 `tls:off` + `crypto:off` 且绑定地址**非 loopback** 时生效——缺省/`false` 该组合启动失败（拒绝明文远程），显式 `true` 放行（开发/内网 overlay 场景，打 warn 审计）；loopback 开发场景不受影响 |
 | `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
 | `session` | 简洁时长 `60s`/`30m`/`1h`；兼容 `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话保留策略（Browser 在线）；`<dur>` 仅支持 `s`/`m`/`h`（`d` 仅旧 `browser+1d`/`fixed:1d` 兼容，换算为小时）。**Browser 在线**：WebSocket 在线期间会话一直有效（连接数驱动），最后一条连接关闭后才开始保留倒计时，断线 ≤保留时长重开可 resume 且倒计时重新计满，超时会话被清需重新登录；`0`/`0s`/`0m`/`0h` 统一按 30 秒兜底。旧 `browser+` 与 `fixed:` 前缀均兼容读取并统一为 Browser 在线语义（不再有固定到期模式） |
 | `refresh` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `12h` | “记住此设备”的免登录恢复凭据有效期；`once` 在一次成功使用后失效，过期后需重新输入访问令牌 |
@@ -164,6 +166,7 @@ $ dsh-remote status
 | 存储泄露（验证器/数据库） | 防——验证器 pepper 加密，无 pepper 不可登录（D2/D7） |
 | 登录 proof 重放 | 防——challenge 一次性 + 60s TTL + 成功即作废（D2） |
 | 密文重放/篡改 | 防——AEAD + 会话级 seq 窗口（跨重连延续） |
+| 恢复链路重放（录制 resume/refresh 后重放） | 防（2026-08-20 加固）——resume 需一次性 challenge + main `Ks` AEAD proof（错误三态可区分，仅 `no-session` 才降级、其余 fail-closed 不清恢复材料）；refresh 的 `R` 绑定设备公钥（有 `Ks` 走 AEAD 控制层、无 `Ks` 走设备密钥证明，完整 `R` 不进 HTTP 明文 body）；R 消费/撤销随 registry 文件持久化，重启后重放仍被拒；无设备绑定的旧格式 R 一律拒绝（`R_NO_DEVICE`，客户端温和引导重新登录补绑） |
 | 录流量 + 日后窃取 token/pepper 回解历史会话 | 防——ECDHE 前向保密（D17） |
 
 **不防（诚实声明）：**
@@ -196,6 +199,7 @@ $ dsh-remote status
 - **对接面清单**（升级回归测试面）：① webServer 服务契约（`register`/`registerUpgrade`/`registerFallback`/`tapIndex`/`host`/`port`）② `/api` 围栏语义（Host/Origin/sec-fetch-site 匹配）③ `/api` 事件路径与 JSON 信封格式 ④ 客户端模块机制（`dsh.client` 声明、`__DSH_BOOT__` 引导图、`/plugins/<id>/client.js` 路由）⑤ webStartup 端口解析 ⑥ 插件安装流 ⑦ 设置插槽契约（`settings.section`）。
 - **风险 18 残余边界（客户端模块加载失败网关侧不可感知）**：`client.js` 模块自身加载失败时网关侧无法感知——官方加载器时序为先于应用挂载，且没有客户端探针回传；升级 DSH 时按上面对接面清单第④条回归。
 - **升级流程建议**：先 `dsh-remote status` 冒烟（看 seam-probe 结果）→ 跑四态回归（crypto on/off × tls off/path/auto）→ 端到端抓包验证。
+- **恢复凭据升级说明（2026-08-20 加固）**：升级后旧的“记住此设备”R 若没有设备绑定，将被服务端拒绝（`R_NO_DEVICE`）；客户端优先用现有 `Ks` 恢复（新 resume proof 与升级兼容），仅当 `Ks` 失效时温和引导重新登录以绑定此设备，不会误删仍有效的恢复材料。已建立的在线会话不受影响。
 - **热重载**（DSH 设置面板改动，尽量热生效）：端口 / TLS / crypto 改动重建网关监听器（失败自动回滚旧监听、不静默降级）；**crypto/TLS 切换杀全部会话**（客户端重新登录，属预期）；padding 对后续帧即时生效（不重建监听器，当前活动连接的帧填充不回溯）；会话策略对后续会话即时生效；`allowIps` / `knownProxy` / `iterations` / `audit` / `maxBackoffMs` 无需重建立即生效。CLI 改动则下次启动生效（token 类除外，见 CLI 一节）。
 
 ## 发布

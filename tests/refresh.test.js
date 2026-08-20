@@ -23,6 +23,9 @@ import { createHmac } from 'node:crypto';
 import { VerifierStore, issueRefresh, verifyRefresh, verifierNonce } from '../lib/auth/verifier.js';
 import { LoginHandler } from '../lib/auth/login.js';
 import { ChallengeTable } from '../lib/auth/challenge.js';
+import { ResumeChallengeTable } from '../lib/auth/resume-challenge.js';
+import { DeviceChallengeTable } from '../lib/auth/device-challenge.js';
+import { DeviceRegistry } from '../lib/auth/device-registry.js';
 import { RateLimiter } from '../lib/auth/ratelimit.js';
 import { Audit } from '../lib/auth/audit.js';
 import { SessionManager } from '../lib/session/manager.js';
@@ -58,9 +61,13 @@ function makeHandler(store, cfg) {
     verifier: store,
     padding: 0,
   });
+  const devices = new DeviceRegistry(tmpdir());
   const login = new LoginHandler({
     verifier: store,
     challenges: new ChallengeTable(),
+    resumeChallenges: new ResumeChallengeTable(),
+    deviceChallenges: new DeviceChallengeTable(),
+    devices,
     limiter: new RateLimiter({ maxBackoffMs: 300_000 }),
     sessions,
     audit: new Audit(tmpdir()),
@@ -68,7 +75,26 @@ function makeHandler(store, cfg) {
     crypto: true,
     logger: () => {},
   });
-  return { login, sessions };
+  return { login, sessions, devices };
+}
+
+/**
+ * Device-bind an R so the legacy/anonymous refresh path (①) can pass the
+ * device gate. Mint an R, derive its ridHex, and register a device owning it.
+ */
+async function bindRToDevice(devices, store, cfg, rBlob) {
+  const raw = core.unb64(rBlob);
+  const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
+  const fpHex = await store.verifyFileFingerprint();
+  const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+  devices.registerDevice({
+    deviceId,
+    devicePubB64: core.b64(core.randomBytes(65)),
+    ridHex,
+    fpHex,
+    expiresAt: parseRefreshExp(cfg.refresh, Date.now()),
+  });
+  return { deviceId, ridHex };
 }
 
 /** A minimal IncomingMessage-like with a socket address, for clientIp(). */
@@ -203,8 +229,9 @@ describe('LoginHandler.handleRefresh', () => {
     const { dir, store } = await createVerifier();
     try {
       const cfg = defaultConfig(); // refresh: '12h'
-      const { login, sessions } = makeHandler(store, cfg);
+      const { login, sessions, devices } = makeHandler(store, cfg);
       const blob = await issueRefresh(store, cfg.refresh);
+      await bindRToDevice(devices, store, cfg, blob);
       const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
       assert.equal(out.status, 200);
       assert.equal(out.json.ok, true);
@@ -240,8 +267,9 @@ describe('LoginHandler.handleRefresh', () => {
     const { dir, store } = await createVerifier();
     try {
       const cfg = parseConfig({ refresh: 'once' });
-      const { login, sessions } = makeHandler(store, cfg);
+      const { login, sessions, devices } = makeHandler(store, cfg);
       const blob = await issueRefresh(store, cfg.refresh);
+      await bindRToDevice(devices, store, cfg, blob);
       const first = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
       assert.equal(first.status, 200);
       const second = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
@@ -253,16 +281,30 @@ describe('LoginHandler.handleRefresh', () => {
     }
   });
 
-  test("refresh 'permanent': same R usable multiple times", async () => {
+  test("refresh 'permanent': a refresh rotates the R — the old R dies, the returned NEW R keeps working", async () => {
     const { dir, store } = await createVerifier();
     try {
       const cfg = parseConfig({ refresh: 'permanent' });
-      const { login, sessions } = makeHandler(store, cfg);
+      const { login, sessions, devices } = makeHandler(store, cfg);
       const blob = await issueRefresh(store, cfg.refresh);
-      for (let i = 0; i < 3; i++) {
-        const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-        assert.equal(out.status, 200, `use #${i + 1} succeeds`);
-      }
+      await bindRToDevice(devices, store, cfg, blob);
+      // First use succeeds and returns a NEW R (rotation, REMOTE_PASSIVE_MITM_PLAN §5.4).
+      const first = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
+      assert.equal(first.status, 200);
+      assert.ok(typeof first.json.r === 'string' && first.json.r.length > 0, 'response carries the rotated R');
+      assert.notEqual(first.json.r, blob, 'the R is rotated, not echoed');
+      // The old R is consumed/revoked — a replay of it is refused.
+      const replay = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
+      assert.equal(replay.status, 401);
+      assert.ok(
+        replay.json.error === 'consumed' || replay.json.error === 'R_NO_DEVICE',
+        `old R refused after rotation (got ${replay.json.error})`,
+      );
+      // The NEW R (same device) keeps working — device-bound rotation.
+      const newR = String(first.json.r);
+      await bindRToDevice(devices, store, cfg, newR);
+      const again = await login.handleRefresh(fakeReq(), JSON.stringify({ r: newR }));
+      assert.equal(again.status, 200, 'rotated R works on the same device');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -315,6 +357,9 @@ describe('LoginHandler.handleRefresh', () => {
       const login = new LoginHandler({
         verifier: store,
         challenges: new ChallengeTable(),
+        resumeChallenges: new ResumeChallengeTable(),
+        deviceChallenges: new DeviceChallengeTable(),
+        devices: new DeviceRegistry(tmpdir()),
         limiter,
         sessions,
         audit: new Audit(tmpdir()),
@@ -371,6 +416,9 @@ describe('login remember', () => {
         const login = new LoginHandler({
           verifier: store,
           challenges: new ChallengeTable(),
+          resumeChallenges: new ResumeChallengeTable(),
+          deviceChallenges: new DeviceChallengeTable(),
+          devices: new DeviceRegistry(tmpdir()),
           limiter: new RateLimiter(),
           sessions,
           audit: new Audit(tmpdir()),
@@ -429,6 +477,7 @@ describe('login remember', () => {
       const login = new LoginHandler({
         verifier: store,
         challenges: new ChallengeTable(),
+        resumeChallenges: new ResumeChallengeTable(),
         limiter: new RateLimiter(),
         sessions,
         audit: new Audit(tmpdir()),

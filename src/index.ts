@@ -44,10 +44,13 @@ import {
 } from './config.js';
 import { resolveTlsOptions } from './server/tls.js';
 import { VerifierStore, verifierNonce } from './auth/verifier.js';
+import { DeviceRegistry } from './auth/device-registry.js';
+import { DeviceChallengeTable } from './auth/device-challenge.js';
 import * as core from './protocol/core.js';
 import { Audit } from './auth/audit.js';
 import { RateLimiter } from './auth/ratelimit.js';
 import { ChallengeTable, RateLimitedError } from './auth/challenge.js';
+import { ResumeChallengeTable } from './auth/resume-challenge.js';
 import { SessionManager } from './session/manager.js';
 import { LoginHandler } from './auth/login.js';
 import {
@@ -65,6 +68,7 @@ import {
   normalizeIp,
 } from './server/allowips.js';
 import { GatewayListener } from './server/listener.js';
+import { isLoopbackHost } from './server/loopback.js';
 import {
   accessAddresses,
   activeSessionCount,
@@ -126,6 +130,21 @@ export async function apply(ctx: Context): Promise<void> {
   });
   const challenges = new ChallengeTable();
   const stopChallengeSweeper = challenges.startSweeper();
+  // Resume challenges are a separate table from the login challenges
+  // (REMOTE_PASSIVE_MITM_PLAN §6.3): consuming one must never consume the
+  // other, and each has its own sweeper/TTL.
+  const resumeChallenges = new ResumeChallengeTable();
+  const stopResumeChallengeSweeper = resumeChallenges.startResumeSweeper();
+  // Device challenges (REMOTE_PASSIVE_MITM_PLAN §5.3): one-shot challenge +
+  // disposable server ephemeral ECDH pair for the device-proof refresh. A
+  // third, fully independent table so a login/resume flood cannot eat a
+  // pending device challenge or vice versa.
+  const deviceChallenges = new DeviceChallengeTable();
+  const stopDeviceChallengeSweeper = deviceChallenges.startSweeper();
+  // Device + refresh-credential registry (REMOTE_PASSIVE_MITM_PLAN §5/§10.2):
+  // persisted to <profile>/remote-refresh-registry.json so consumption,
+  // revocation and binding survive a gateway restart.
+  const devices = new DeviceRegistry(dir);
   const limiter = new RateLimiter({ maxBackoffMs: cfg.maxBackoffMs });
 
   // --- m1: per-IP fixed window for /remote/login-params (anonymous pulls) ----
@@ -161,6 +180,9 @@ export async function apply(ctx: Context): Promise<void> {
     new LoginHandler({
       verifier,
       challenges,
+      resumeChallenges,
+      deviceChallenges,
+      devices,
       limiter,
       sessions,
       audit,
@@ -262,7 +284,24 @@ export async function apply(ctx: Context): Promise<void> {
 
   /** Build the shared proxy context from the current gateway configuration. */
   function buildProxyContext(c: GatewayConfig): ProxyContext {
-    return { innerPort: ctx.webServer.port, crypto: cryptoEnabled(c), sessions, audit };
+    return {
+      innerPort: ctx.webServer.port,
+      crypto: cryptoEnabled(c),
+      sessions,
+      audit,
+      // AEAD control-plane handler (REMOTE_PASSIVE_MITM_PLAN §5.2): the
+      // rpc-proxy intercepts control paths inside /api/rpc frames and hands
+      // them here instead of forwarding to the inner DSH webServer. Currently
+      // only the device-public-key registration — the AEAD control-layer
+      // refresh (CONTROL_PATH_REFRESH) was removed (审查修复 F2): a bare
+      // recorded R must never mint a session without device-private-key proof.
+      controlHandler: async (req: IncomingMessage, path: string, body: string) => {
+        if (path === core.CONTROL_PATH_REGISTER_DEVICE) {
+          return state.login.handleRegisterDeviceControl(req, body);
+        }
+        return { status: 404, json: { ok: false, error: 'not-found' } };
+      },
+    };
   }
 
   // --- runtime assembly (batch B2 split) ------------------------------------
@@ -512,6 +551,25 @@ export async function apply(ctx: Context): Promise<void> {
 
   // --- full config apply (hot reload / enable / disable) ---------------------
   /**
+   * Fail-loud runtime guard (REMOTE_PASSIVE_MITM_PLAN §2.1/§9 服务端):
+   * a plaintext data plane (crypto:off, no TLS) is only acceptable on a
+   * loopback bind address (dev/test) or when the user explicitly opted in via
+   * `allowInsecureRemote: true`. Called with the ACTUAL bound address (after a
+   * successful listener bind), because the configured `host` string is not the
+   * address the OS actually bound ('::' may fall back to '0.0.0.0', etc.).
+   * crypto:auto/on never triggers; validateConfig deliberately stays host-blind.
+   */
+  function assertCryptoAllowedForHost(c: GatewayConfig, bound: { host: string; port: number }): void {
+    if (c.crypto === 'off' && c.tls === 'off' && !c.allowInsecureRemote && !isLoopbackHost(bound.host)) {
+      throw new Error(
+        `remote-gateway: refusing to run a plaintext (crypto:off) data plane on non-loopback host ` +
+          `"${bound.host}" (${bound.host}:${bound.port}); set crypto: auto/on, bind a loopback host, ` +
+          `or explicitly allow it with allowInsecureRemote: true`,
+      );
+    }
+  }
+
+  /**
    * Apply a full gateway config: persist, then hot-reload the listener for
    * port/tls/crypto/padding changes, kill all sessions on crypto/tls mode
    * switches, and apply everything else immediately without rebuilding.
@@ -539,6 +597,15 @@ export async function apply(ctx: Context): Promise<void> {
     if (!prev.enabled) {
       // Re-enabling: (re)start the listener.
       await rebuildListener(next, true);
+      // Fail-loud runtime guard on the ACTUAL bound address; on failure the
+      // caller (settings-api) rolls the config back. Stop the freshly bound
+      // listener so no half-open/plaintext listener survives.
+      try {
+        assertCryptoAllowedForHost(next, listener.currentBound!);
+      } catch (err) {
+        stopGateway();
+        throw err;
+      }
       logAccess(next, listener.currentBound!);
       scheduleTokenRotation(state.cfg);
       refreshControl(next);
@@ -556,6 +623,16 @@ export async function apply(ctx: Context): Promise<void> {
     }
     // Hot reload of listener-affecting fields.
     await rebuildListener(next, true);
+    // Fail-loud runtime guard on the ACTUAL bound address; on failure the
+    // caller (settings-api) rolls the config back. The previous listener was
+    // already released by the same-port rebuild path, so stop the fresh one to
+    // avoid leaving a plaintext listener bound on the new address.
+    try {
+      assertCryptoAllowedForHost(next, listener.currentBound!);
+    } catch (err) {
+      stopGateway();
+      throw err;
+    }
     if (modeSwitch) sessions.killAll('mode-switch');
     scheduleTokenRotation(state.cfg);
     refreshControl(next);
@@ -639,6 +716,9 @@ export async function apply(ctx: Context): Promise<void> {
       if (controlServer) void listener.closeServer(controlServer);
       sessions.dispose();
       stopChallengeSweeper();
+      stopResumeChallengeSweeper();
+      stopDeviceChallengeSweeper();
+      devices.dispose();
       paramsPulls.clear();
     };
   });
@@ -666,6 +746,16 @@ export async function apply(ctx: Context): Promise<void> {
       }
     }
     await listener.start(state.cfg);
+    // Fail-loud runtime guard on the ACTUAL bound address (the host string may
+    // be '::' which falls back to '0.0.0.0' on hosts without IPv6). On failure
+    // the whole plugin start aborts; stop the just-bound listener so no
+    // plaintext listener survives the rejection.
+    try {
+      assertCryptoAllowedForHost(state.cfg, listener.currentBound!);
+    } catch (err) {
+      stopGateway();
+      throw err;
+    }
     if (firstEnable) logAccess(cfg, listener.currentBound!);
   }
   scheduleTokenRotation(state.cfg);

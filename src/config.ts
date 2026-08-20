@@ -63,6 +63,13 @@ export interface GatewayConfig {
   tokenLifetime: string;
   /** Optional read-only control endpoint on 127.0.0.1 for `dsh-remote status`. */
   controlPort: number | null;
+  /**
+   * Explicit downgrade switch (REMOTE_PASSIVE_MITM_PLAN §2.1): when false
+   * (default) the gateway refuses to run a plaintext (crypto:off) data plane
+   * on a non-loopback bind address. Set true only for dev/LAN-overlay
+   * scenarios that knowingly accept passive MITM on cleartext HTTP.
+   */
+  allowInsecureRemote: boolean;
 }
 
 export function defaultConfig(): GatewayConfig {
@@ -84,6 +91,7 @@ export function defaultConfig(): GatewayConfig {
     refresh: '12h',
     tokenLifetime: 'permanent',
     controlPort: null,
+    allowInsecureRemote: false,
   };
 }
 
@@ -112,6 +120,7 @@ export const GatewaySchema = z.object({
   // schemastery 3.18 has no .nullable(); .required(false) marks null/undefined
   // input as optional and .default(null) supplies the fallback value.
   controlPort: z.natural().max(65535).required(false).default(null as unknown as number),
+  allowInsecureRemote: z.boolean().default(false),
 });
 
 /** Parse + validate user config. Throws with a clear message on misconfig. */

@@ -71,7 +71,7 @@ function injectedConfig() {
 
 /**
  * Is this origin currently running a gateway session? A sessionStorage Ks
- * record (v1 or v2 — same record shape, b64 Ks bytes) proves the tab was
+ * record (v1 / v2 / v3 — same record shape, b64 Ks bytes) proves the tab was
  * logged in through the gateway; a session also stored in IndexedDB is
  * detected asynchronously by installDataPlaneWrapper, so callers that need a
  * synchronous answer (the settings panel hiding its own section while the
@@ -81,7 +81,7 @@ export function hasGatewaySession() {
   const rec = readSession();
   return !!(
     rec &&
-    (rec.v === 1 || rec.v === 2) &&
+    (rec.v === 1 || rec.v === 2 || rec.v === 3) &&
     typeof rec.sessionId === 'string' &&
     typeof rec.ks === 'string'
   );
@@ -116,7 +116,7 @@ export function installDataPlaneWrapper() {
 
   // Session probe (v8): sessionStorage Ks record = gateway session present.
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.
-  // v9: records v1 (b64 bytes) and v2 both qualify — same record shape. No
+  // v9: records v1 / v2 / v3 (b64 bytes) all qualify — same record shape. No
   // secure-context gate: the noble engine runs on any origin (plaintext LAN
   // HTTP included), so a stored session is usable wherever this page loads.
   const hasPotentialSession = hasGatewaySession();

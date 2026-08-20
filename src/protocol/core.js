@@ -46,6 +46,16 @@ export const PBKDF2_ITERATIONS_MIN = 300_000;
 export const PBKDF2_ITERATIONS_TOKEN = 100_000;
 export const RPC_PATH = '/api/rpc'; // D18 generic path
 export const SEQ_WINDOW_DEFAULT = 128; // max(2 × concurrency, 128)
+// Control-plane paths carried INSIDE AEAD /api/rpc frame payloads
+// (REMOTE_PASSIVE_MITM_PLAN §5.2 + 审查修复 F2/F4). The rpc-proxy intercepts
+// these BEFORE any inner forward — they never reach the inner DSH webServer and
+// are never part of a business request. The plaintext /remote/refresh control
+// route is served by the gateway itself for the anonymous device-proof flow
+// (see src/index.ts). CONTROL_PATH_REFRESH (the AEAD control-layer refresh) was
+// REMOVED (审查修复 F2): a bare recorded R must never mint a session without
+// device-private-key proof — only the device-public-key registration remains a
+// frame-payload control path.
+export const CONTROL_PATH_REGISTER_DEVICE = '/remote/register-device';
 export const HEADER_LEN = 21;
 export const DIR_C2S = 0x63; // 'c'
 export const DIR_S2C = 0x73; // 's'
@@ -58,6 +68,10 @@ export const INFO = {
   tab: 'dsh-remote-tab', // Ks_tab = HKDF(Ks, info=tab ‖ tab_nonce ‖ server_random)
   refresh: 'dsh-remote-refresh', // Ks = HKDF(rid, info='refresh' ‖ server_random)
   rotate: 'dsh-remote-rotate', // Ks' = HKDF(Ks, salt=server_random) chained, never back to k
+  resumeProof: 'dsh-remote-resume-proof-v1', // Kp_resume = HKDF(Ks, info=resumeProof)
+  deviceProof: 'dsh-remote-device-proof-v1', // Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
+  refreshProof: 'dsh-remote-refresh-proof-v1', // (client-compat only, F2) Kp_refresh = HKDF(rid, info=refreshProof) — the AEAD control-layer refresh was REMOVED from the server; the in-repo client migrated to the device-proof flow (session-state.ts no longer references it), the export survives only for already-shipped browser bundles. Don't revive the control-layer refresh.
+  ridProof: 'dsh-remote-rid-proof-v1', // Kp_rid = HKDF(rid, info=ridProof) (register-device possession proof, 审查修复 F4)
 };
 
 const te = new TextEncoder();
@@ -176,6 +190,62 @@ export function deriveProofKey(k) {
   return hkdf(k, te.encode(INFO.proof));
 }
 
+/** Resume-proof key (REMOTE_PASSIVE_MITM_PLAN §2.3/§6): Kp_resume =
+ * HKDF(Ks, info=resumeProof), domain-separated from every data-plane key and
+ * from the login proof. Derived from the main session's Ks only; the tab Ks
+ * (Ks_tab) never signs a resume proof. */
+export function deriveResumeProofKey(ks) {
+  return hkdf(ks, te.encode(INFO.resumeProof));
+}
+
+/** Canonical resume-proof plaintext (REMOTE_PASSIVE_MITM_PLAN §6.2). A
+ * NUL-joined UTF-8 string binding the operation, protocol version, sessionId,
+ * tabNonce, challenge and serverRandom. Returning the encoded bytes keeps the
+ * comparison unambiguous (no JSON whitespace) and constant-time-friendly
+ * (bytesEqual). All dynamic fields are fixed-length base64, so the NUL
+ * separator cannot collide with the payload. Used verbatim by the node
+ * gateway (verification), the browser client (encryption) and the tests. */
+export function encodeResumeProofPlain({ op, version, sessionId, tabNonce, challenge, serverRandom }) {
+  const s = `${op}\u0000${version}\u0000${sessionId}\u0000${tabNonce}\u0000${challenge}\u0000${serverRandom}`;
+  return te.encode(s);
+}
+
+/** Canonical device-proof plaintext (REMOTE_PASSIVE_MITM_PLAN §5.3). A
+ * NUL-joined UTF-8 string binding the operation, protocol version, deviceId,
+ * challenge, the server's ephemeral public key and the device public key. All
+ * dynamic fields are fixed-length base64, so the NUL separator cannot collide
+ * with the payload. Used verbatim by the node gateway (verification), the
+ * browser client (encryption) and the tests. */
+export function encodeDeviceProofPlain({ op, version, deviceId, challenge, serverEphemeralPublicKey, devicePublicKey }) {
+  const s = `${op}\u0000${version}\u0000${deviceId}\u0000${challenge}\u0000${serverEphemeralPublicKey}\u0000${devicePublicKey}`;
+  return te.encode(s);
+}
+
+/** Canonical rid-proof plaintext for the register-device possession proof
+ * (审查修复 F4): Kp_rid = HKDF(rid, info=ridProof) protects a NUL-joined
+ * plaintext binding the operation, protocol version and deviceId. The rid is
+ * never in the request — the server derives Kp from the registry record's
+ * current rid, so a valid proof proves the caller holds that rid. The op field
+ * is the constant 'rid-proof', domain-separated from every other proof op so a
+ * recorded login/resume/device proof can never open the register-device slot. */
+export function encodeRidProofPlain({ op, version, deviceId }) {
+  const s = `${op}\u0000${version}\u0000${deviceId}`;
+  return te.encode(s);
+}
+
+/** Canonical refresh-proof plaintext for the AEAD control-layer refresh
+ * (REMOTE_PASSIVE_MITM_PLAN §5.2). CLIENT-COMPAT ONLY (审查修复 F2): the
+ * server removed the AEAD control-layer refresh — a bare recorded R must never
+ * mint a session without device-private-key proof. The plaintext primitive
+ * survives so ALREADY-SHIPPED browser bundles keep compiling; the in-repo
+ * client migrated to the device-proof flow (session-state.ts no longer
+ * references it); the server no longer verifies it. Don't revive the
+ * control-layer refresh. */
+export function encodeRefreshProofPlain({ op, version, deviceId, ridHex }) {
+  const s = `${op}\u0000${version}\u0000${deviceId}\u0000${ridHex}`;
+  return te.encode(s);
+}
+
 /** Ks = HKDF(k ‖ ss, info=session, salt=server-salt).
  * k and ss are both fixed 256-bit, concatenation is unambiguous (v7 note).
  * salt is server-random per login (v6: prevents nonce reuse across
@@ -185,6 +255,36 @@ export function deriveSessionKey(k, ss, salt) {
   ikm.set(k, 0);
   ikm.set(ss, k.length);
   return hkdf(ikm, te.encode(INFO.session), salt);
+}
+
+/** Device-proof key (REMOTE_PASSIVE_MITM_PLAN §5.3): Kp_device =
+ * HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof). Domain-
+ * separated from every data-plane key, the login proof and the resume proof,
+ * so a recorded proof can never be replayed across operations. Both sides
+ * derive it from the same one-shot ECDH shared secret; the server discards
+ * its ephemeral private key when the challenge is consumed. */
+export function deriveDeviceProofKey(ikm) {
+  return hkdf(ikm, te.encode(INFO.deviceProof));
+}
+
+/** Rid-proof key for the register-device possession proof (审查修复 F4):
+ * Kp_rid = HKDF(rid, info=ridProof). The rid is the 32-byte random device key
+ * embedded in the R blob (never the access token), so only the rid holder can
+ * mint the key. Domain-separated from the data-plane refresh Ks (INFO.refresh)
+ * and from every other proof key, so a recorded proof can never be replayed
+ * across operations. */
+export function deriveRidProofKey(ikm) {
+  return hkdf(ikm, te.encode(INFO.ridProof));
+}
+
+/** Refresh-proof key for the AEAD control-layer refresh (REMOTE_PASSIVE_MITM_PLAN
+ * §5.2). CLIENT-COMPAT ONLY (审查修复 F2): the server removed the AEAD
+ * control-layer refresh; the primitive survives so ALREADY-SHIPPED browser
+ * bundles keep compiling — the in-repo client migrated to the device-proof flow
+ * (session-state.ts no longer references it). The server no longer derives or
+ * verifies it. Don't revive the control-layer refresh. */
+export function deriveRefreshProofKey(ikm) {
+  return hkdf(ikm, te.encode(INFO.refreshProof));
 }
 
 /** Direction subkeys (v7): Ks_c2s / Ks_s2c = HKDF(Ks, info=dir). */

@@ -2,6 +2,216 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：HTTP 被动中间人加固文档统一同步（2026-08-20）｜✅ 已同步
+
+#### Changed
+
+- 将「HTTP 被动中间人加固」四批改造（第一批 HTTP 数据面约束 / 第二批 resume proof / 第三批设备绑定 R + AEAD 控制层 refresh）与两轮审查修复（服务端 F1–F5、客户端 C1/C4/C5 + P1–P4）及计划批次统一同步到各文档，并把对应 CHANGELOG 节标记为 ✅ 已同步：
+  - `AGENTS.md`：验证入口「当前全量 233/233，16 套件」更新为 **285/285、19 套件**（`test:protocol` 40/40）；批次索引追加本加固批次；快速结构/文件定位补 `src/server/loopback.ts`、`src/auth/device-registry.ts`、`src/auth/device-challenge.ts`、`src/auth/resume-challenge.ts`。
+  - `PROJECT.md`：§8 测试数量更新 285/285（19 套件、`test:protocol` 40/40）；§5.1 配置速查表补 `allowInsecureRemote`；§7 安全边界补本加固设立的边界；§2 文档导航补 `REMOTE_PASSIVE_MITM_PLAN.md`（已实施）。
+  - `README.md`：配置参考表补 `allowInsecureRemote`；安全边界「防」表补被动中间人加固（R 设备绑定 / resume 一次性证明 / 非 loopback `crypto:off` 拒绝）；「默认场景」补非 loopback 明文 HTTP + `crypto:off` 的拒绝说明。
+  - `archive/ACCEPTANCE_STATUS.md`：测试计数回填 **285/285**（19 套件、`test:protocol` 40/40、`pack:smoke` 94 文件）；追加本加固分批验收说明。
+  - `REMOTE_PASSIVE_MITM_PLAN.md`：文首补实施状态标注（§13 规划全部实施完成，四批 + 两轮审查修复，2026-08-20）；§10.1/§12 v2→v3 补绑收敛注释与代码现状核对一致（客户端补绑死代码已删、限制真实存在）。
+- CHANGELOG 标记核对：本加固 6 个 ‟⏳ 未同步”节（计划 / 第一 / 第二 / 第三批 + 服务端/客户端审查修复）改为 ✅ 已同步；为「审查修复方案批次 1-4」（来源 `archive/审查修复方案.md`，已提交内容）补缺失的节标题并标 ✅。
+- 其余「⏳ 未同步」批次（远程手机适配阶段一/二、侧边栏 overlay 系列、登录失败重拉 login-params、设置导航图标条去闪烁、HTTP 层威胁模型只读评估）不属于本次 HTTP 加固范围，保留 ⏳ 待下次收尾统一同步。
+
+（来源：文档编写 Agent（CodingAgent1），CHANGELOG 统一同步流程。）
+
+### 本批次：审查修复-客户端（REMOTE_PASSIVE_MITM 被动中间人加固总审查 C1/C4/C5 客户端核对收尾）｜✅ 已同步
+
+> 来源：审查修复-客户端（CodingAgent1）。上一任客户端修复 Agent 因用量配额中断，本批次为核对接合、修正误导注释、收敛补绑死代码并收尾。
+
+#### Changed
+
+- **`src/web/login.js`（P1 · C1 nonce 机制注释修正）**：remember 登录的 register-device 控制帧实际用 **c2s seq 0 + seqNonce(0)** 加密（`encodeFrame`/`decodeFrame` 一律由帧头 seq 派生 AEAD nonce，无自定义 nonce 通道）；`rpc-proxy` 的 register 拦截发生在会话帧门（`tryDecryptC2s` + `checkFrame`/`acceptFrame`）之后，seq 0 被窗口**消费**，业务帧从 seq 1 开始（持久化 `seqC2s:1`；s2c 已由 conf 0 + 注册响应 1 推进，`seqS2cNext=2`）。删除此前「独立一次性 nonce (randomBytes(12)) + 不进窗口 + out-of-band 解密」的**虚假注释**——该第 7 参 `regNonce` 传给 `encodeFrame` 被静默忽略（core 只有 6 参），注释撒谎会把维护者带沟里；并删除假 `regNonce` 变量（若 core 未来增加 nonce 参数，假参将突然生效导致服务端解密失配）。AEAD (key, nonce) 对 seq 0 每次会话仅用一次，无复用，功能正确——仅注释修正，不改协议。
+- **`tests/integration/login-register-seq.test.js`（P1）**：C1 契约注释同步修正；删除假 `regNonce` 参数；**新增判别性断言**——注册帧后重发 seq 0 必须 409 stale，锁定「窗口消费 seq 0」这一真实机制（假「独立 nonce 不进窗口」模型下该 409 不会发生，能在未来实现偏离时立即失败）。
+- **`src/client/session-state.ts`（P3 · C5 v2→v3 补绑收敛删除）**：删除 `maybeUpgradeToV3` + `sendRegisterDeviceControl`（「声称支持但实际永远失败」的死代码）。核对结论：服务端 `DeviceRegistry` 槽位（deviceId）仅登录 `remember=true` 时刻铸造；`handleRegisterDeviceControl` 对未知 deviceId 返回 401 `no-device`、ridProof 须由 registry **当前 ridHex** 派生——v2/crypto:off 旧记录不带 deviceId，客户端无法自造存在槽位的 id；上一版还用 `state.ksKey`（刷新后 Ks）派生 ridProof，与服务端按 ridHex 验证的 Kp 不匹配（必然 `bad-proof`）。无设备字段记录真实可用的恢复路径保持：Ks→resume、device-bound R→legacy `{r}` refresh、其余 C4 拒绝落登录；`refreshHandshake` / `idb.ts` / 计划文档注释同步写明该限制（未来需服务端「为现存 R 铸造 deviceId」控制端点）。
+- **`src/client/session-state.ts`（P2 · C4 核对确认）**：核对无 Ks 无设备字段的裸 R 行为——crypto:on 有 Ks 无设备字段记录在 refresh tier 经 `idbRemoveKs` 后内存快照仍持有 ks，走 C4 分支拒绝裸发完整 R（`R_NO_DEVICE` fail-closed）；无 Ks 记录（= crypto:off，login.js 写 `{v:2, sessionId:null, remember, r}`）才允许 legacy `{r}`，符合「仅在明确 crypto:off 时允许」。「无 Ks 不发送完整 R」硬边界成立，无需改。
+- **`src/client/session-state.ts` / `src/client/idb.ts` / `src/protocol/core.js`（P4 · 死代码与注释清理）**：refresh 成功后无设备字段记录的 persist 从 `v:3` 改回 `v:2`（v3 承诺 device-proof，无设备字段不配 v3 标签）；`idb.ts` 顶部「restore chain upgrades it to v3 by registering the device」误导注释修正；`core.js` CLIENT-COMPAT（`deriveRefreshProofKey`/`encodeRefreshProofPlain`/`INFO.refreshProof`）注释更新——客户端源码已迁移 device-proof 不再引用，导出仅供已发布 bundle 兼容、勿复活控制层 refresh；`hasGatewaySession`（transport.ts）与 `restoreSession` 版本识别（v1/v2/v3 + sessionId/ks string）对齐核对通过。
+- **`REMOTE_PASSIVE_MITM_PLAN.md`（P3/P4）**：§10.1 补绑方案与 §12 升级兼容条目补「实施收敛说明」（2026-08-20 客户端审查修复）。
+
+#### 验证
+
+全量 `npm test`、`npm run test:protocol`、`npm run build`、`npm run pack:smoke` 通过（详见交付消息；`login-register-seq` 新增判别断言通过）。
+
+### 本批次：审查修复-服务端（REMOTE_PASSIVE_MITM 被动中间人加固总审查发现项 F1–F5）｜✅ 已同步
+
+#### Changed
+
+- **`src/auth/login.ts`**：
+  - F1（阻塞）：`handleLegacyRRefresh` 与 `mintRefreshSession` 的设备绑定门补查 `!rec.devicePubB64` —— 登录 remember=true 会先注册**空 pub** pending 槽位，此前裸 `{r}` 只查 `revoked`/`consumedAt`，可绕过设备绑定门直接铸会话。现在空 pub 一律 401 `R_NO_DEVICE`，与 device-proof / register 路径一致。
+  - F2（阻塞）：**删除匿名明文路由上的 AEAD 控制层 refresh（② 形态）铸会话能力**。`handleAeadRefresh` 整体删除（`Kp_refresh = HKDF(rid, refreshProof)` 的 rid 在 R 前 32 字节明文里，`{deviceId,r,nonce,refreshProof}` 在匿名 POST /remote/refresh 上被录制即可重放铸会话，无 Ks、无设备私钥）。`handleRefresh` 分发改为两入口（legacy `{r}` 与 device-proof 两阶段）；`encodeRefreshProofPlain`/`deriveRefreshProofKey` 服务端不再使用，`core.js` 保留为客户端兼容导出（已发客户端 bundle 迁移前保持编译）。
+  - F3（重要）：`handleDeviceChallenge`（device-proof phase one）补限流 —— 按 `device:${deviceId}` key `limiter.check` + 失败记账，与 phase two `handleDeviceProofRefresh` 同 key 同策略（`completeRefresh` 成功 `reset`）。phase two 限流 key 从 `refresh:<ridHex>` 改为 `device:<deviceId>`（同一 deviceId 的 challenge 洪泛同时耗尽 proof 尝试；合法 phase one→phase two 连续成功 reset 不误伤）。
+  - F4（重要）：`handleRegisterDeviceControl` 增加**rid 持有证明（方案 a）**——空 pub pending 槽注册必须携带 `ridProof`（AEAD，`Kp_rid = HKDF(rid, info=ridProof)`，明文 = `encodeRidProofPlain`（op=`rid-proof` ‖ version ‖ deviceId），nonce 前 12B 拼接），服务端用 registry 当前 ridHex 派生密钥验证。任意已认证会话无法再绑定任意 deviceId 的空 pending 槽；rid 永不进请求体。登录响应（remember=true）补发 `devicePub:''` 占位字段。
+  - `handleDeviceProofRefresh` 删除重复的 `R_NO_DEVICE` 分支（phase one 已 gate 空 pub）。
+- **`src/server/rpc-proxy.ts`**：控制面拦截从 `CONTROL_PATH_REFRESH || CONTROL_PATH_REGISTER_DEVICE` 收敛为仅 `CONTROL_PATH_REGISTER_DEVICE`（`CONTROL_PATH_REFRESH` 成为死代码一并删除）；注释说明 ② 已移除。
+- **`src/index.ts`**：`buildProxyContext` 的 `controlHandler` 删除 `CONTROL_PATH_REFRESH` 分派（仅保留 register-device）。
+- **`src/protocol/core.js` / `core.d.ts`**：删除 `CONTROL_PATH_REFRESH` 常量；`INFO` 新增 `ridProof: 'dsh-remote-rid-proof-v1'`；新增导出 `deriveRidProofKey(ikm)`（= HKDF(rid, info=ridProof)）与 `encodeRidProofPlain({op,version,deviceId})`。`refreshProof`/`encodeRefreshProofPlain`/`deriveRefreshProofKey` 保留为**客户端兼容**导出（F2 决策：服务端已不再验证，标注注释说明）。
+- **`src/auth/device-registry.ts`**：F5（建议）——`load` 损坏报错补充「fix or remove the file（删除将放弃所有设备绑定）」提示；`pruneIfFull` 改为**优先逐出在用未撤销的最旧条目、保留 revoked/consumed 标记**（撤销/一次性消费状态是「rid 已死」的权威，容量受限时优先保住）。
+- **测试**：`tests/device-binding.test.js` 适配 + 新增（register-device 补 ridProof 流程；② 形态改为「不再铸会话」断言；F1 pending 期裸 `{r}` 重放被拒 `R_NO_DEVICE`；F3 phase one 限流；F5 registry 损坏报错 + pruneIfFull 保留 revoked）；`tests/device-refresh-client.test.js` 注册补 ridProof；`tests/protocol.test.js` +3（`deriveRidProofKey` 域分离、`encodeRidProofPlain` 规范明文、refresh-proof 客户端兼容原语）；`tests/integration/refresh.test.js` 登录→AEAD 注册（ridProof）→device 绑定→refresh 全链路 + 匿名 ② 形态不铸会话。
+
+#### Verification
+
+- `npm run build` 通过；`npm test`（含 pretest build）：**285/285**（19 套件）全绿（原 279 + 新增 6）。`npm run test:protocol` 40/40；`npm run pack:smoke`（94 文件）通过。
+- 正常登录 / `Ks_tab` / conf / SeqState / 业务帧 / WS / rotation / 已登录设备不强制重登全部保持通过；匿名 `/remote/refresh` 不再接受无设备私钥证明的铸会话形态；legacy `{r}` 对空 pub 返回 `R_NO_DEVICE`；device challenge 有限流；register-device 有 rid 持有证明。
+
+（来源：审查修复-服务端（CodingAgent1）。F2 决策：直接删除服务端 `handleAeadRefresh` 匿名入口 + `CONTROL_PATH_REFRESH` 拦截，保留 `core.js` 的 refresh-proof 原语为客户端兼容导出（禁改 `src/client/*`，已发客户端 bundle 迁移前保持编译）；F4 决策：方案 a（register-device 携带 rid 持有证明，`Kp_rid` 由 rid 派生，rid 永不进请求体）——比 b 更小改动、不破坏已认证会话的正常注册流程，且证明绑定设备 rid 与认证会话两层持有。）
+
+
+### 本批次：设备绑定 R + AEAD 控制层 refresh（REMOTE_PASSIVE_MITM_PLAN §2.2/§5/§9/§10 + §12 第三批）｜✅ 已同步
+
+#### Changed
+
+- **`src/protocol/core.js`**：`INFO` 新增 `deviceProof: 'dsh-remote-device-proof-v1'`、`refreshProof: 'dsh-remote-refresh-proof-v1'` 域分隔 HKDF info；新增导出 `deriveDeviceProofKey(ikm)`（= HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)）、`deriveRefreshProofKey(ikm)`（= HKDF(rid, info=refreshProof)，与数据面 refresh Ks 的 `INFO.refresh` 域分离）、`encodeDeviceProofPlain({op,version,deviceId,challenge,serverEphemeralPublicKey,devicePublicKey})` 与 `encodeRefreshProofPlain({op,version,deviceId,ridHex})`（NUL 拼接规范明文，沿用 `encodeResumeProofPlain` 模式）。另新增控制路径常量 `CONTROL_PATH_REFRESH='/remote/refresh'`、`CONTROL_PATH_REGISTER_DEVICE='/remote/register-device'`。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
+- **`src/auth/device-registry.ts`（新增）**：设备 + R 绑定注册表，**持久化**到 `<profile>/remote-refresh-registry.json`（与 `remote-verifier.json`/`remote-pepper.key` 同目录；原子替换写 tmp+rename、`chmod 0600`、Windows best-effort；缺失=空表、损坏 fail-loud）。记录 `{ deviceId, devicePubB64, ridHex, fpHex, expiresAt, revoked, consumedAt, createdAt, lastUsedAt }`；接口 `registerDevice` / `lookupDevice`（revoked/过期视为 null）/ `lookupByRid` / `isRidConsumed`（revoked 或 consumedAt 非空或过期）/ `consumeRid` / `markUsed` / `revokeDevice`。上限 4096 最旧逐出；`prune` 只清「未撤销且已过期」条目而**保留 revoked/consumed**（消费/撤销状态跨重启有效，重放 rid 重启后仍被拒）；构造加载 + 30s sweeper + dispose 落盘。
+- **`src/auth/device-challenge.ts`（新增）**：`DeviceChallengeTable` —— 独立于登录/`ResumeChallengeTable` 的一次性 device/refresh challenge（keyed deviceId，32B challenge + **一次性服务器临时 ECDH 密钥对**），`createDeviceChallenge(deviceId)` / `verifyDeviceChallenge(deviceId, challengeB64)`（无条件先消费再校验、TTL 60s、上限 256 最旧逐出）、`startSweeper`。
+- **`src/auth/login.ts`**：`LoginHandler` 注入 `devices`/`deviceChallenges`；`handleLogin`（remember=true）生成 `deviceId`（32B hex）并 `devices.registerDevice`（**先不带公钥**，`phase:'login-pending-pub'`），响应携带 `deviceId`；`handleRefresh` 改为三入口：
+  - ① legacy 匿名 `{r}`：`verifyRefresh` 通过后强制**设备绑定 gate**——`devices.lookupByRid` 无绑定/revoked → 401 `R_NO_DEVICE`（无设备绑定的旧 R 不再能匿名 mint session）；绑定且未消费才走 `completeRefresh`；
+  - ② AEAD 控制层 `{deviceId, r, nonce, refreshProof}`（**有 Ks 时**）：`deriveRefreshProofKey(rid)` 解 proof → 明文 == `encodeRefreshProofPlain`；R 只存在于已认证的 /api/rpc 帧内，永不进 HTTP JSON body；
+  - ③ device proof 两阶段（**无 Ks 时**）：`{deviceId}` → `handleDeviceChallenge` 发一次性 challenge + 服务器临时 ECDH 公钥；`{deviceId, challenge, nonce, proof}` → `handleDeviceProofRefresh` 用 `ecdhSecret(entry.priv, devicePub)` → `deriveDeviceProofKey` 验 AEAD proof → 明文 == `encodeDeviceProofPlain`（op=`refresh`、challenge、serverEphemeralPublicKey、devicePublicKey 全绑定）；verifier 指纹变更 → `rotated`。
+  - 三条路径成功共享 `completeRefresh`：`consumeRid(旧 rid)` 落盘 + `refresh==='once'` 内存集标记 + 生成新 R + `registerDevice` 同一 deviceId/公钥绑定新 rid + mint 新 main session（conf frame/cookie/`deriveRefreshKey` 与旧 refresh 同形）+ 响应携带**轮换后的新 R**。
+  - `handleRegisterDeviceControl(req, body)`（AEAD 控制层设备注册）：未知 deviceId → 401 `no-device`；公钥非 65B → 400；已绑定且**不同**公钥 → 401 `bad-proof`（防设备接管）；未绑定则绑定（幂等同钥重注册 OK）。**公钥只能经已认证的 /api/rpc 帧注册，不做匿名 HTTP 注册**。
+- **`src/auth/verifier.ts`**：导出 `refreshExpMs`（供 login.ts 复用解析刷新到期）。R blob 结构（rid/fp/exp/tag）不变。
+- **`src/server/proxy-util.ts`**：`ProxyContext` 新增可选 `controlHandler(req, path, body) => Promise<{status,json,setCookie?}>`。
+- **`src/server/rpc-proxy.ts`**：`handleRpcFrame` 解帧后、转发内层前拦截 `p.path === CONTROL_PATH_REFRESH || p.path === CONTROL_PATH_REGISTER_DEVICE` → 交 `innerCtx.controlHandler`（无 handler 则 503 `control-handler-unavailable`，**绝不转发内层**）；帧内 `set-cookie` 用数组透传、响应 JSON 封装为 `res` 帧。控制消息永远不进内层 webServer。
+- **`src/index.ts`**：实例化 `DeviceRegistry(dir)`/`DeviceChallengeTable` 并注入 `makeLogin`；`buildProxyContext` 注入 `controlHandler`（分派 `CONTROL_PATH_REGISTER_DEVICE`→`handleRegisterDeviceControl`、`CONTROL_PATH_REFRESH`→`handleRefresh`，其余 404）；`ctx.effect` 清理时 `devices.dispose()` + stop sweeper。`/remote/refresh` 明文路由保留（device-proof 阶段一/匿名入口用）。
+- **`src/auth/audit.ts`**：`AuditEvent` 新增 `device-register` / `control-reject` / `control-error`。
+- **`src/client/idb.ts`**：record 升至 **v3**（`{v:3, sessionId, ks, seqC2s, seqS2cNext, remember, r?, deviceId?, devicePriv?, devicePub?}`）。v2 记录仍可读，且**缺设备字段不整条清库**（REMOTE_PASSIVE_MITM_PLAN §10.1：missing device ≠ corruption；带有效 Ks/R 的 v2/v3 记录不 `idbClear`，仅无可用的 Ks/R 且版本不识别才清）。
+- **`src/client/session-state.ts`**：新增 `deviceRefreshHandshake(origFetch, idb)`（无 Ks 设备证明：`{deviceId}` 拿 challenge+serverEphemeralPublicKey → `ecdhSecret(devicePriv, serverEphemeralPub)` → `deriveDeviceProofKey` AEAD 证明 → 提交 `{deviceId, challenge, nonce, proof}` → 从**旧 rid** `deriveRefreshKey` 验 conf、拿轮换后新 R）与 `buildAeadRefreshProof(idb, rBlob)`（有 Ks 时构造 AEAD 控制层 refresh payload，R 在帧内）；`refreshHandshake` 增加可选第三参 `refreshProofPayload`（有则走控制层，无则匿名 body，gated）；`restoreSession` 第三层：v3 有设备字段 → `deviceRefreshHandshake`（持久化**新 R**）；v2 有 Ks+deviceId → AEAD 控制层；否则匿名 refresh；401 `R_NO_DEVICE` → **温和降级**（不 `idbClear`、保留记录、报错引导重新登录补绑）。`SessionState` 增持 `deviceId/devicePriv/devicePub/newR`。
+- **`src/web/login.js`**：remember 登录成功后生成设备密钥对（P-256），用**已认证会话的 AEAD 控制帧**（`/api/rpc`，payload `path:CONTROL_PATH_REGISTER_DEVICE`，seq=0）注册公钥（best-effort），并持久化 v3 记录（含 `deviceId/devicePriv/devicePub`）。crypto:off 分支不带设备（无 Ks 无法走 AEAD 注册），仍写 v2 记录。
+- **测试**：`tests/device-binding.test.js`（新增，5 用例，服务端单测：无绑定 R → `R_NO_DEVICE`；register-device 控制层未知/接管/幂等；device-proof refresh 证明+轮换+重放拒绝；AEAD 控制层 refresh；registry 重建保留消费/撤销）；`tests/device-refresh-client.test.js`（新增，1 端到端用例：客户端 `deviceRefreshHandshake` 对**真实 loopback LoginHandler** 走完 device 证明→新会话，断言 R 全程不出现在 HTTP body、响应旋转 R、registry 指向新 rid）；`tests/refresh.test.js` 适配（`makeHandler` 注入 `devices`/`deviceChallenges`；`permanent` 用例改为断言「旧 R 失效 + 返回的新 R 可用」——每次 refresh 成功即轮换是新语义）。
+
+#### Verification
+
+- `npm run build` 通过；`npm test`（含 pretest build）：**279/279**（19 套件）全绿（前一批 273 + 新增 6）。
+- 正常登录 / `Ks_tab` / conf / SeqState / 业务帧 / WS / rotation / Browser 在线会话 / 旧 R 的 HMAC/exp/fp 校验全部保持通过；设备绑定只拦截「无绑定的匿名 R / 篡改 / 接管 / 重放 / 过期 challenge」。
+
+（来源：第三批 SubAgent（CodingAgent1）因用量配额在收尾阶段中断，主 Agent 按异常处理续作补齐编译缺口（`core.d.ts`/`audit`/`refreshExpMs` import）、客户端设备证明+AEAD 控制层与 v3 记录、`device-binding`/`device-refresh-client` 测试，并修正 registry prune 保留 revoked/consumed 的跨重启语义。）
+
+### 本批次：resume proof 两阶段改造（REMOTE_PASSIVE_MITM_PLAN §2.3/§6/§9 + §12 第二批）｜✅ 已同步
+
+#### Changed
+
+- **`src/protocol/core.js`**：`INFO` 新增 `resumeProof: 'dsh-remote-resume-proof-v1'` 域分隔 HKDF info；新增导出 `deriveResumeProofKey(ks)`（= HKDF(ks, info=resumeProof)，从 main `Ks` 派生，与登录 proof key/方向子密钥/`Ks_tab` 域分离）与 `encodeResumeProofPlain({op,version,sessionId,tabNonce,challenge,serverRandom})`（NUL 拼接的规范明文，服务端/客户端/测试三端共用，保证字节级一致比对）。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
+- **`src/auth/resume-challenge.ts`（新增）**：`ResumeChallengeTable` —— 独立于登录 `ChallengeTable` 的一次性 resume challenge 表（关键 sessionId b64），`createResumeChallenge(sessionIdB64, tabNonce)` 返回 32B challenge + 32B serverRandom（后者同时作为 proof 绑定随机数与 `Ks_tab` 派生的 server_random，派生字节与旧单轮 resume 完全一致）；`verifyResumeChallenge(sessionIdB64, tabNonce, challengeB64)` 无条件先消费再校验（TTL 60s、tabNonce 绑定、challenge 精确匹配；重放/过期/绑定不符一律读作 `no-challenge`）；`startResumeSweeper` 30s 过期清理；上限 256 条、超限逐最旧。同 session 新建 challenge 会替换旧条目（重放者无法对旧 challenge 重放最新 proof）。
+- **`src/auth/login.ts`**：`LoginHandler` 注入 `resumeChallenges`；`handleResume` 重写为**单路径两阶段**（请求体含 `proof` 走阶段二，否则走阶段一）：
+  - 阶段一（challenge 申请）：校验 main session 存在且 `ksBytes` 非空（否则 401 `no-session`，**语义保留**）→ 校验 tabNonce 32B → 生成一次性 challenge → 返回 `{ challenge, serverRandom, challengeTtlMs }`；**不创建 tab session、不发 conf、不发 cookie**。
+  - 阶段二（proof 提交）：`{sessionId,tabNonce,challenge,nonce,proof}` → challenge 未消费/未过期/绑定一致 → `deriveResumeProofKey(main.ksBytes)` 解 AEAD proof → 明文与 `encodeResumeProofPlain` 规范拼接逐字节比对（op=`resume`、`PROTOCOL_VERSION`、sessionId、tabNonce、challenge、serverRandom）→ 全部通过才消费 challenge、用 challenge 绑定的 serverRandom 派生 `Ks_tab`、创建 tab session、发 conf + cookie（**完全复用原 tab 创建逻辑**）。
+  - 错误语义三态可区分：无 main/`ksBytes` null → 401 `no-session`；challenge 不存在/过期/已消费/绑定不符 → 401 `no-challenge`；proof MAC 失败或明文不符 → 401 `bad-proof`。限流沿用 `resume:<sessionId>` key，check 在 session 查找之前（未知 session 洪水仍 429）。
+- **`src/index.ts`**：`ResumeChallengeTable` 实例化并 `startResumeSweeper`（登录表互不消耗），`makeLogin` 注入，`ctx.effect` 清理时 stop。路由仍单路径 `POST /remote/resume` → `handleResume`。
+- **`src/client/session-state.ts`**：`resumeHandshake` 改为两阶段——① POST `/remote/resume`（无 proof）拿 `challenge`+`serverRandom`；② 用 `idb.ks`（main Ks）`deriveResumeProofKey` → 一次性 nonce（`randomBytes(12)`，随 proof 提交）AEAD 加密 `encodeResumeProofPlain` 明文 → POST 带 `{sessionId,tabNonce,challenge,nonce,proof}` 拿 `tabSessionId/serverRandom/frame` → 现有 `deriveTabKey` + conf 校验（`Ks_tab`/conf/SeqState 不变）。`fetchHandshakeJson` 错误响应把 JSON `error` 字段附着到 `err.reason`；`restoreSession` 的 resume 401 降级条件收紧为**仅 `err.reason === 'no-session'`** 才剥离 Ks 走 R refresh，`no-challenge`/`bad-proof`/无 reason 一律 fail-closed（保留 Ks、不降级、进 /login），网络/超时 fail-closed 不变。
+- **测试**：`tests/protocol.test.js` +2（`deriveResumeProofKey` 域分离、`encodeResumeProofPlain` 规范拼接+AEAD 往返）；`tests/challenge.test.js` +6（ResumeChallengeTable 一次性/绑定/替换/与登录表独立/TTL/上限）；`tests/security.test.js` M3 改写为两阶段 happy path + 新增 no-session/no-challenge/bad-proof 三态可区分、challenge 一次性重放不创建第二个 tab session（每场景独立 login 避免共享 backoff）；`tests/transport-refresh.test.js` resume mock 改为两阶段 + 新增 no-challenge/bad-proof/无 reason 均 fail-closed 保留 Ks 用例；`tests/refresh.test.js` LoginHandler 构造补 `resumeChallenges`。
+
+#### Verification
+
+- `npm run build` 通过；`npm test`（含 pretest build）：**273/273**（17 套件）全绿（原 260 + 新增 13）。`npm run test:protocol` 37/37；`npm run pack:smoke`（90 文件）通过。
+- 正常登录/`Ks_tab`/conf/SeqState/业务帧/WS/rotation/Browser 在线会话语义不变（`tests/integration/` 全部原样通过）。
+
+（来源：第二批 SubAgent（CodingAgent1，中文契约）实施，计划 REMOTE_PASSIVE_MITM_PLAN §2.3/§6/§9 服务端 + §12「第二批」；接口接合点：单路径 `POST /remote/resume` 按 `proof` 字段分发，字段名 `sessionId`/`tabNonce`/`challenge`/`nonce`/`proof`，proof 明文规范拼接见 `encodeResumeProofPlain`。）
+
+### 本批次：HTTP 数据面约束——非 loopback + crypto:off 运行时拒绝（2026-08-20）｜✅ 已同步
+
+#### Changed
+
+- **新增 `src/server/loopback.ts`**：纯函数 `isLoopbackHost(host)`（不 import 本项目模块，仅 Node 内置）——`127.x`、`::1`、IPv4-mapped `::ffff:127.x`、`localhost`（大小写不敏感）为 true；`::`（双栈通配）、`0.0.0.0`、`''` 及一切非回环地址为 false。
+- **`src/config.ts`**：`GatewayConfig` 接口 / `defaultConfig()` / `GatewaySchema` 新增 `allowInsecureRemote: boolean`（`z.boolean().default(false)`，显式降级开关，REMOTE_PASSIVE_MITM_PLAN §2.1）。`validateConfig` **不**做「非 loopback HTTP + crypto:off」拒绝（config 校验不感知监听地址，判定保持运行时）。
+- **`src/index.ts`**：新增模块级私有函数 `assertCryptoAllowedForHost(cfg, boundHost)`——当 `crypto==='off' && tls==='off' && !allowInsecureRemote && !isLoopbackHost(实际绑定 host)` 时抛 Error（错误消息含 host 与三选一提示）。挂点在**绑定成功之后、状态提交之前**，用 `listener.currentBound` 的实际 host 判定：`applyConfig` re-enable 分支、hot-reload 分支、启动路径 `listener.start` 之后；任一分支校验失败先 `stopGateway()` 关闭已绑定监听器再抛错（不留半开/明文监听器），上层 settings-api 现有回滚逻辑未改动。
+- **判定不触发场景**：`crypto:auto`/`crypto:on` 在任何 host 都不触发（条件首项短路）；`crypto:off` + loopback（默认 `::`、`127.x`、`::1`、`localhost`）照常启动，开发/测试场景不受影响。
+- 新增测试：`tests/loopback.test.js`（`isLoopbackHost` 8 真/16 假用例 + `allowInsecureRemote` 默认 false 与 parseConfig 往返）；`tests/integration/insecure-remote.test.js`（crypto:off + 0.0.0.0 启动抛错且端口无残留监听 / allowInsecureRemote:true 允许 / crypto:auto + 0.0.0.0 允许 / crypto:off + 127.0.0.1 允许）。`tests/index.js` 聚合入口注册两文件。
+
+#### Verification
+
+- `npm run build` 通过；`npm test`（含 pretest build）：**260/260**（17 套件）全绿（原 253 + 新增 7）。`test:protocol` 不受影响。
+- 既有 `tests/integration/crypto-off.test.js`（loopback host + crypto:off）继续通过，证实开发/loopback 明文会话语义未变。
+
+（来源：第一批 SubAgent（CodingAgent1，中文契约）实施，计划 REMOTE_PASSIVE_MITM_PLAN §2.1/§9 服务端 + §12「第一批」。）
+
+### 本批次：侧边栏抽屉位移修复 F1——展开态首轨取 56px 与收起态同位（2026-08-20）｜⏳ 未同步
+
+#### Changed
+
+- **根因（只读研究 SubAgent 定位 + 主 Agent 亲验 rc.7 bundle）**：`dsh-client-ui-layout/lib/client.js` 的 `computeColumns` 原码 `const s = sidebar === 0 ? 56 : clampWidth(sidebar, 264, 420)`，frame 内联 `gridTemplateColumns: "${cols.sidebar}px minmax(0,1fr) ${cols.details}px"` —— 手机收起态（rail）grid 实为 `56px minmax(0,1fr) 0px`，对话盒 = `[56, viewport]`；此前展开态覆盖为 `0px minmax(0,1fr) 0px !important` 使对话盒变 `[0, viewport]`（左缘 -56px、宽 +56px、全文重排）→ 真机「被盖时位移」。
+- `src/client/mobile-adapt.ts` `SIDEBAR_CSS`：展开态首轨 `0px` → `56px`（`grid-template-columns: 56px minmax(0, 1fr) 0px !important`），两态中间轨道几何**逐像素一致 `[56, viewport]`** → 对话零重排零位移；抽屉左右位置依旧盖 `[0, 280]`、遮罩 z-25 压暗、centerCol/detailsCol 钉列、`transition:none` 全维持。注释标注 `56px` = DSH `computeColumns` 的 rail 常量（`sidebar===0?56`）单点更新点（与 SEL hash 表同风格：DSH 改常数值需同步此处）。
+- `tests/mobile-adapt.test.js`：「content-unmoved + dim contract」CSS 断言同步为 `56px minmax(0,1fr) 0px !important` + 注释。
+- 由 CodingAgent1（中文契约）实施，初级审查并入编码 agent；上一被否决的「永久让位」批次已标记 ⚠️ 已回滚（真机改炸），本修复为研究后的正确方向。
+
+#### Verification
+
+- `node --test tests/mobile-adapt.test.js`：20/20；`npm test`（含 pretest build）：**253/253**（16 套件）全绿。
+- 重新打包（86 文件）→ 备份旧版 `@dsh1/dsh-remote-gateway.bak-f1prev-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 4008 → 新 PID 36628），端口 3443 监听正常。
+- 真机复测待用户：展开前后对话区同一行消息断点逐像素一致、无位移；三个 zoom 档与横竖屏复核。
+
+（来源：只读研究 SubAgent 定位 56px rail 根因 → 主 Agent 亲验 bundle 的 computeColumns 原码 → CodingAgent1 实施 F1 → 主 Agent 打包部署重启。）
+
+### 本批次：HTTP 被动中间人防护增强计划（2026-08-20）｜✅ 已同步
+
+#### Changed
+
+- 新增 `REMOTE_PASSIVE_MITM_PLAN.md`：在保持当前正常登录、`Ks` 派生、AEAD 业务帧、SeqState、session rotation、WebSocket 和在线会话逻辑不变的前提下，规划四项 HTTP 被动中间人防护改造：非 loopback HTTP 强制 `crypto:on`；R 通过现有 AEAD 控制层传输并绑定设备密钥；resume 增加现有 `Ks` 的一次性 challenge/proof；Cookie 不能单独访问数据面或恢复会话。
+- 计划明确复用现有 P-256 ECDH、HKDF-SHA256、ChaCha20-Poly1305 和 Node/browser crypto engine，不引入新密码学库、不修改业务帧格式，并保留现有恢复链的 fail-closed 和 401 分支语义。
+- 计划补充旧 R 拒绝、refresh 持久化消费/撤销、恢复请求重放测试、Cookie-only 测试和正常会话不可回归验收边界。
+
+（来源：用户确认目标为尽量降低 HTTP 被动中间人获取和重放会话材料的收益，并要求计划不影响当前正常会话逻辑。）
+
+
+### 本批次：侧边栏 overlay 去位移——对话永久让出侧边栏车道（2026-08-20）｜⚠️ 已回滚（真机改炸）｜⏳ 未同步
+
+#### Changed
+
+- `src/client/mobile-adapt.ts` `SIDEBAR_CSS` 新增常驻规则：`html.dsh-remote-mobile .pI_x6G_centerCol { padding-left: min(280px, 84vw); box-sizing: border-box; }` —— 对话内容**在收起与展开两种状态下都永久布局在侧边栏车道右侧**（左让位宽度 = 侧边栏抽屉宽度）。背景：真机反馈「展开被盖时对话出现预期外位移」——根因是对话原先按整屏可渲染布局（全窗口居中），左缘延伸到侧边栏底下，开合时"被盖/露出"的部分变化，视觉上像整块位移。让位后开合两种状态对话像素级原位，**彻底无位移、也不被重新罩住**；抽屉填进自己预留的车道，遮罩在展开时压暗对话不变。
+- 沿用上批次机制：四个锚点（frame/sidebarCol/centerCol/detailsCol）齐全才注入整块 SIDEBAR_CSS（fail-safe）、`transition: none !important`（无滑动动画）、centerCol 钉 `grid-column: 2`、detailsCol 钉 3、抽屉绝对浮层 + 遮罩 z 层级不变。
+- `tests/mobile-adapt.test.js`：CSS 契约用例追加断言「对话让位车道」规则存在且**非限定展开态**（`padding-left: min(280px, 84vw)`、`box-sizing: border-box`，不在 `:not([data-sidebar-collapsed])` 内）；fail-safe 用例补断言缺列锚点时让位规则也不注入。
+
+#### Verification
+
+- `node --test tests/mobile-adapt.test.js`：20/20 通过。
+- `npm test`（含 pretest build）：**253/253**（16 套件）全绿。
+- 重新打包（86 文件）→ 备份旧版到 `@dsh1/dsh-remote-gateway.bak-20260820b` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 23832 → 新 PID 35192），端口 3443 监听正常。
+- **已知代价（用户确认的机制，非缺陷）**：手机竖屏下对话左缘永久留出 `min(280px, 84vw)` 车道——收起时左侧可见一条空条带、对话有效宽度变窄；这是「开合无位移」与「对话不被盖」唯一兼容的方案。若觉得收起时空条带太宽，后续可调窄（但需接受对应位移，或接受对话部分被抽屉盖住）。
+
+（来源：用户澄清「要的就是对话原地被盖，但被盖时的位移才是问题——侧边栏占的那部分应让位出来、不参与对话渲染」→ 主 Agent 实现常驻让位。）
+
+### 本批次：侧边栏 overlay 修复——钉住内容列 + 关闭滑动动画（2026-08-20）｜⏳ 未同步
+
+#### Changed
+
+- `src/client/mobile-adapt.ts`：
+  - `SEL` 新增 `centerCol: '.pI_x6G_centerCol'`、`detailsCol: '.pI_x6G_detailsCol'` 两个锚点。
+  - `SIDEBAR_CSS` 修复真机根因（2026-08-20 真机复测）——DSH `dsh-client-ui-layout` 的 frame 三子元素（sidebarCol/centerCol/detailsCol）**无显式 grid-column**，靠 DOM 顺序自动排位；本层把 sidebarCol 改 `position:absolute` 脱离网格流后，centerCol 被自动排进第 1 列（0px）→ 对话内容宽度归零「整个消失」。修复：展开态显式把 centerCol 钉到 `grid-column: 2`（`1fr` 全宽列）、detailsCol 钉到 `grid-column: 3`，侧边栏脱离流也不影响内容位置/宽度。
+  - 真机另一现象「收起时内容/侧边栏从屏幕最左滑到正常位置」根因：DSH 官方 frame 用 `transition: grid-template-columns`（慢速缓动）做推开/拉回动画。手机作用域对 frame 加 `transition: none !important`（延续 DSH 自身 `[data-dragging]` / `prefers-reduced-motion` 关动画先例）→ 打开=瞬间浮层+压暗、收起=瞬间收拢，对话全程纹丝不动。
+  - fail-safe 加固：`syncCssBlocks` 的 sidebar CSS 块改为**四个锚点（frame/sidebarCol/centerCol/detailsCol）齐全才注入**；`setupPhase2` 同理——任一列锚点缺失则整块跳过 + `warnOnce('sidebarCols')` 且不挂载侧边栏/mask（避免无样式 mask div 混进 grid），回退官方 push 布局。
+- `tests/mobile-adapt.test.js`：
+  - harness `registerFrame(includeCols=true)` 默认注册三个列锚点（可传 `false` 模拟缺列锚点）。
+  - 「content-unmoved + dim contract」用例追加断言：centerCol `grid-column: 2`、detailsCol `grid-column: 3`、frame `transition: none !important`。
+  - 新增用例「sidebar overlay CSS is skipped when a column anchor is missing (fail-safe)」：frame 在但列锚点缺失 → overlay CSS 整块跳过、不产生无样式 mask div、`sidebarCols` 警告一次。
+
+#### Verification
+
+- `node --test tests/mobile-adapt.test.js`：20/20 通过。
+- `npm test`（含 pretest build）：**253/253**（16 套件）全绿。
+- 重新打包（86 文件）→ 备份旧版到 `@dsh1/dsh-remote-gateway.bak-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 40252 → 新 PID 23832），端口 3443 监听正常，`/api/remote-gateway/config` 返回 `unauthorized`（无 session 预期）。
+
+（来源：真机复测反馈「打开侧边栏内容消失、收起时内容跟随侧边栏从最左滑到正常位置」→ 只读核对 `dsh-client-ui-layout` bundle 确认 auto-placement + grid 过渡根因 → 主 Agent 修复并部署。）
+
+### 本批次：侧边栏 overlay 效果确认 + 内容不动契约回归锁（2026-08-20）｜⏳ 未同步
+
+#### Changed
+
+- **诊断（用户诉求：手机侧边栏展开后对话内容位置/渲染完全不动、被左侧侧边栏压暗在下方）**：三层核对确认**功能已实现且已部署，无需改源码**——
+  - 源码：`src/client/mobile-adapt.ts` `SIDEBAR_CSS` 已实现抽屉 overlay——展开态（frame 无 `data-sidebar-collapsed`）grid 覆盖 `0px minmax(0,1fr) 0px !important` 让对话保持全宽不位移；`sidebarCol` 绝对浮层（z-30）；遮罩 `.dsh-remote-sidebar-mask`（`rgba(0,0,0,0.35)`，z-25，在侧边栏之下）半透明压暗下方内容；遮罩点击走官方 toggle 关闭。
+  - 锚点：`SEL` 表 10 个锚点与本机已装 DSH `0.1.0-rc.7` 真实 bundle（`dsh-client-ui-layout`/`-sidebar`/`-settings-general`/`-conversation` 的 `lib/client.js`）逐项比对**全部匹配**，无需更新锚点表。
+  - 部署：`lib/` 当前构建与 profile 部署版（`~/.dsh/profiles/web/node_modules/@dsh1/dsh-remote-gateway/lib`）三文件（`client.js`/`client/mobile-adapt.js`/`client/index.js`）**逐字节一致**，`client/index.js` 含 `GET /api/remote-gateway/config → mobileAdapt → installMobileAdapt` 接线。
+  - 结论：真机若仍见"内容被挤到右边"，为运行时因素（浏览器缓存旧注入 bundle / `mobileAdapt:auto` 该次会话不满足（仅远程有网关 session 生效）/ CSS 视口被判宽或横屏致 mobile 类未挂），不属代码缺陷；留用户真机验证清单。
+- `tests/mobile-adapt.test.js` 新增用例「sidebar overlay CSS locks the content-unmoved + dim contract」：断言注入样式**文本**必须含 grid 全宽覆盖（`0px minmax(0,1fr) 0px !important`）、`sidebarCol` 绝对浮层、z-index `30`> `25` 层级、遮罩 `rgba(0,0,0,0.35)` 压暗——把"对话内容完全不动 + 半透明压暗"锁成可回归验证的契约（此前仅测试遮罩元素生命周期，grid 覆盖/浮层规则被删也能绿）。
+
+#### Verification
+
+- `node --test tests/mobile-adapt.test.js`：19/19 通过。
+- `npm test`：**252/252**（16 套件）全绿。
+- 未重新打包/部署：源码未改且部署版与当前构建逐字节一致（diff 验证），无需重启 DSH。
+
+（来源：用户需求确认「手机侧边栏展开希望内容不动 + 左侧浮层压暗在下方」→ 主 Agent 三层诊断 + 回归锁。）
+
 ### 本批次：登录失败后自动重拉 login-params（2026-08-20）｜⏳ 未同步
 
 #### Changed
@@ -40,6 +250,8 @@
 
 （来源：主 Agent，文档整理。）
 
+
+### 本批次：审查修复方案批次 1-4——安全边界 + 恢复链 fail-closed + 简洁化（2026-08-19）｜✅ 已同步
 
 #### Changed
 

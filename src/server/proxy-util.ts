@@ -45,6 +45,24 @@ export interface ProxyContext {
    * with `?.` for the absent case.
    */
   audit?: Audit;
+  /**
+   * AEAD control-plane handler (REMOTE_PASSIVE_MITM_PLAN §5.2): the rpc-proxy
+   * intercepts control paths carried inside /api/rpc frames — the AEAD
+   * control-layer refresh and the device-public-key registration — and hands
+   * them to this injected function INSTEAD of forwarding to the inner DSH
+   * webServer. Injected from index.ts (a LoginHandler closure) so the proxy
+   * never depends back on src/auth (dependency direction stays acyclic).
+   *
+   * Signature: (outerReq, path, requestBody) => LoginResponse-like
+   * { status, json, setCookie? }. `outerReq` is the original /api/rpc HTTP
+   * request (used for audit ip / cookie-secure decision). When absent, control
+   * paths are refused (never forwarded).
+   */
+  controlHandler?: (
+    req: IncomingMessage,
+    path: string,
+    body: string,
+  ) => Promise<{ status: number; json: Record<string, unknown>; setCookie?: string }>;
 }
 
 export type AuthDecision = 'ok' | 'redirect' | 'deny';

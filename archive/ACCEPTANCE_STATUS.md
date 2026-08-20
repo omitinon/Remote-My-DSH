@@ -1,6 +1,6 @@
 # DSH 远程网关当前进度与验收状态
 
-> 更新时间：2026-08-18
+> 更新时间：2026-08-20
 >
 > 本文件记录本轮真实安装、测试和验收的最新事实。若本文件与历史 `PLAN.md`、`CHANGELOG.md` 中的旧状态描述冲突，以本文件为准。
 
@@ -53,12 +53,12 @@ npm test
 结果：
 
 ```text
-233 tests
-233 pass
+285 tests
+285 pass
 0 fail
 ```
 
-（当前工作树 2026-08-19 全量跑通；随批次逐批增长的数字见 `CHANGELOG.md`。协议测试 `npm run test:protocol` 35/35，打包 `npm run pack:smoke` 84 文件均通过。）
+（当前工作树 2026-08-20 全量跑通，19 套件；随批次逐批增长的数字见 `CHANGELOG.md`。协议测试 `npm run test:protocol` 40/40，打包 `npm run pack:smoke` 94 文件均通过。）
 
 构建也已通过：
 
@@ -219,6 +219,47 @@ AGENTS.md
 ```
 
 本次 Git 提交包含上述源码、测试、构建脚本和文档的全部工作区改动；未回退或丢弃任何已有修改。
+
+## 本批次验收（2026-08-20）：HTTP 被动中间人加固（四批 + 两轮审查修复）
+
+对应设计文档：根目录 `REMOTE_PASSIVE_MITM_PLAN.md`（四项内容全部实施完成）。以下为本批次行为事实与覆盖状态：
+**测试数量（2026-08-20 更新）**：全量 `node --test tests/` 当前工作树 **285/285** 通过（19 套件）；`npm run test:protocol` 40/40、`npm run pack:smoke` 94 文件；逐批数字以 CHANGELOG 为准。
+
+### 第一批 · HTTP 数据面约束（非 loopback + crypto:off 运行时拒绝）
+
+- 新增 `src/server/loopback.ts`：`isLoopbackHost(host)` 纯函数——`127.x`/`::1`/IPv4-mapped `::ffff:127.x`/`localhost` 为真；`::`（双栈通配）/`0.0.0.0`/非回环为假。
+- `src/config.ts`：新增 `allowInsecureRemote`（默认 `false`，显式降级开关）；判定不放进 `validateConfig`（config 不感知监听地址），保持在运行时。
+- `src/index.ts` 新增 `assertCryptoAllowedForHost(cfg, boundHost)`：`crypto==='off' && tls==='off' && !allowInsecureRemote && !isLoopbackHost(实际绑定 host)` → 抛错并先 `stopGateway()` 关已绑定监听器；挂点覆盖 applyConfig re-enable、hot-reload、启动三条路径；`crypto:auto/on` 任何 host 不触发、loopback + `crypto:off` 开发场景照常。
+- 覆盖状态：`tests/loopback.test.js`（8 真/16 假 + `allowInsecureRemote` 默认）+ `tests/integration/insecure-remote.test.js`（crypto:off + 0.0.0.0 启动抛错且无端口残留 / allowInsecureRemote:true 允许 / crypto:auto + 0.0.0.0 允许 / crypto:off + `127.0.0.1` 允许）。
+
+### 第二批 · resume proof 两阶段
+
+- 新增 `src/auth/resume-challenge.ts`：`ResumeChallengeTable` 独立于登录 `ChallengeTable`，一次性 challenge + 32B serverRandom（TTL 60s、tabNonce 绑定、同 session 新 challenge 顶替旧条目、上限 256 最旧逐出）。
+- `src/auth/login.ts` `handleResume` 单路径两阶段：先发 challenge（不建 tab session / 不发 conf/cookie），客户端用 main `Ks` 经 `deriveResumeProofKey`（`INFO.resumeProof` 域分离）提交 AEAD proof，明文与 `encodeResumeProofPlain` 逐字节比对，全部通过才消费 challenge、按绑定 serverRandom 派生 `Ks_tab` 创建 tab session。
+- 错误三态：`no-session`（无 main / ksBytes null）、`no-challenge`（challenge 不存在/过期/已消费/绑定不符）、`bad-proof`（MAC 或明文不符）；客户端仅 `err.reason === 'no-session'` 才剥离 Ks 降级 refresh，`no-challenge`/`bad-proof`/无 reason 一律 fail-closed 保留恢复材料。
+- 覆盖状态：`tests/protocol.test.js` +2、`tests/challenge.test.js` +6、`tests/security.test.js` M3 改写 + 三态/重放不建第二个 session、`tests/transport-refresh.test.js` 两阶段 mock + fail-closed 保留 Ks 用例。
+
+### 第三批 · 设备绑定 R + AEAD 控制层 refresh
+
+- 新增 `src/auth/device-registry.ts`：持久化 `<profile>/remote-refresh-registry.json`（原子替换写 tmp+rename、`chmod 0600`、Windows best-effort；缺失=空表、损坏 fail-loud）；上限 4096 最旧逐出、`prune` 保留 revoked/consumed（跨重启有效）。
+- 新增 `src/auth/device-challenge.ts`：`DeviceChallengeTable`（keyed deviceId，一次性 challenge + 服务器临时 ECDH 密钥对，TTL 60s、上限 256）。
+- `handleRefresh` 三入口：① legacy 匿名 `{r}`（设备绑定 gate，无绑定 401 `R_NO_DEVICE`）② AEAD 控制层（有 Ks，R 只存在于已认证 `/api/rpc` 帧内、永不进 HTTP body）③ device-proof 两阶段（无 Ks）；成功共享 `completeRefresh`（消费旧 rid + 轮换新 R，`once` 语义保留）。
+- `handleRegisterDeviceControl`：设备注册只经已认证 `/api/rpc` 帧，不做匿名 HTTP 注册；未知 deviceId 401 `no-device`、接管不同公钥 401 `bad-proof`、幂等同钥重注册 OK。
+- 客户端：`idb.ts` record 升 v3（含设备字段，v2 缺设备不整条清库）；`session-state.ts` 新增 `deviceRefreshHandshake`/`buildAeadRefreshProof`；`login.js` remember 登录用 AEAD 控制帧注册公钥（crypto:off 不带设备写 v2）。
+- 覆盖状态：`tests/device-binding.test.js`（新增 5 例：无绑定 R → `R_NO_DEVICE`、注册拦截、device-proof 证明+轮换+重放拒绝、AEAD 控制层 refresh、registry 重建保留消费/撤销）、`tests/device-refresh-client.test.js`（真实 loopback LoginHandler 端到端，断言 R 全程不出现在 HTTP body、响应旋转 R）、`tests/refresh.test.js` 适配。
+
+### 审查修复（服务端 F1–F5 + 客户端 P1–P4）
+
+- 服务端 F1：空 pub pending 槽绕设备绑定门修复（`handleLegacyRRefresh`/`mintRefreshSession` 补查 `!rec.devicePubB64` → 裸 `{r}` 一律 401 `R_NO_DEVICE`）；F2：删除匿名 ② AEAD 控制层 refresh 铸会话能力（`handleAeadRefresh` 整体删除、`CONTROL_PATH_REFRESH` 死代码清除，core.js 保留 refresh-proof 原语为客户端兼容导出）；F3：device challenge 补限流并与 phase two 同 key；F4：register-device 增加 rid 持有证明（`deriveRidProofKey` = `HKDF(rid, info=ridProof)`，rid 永不进请求体）；F5：registry `load` 损坏提示 + `pruneIfFull` 优先逐出未撤销最旧、保留 revoked/consumed。
+- 客户端：`login.js` register 帧 nonce 注释修正（实为 c2s seq 0 + seqNonce(0)，删假 `regNonce` 与「独立一次性 nonce」虚假注释）；`tests/integration/login-register-seq.test.js` 新增判别断言（注册帧后重发 seq 0 必须 409 stale，锁定「窗口消费 seq 0」机制）；`session-state.ts` 删除 `maybeUpgradeToV3`/`sendRegisterDeviceControl` 补绑死代码（服务端 `DeviceRegistry` 槽位仅登录 `remember=true` 时刻铸造，v2/crypto:off 旧记录无 deviceId，「v2 无法补绑」是真实限制而非 bug，补绑需服务端新增「为现存 R 铸造 deviceId」控制端点）；refresh 成功后无设备字段记录 persist 保持 v2（不假装 v3）；`core.js` CLIENT-COMPAT 注释更新。
+- 全量 `npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run build`、`npm run pack:smoke`（94 文件）通过。
+
+### 浏览器手测清单（属手动验收待办，非自动化覆盖）
+
+- 正常登录 / 记住设备后重开浏览器免登录恢复（新 resume proof）；
+- 弱网/短暂断线下 resume 遇 `no-challenge`/`bad-proof` 不误删 Ks、不强制重登；
+- refresh 成功后旧 R 不再可用、新 R 绑定同一设备；
+- `crypto:off` + 非 loopback 启动被拒（`allowInsecureRemote: true` 放行路径另测）。
 
 ## 本批次验收（2026-08-18）：会话滑动续期 + tokenLifetime 自动轮换 + bfcache 重连守卫
 

@@ -210,8 +210,8 @@ async function makeRefreshResponse(core, rid, sessionId, seq = 0) {
 // Build a crypto:on resume response body the way the server would, using the
 // key both sides derive from (remembered Ks, tabNonce, serverRandom). The mock
 // fetch must parse the client's request body to learn the tabNonce.
-async function makeResumeResponse(core, { tabNonce, sessionId }, ksB64) {
-  const serverRandom = globalThis.crypto.getRandomValues(new Uint8Array(32));
+async function makeResumeResponse(core, { tabNonce, sessionId }, ksB64, serverRandomB64) {
+  const serverRandom = core.unb64(serverRandomB64);
   const ksTab = await core.deriveTabKey(core.unb64(ksB64), core.unb64(tabNonce), serverRandom);
   const dirs = await core.deriveDirectionKeys(ksTab);
   const frame = await core.encodeFrame(
@@ -226,6 +226,55 @@ async function makeResumeResponse(core, { tabNonce, sessionId }, ksB64) {
       tabSessionId: core.b64(sessionId),
       serverRandom: core.b64(serverRandom),
       frame: core.b64(frame),
+    },
+  };
+}
+
+/**
+ * Two-phase /remote/resume mock fetch handler (REMOTE_PASSIVE_MITM_PLAN §6):
+ * - a request WITHOUT `proof` is phase one → returns a fresh one-shot
+ *   challenge + serverRandom, remembering the serverRandom per sessionId so
+ *   the phase-two response echoes the SAME serverRandom (the client derives
+ *   Ks_tab with it).
+ * - a request WITH `proof`/`nonce`/`challenge` is phase two → returns the
+ *   tabSessionId/serverRandom/frame like the real gateway.
+ * `challenges` is a Map<sessionId, challenge> so tests can pre-seed or read
+ * back the challenge the client received (useful to forge/verify proofs).
+ */
+function makeResumeMock(core, sessionId, ksB64, challenges = new Map()) {
+  const serverRandoms = new Map();
+  const calls = [];
+  return {
+    calls,
+    async handler(input, init) {
+      calls.push(String(input));
+      const payload = JSON.parse(init.body);
+      if (!payload.proof) {
+        const challenge = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        const serverRandom = globalThis.crypto.getRandomValues(new Uint8Array(32));
+        challenges.set(payload.sessionId, core.b64(challenge));
+        serverRandoms.set(payload.sessionId, core.b64(serverRandom));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            challenge: core.b64(challenge),
+            serverRandom: core.b64(serverRandom),
+            challengeTtlMs: 60_000,
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      const sr = serverRandoms.get(payload.sessionId);
+      const resume = await makeResumeResponse(
+        core,
+        { tabNonce: payload.tabNonce, sessionId: core.unb64(payload.sessionId) },
+        ksB64,
+        sr,
+      );
+      return new Response(JSON.stringify(resume.body), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
     },
   };
 }
@@ -342,14 +391,13 @@ test('IDB record with only an R credential (no ks) refreshes into a session', as
   assert.equal(stored.remember, true);
 });
 
-test('IDB record with ks: resume 401 falls through to a successful refresh (no /login)', async () => {
+test('C4: resume 401 on a crypto:on v2 record (ks + r, no device fields) refuses the bare R and routes to /login', async () => {
   const core = await import('../src/protocol/core.js');
   const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const oldSessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const rBlob = makeRBlob(core, rid);
-  const { body } = await makeRefreshResponse(core, rid, sessionId);
-  const { context, transport, idbOps, getStore } = await loadTransport({
+  const { body } = await makeRefreshResponse(core, rid, globalThis.crypto.getRandomValues(new Uint8Array(16)));
+  const { context, transport, getStore } = await loadTransport({
     v: 2,
     sessionId: core.b64(oldSessionId),
     ks: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
@@ -365,10 +413,8 @@ test('IDB record with ks: resume 401 falls through to a successful refresh (no /
       return new Response('{"ok":false,"error":"no-session"}', { status: 401 });
     }
     if (String(input).includes('/remote/refresh')) {
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      // This handler must NEVER be reached — the bare R is not sent (C4).
+      return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     }
     return new Response(null, { status: 204 });
   };
@@ -379,13 +425,14 @@ test('IDB record with ks: resume 401 falls through to a successful refresh (no /
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.ok(calls.some((u) => u.includes('/remote/resume')), 'resume must be attempted first');
-  assert.ok(calls.includes('/remote/refresh'), 'a resume 401 must fall through to refresh');
-  assert.deepEqual(replaced, [], 'boot must NOT route to /login when refresh succeeds');
-  assert.equal(typeof context.__dshRemoteLogout, 'function', 'data plane must be wrapped after refresh');
-  // The refreshed record carries the new session and preserves r.
-  const stored = getStore();
-  assert.equal(stored.sessionId, core.b64(sessionId), 'refreshed sessionId must be persisted');
-  assert.equal(stored.r, rBlob, 'r must survive the resume-401 → refresh path');
+  // C4 (REMOTE_PASSIVE_MITM_PLAN §2.2): a crypto:on record with no device
+  // binding must NOT send the full R over HTTP once its Ks is dead — fail
+  // closed to /login instead of minting from a bare R.
+  assert.ok(!calls.some((u) => u.includes('/remote/refresh')), 'no legacy bare-R refresh for a no-device Ks record');
+  assert.deepEqual(replaced, ['/login'], 'boot must route to /login (fail closed, no bare R)');
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport');
+  // The Ks part is stripped (R removed) so the dead credential is not replayed.
+  assert.equal(getStore(), null, 'the no-device Ks record is cleared');
 });
 
 test('corrupt sessionStorage record fails closed without installing wrappers', async () => {
@@ -468,17 +515,13 @@ test('sessionStorage access exception is not corruption: IDB resume still recove
   const { context, transport } = await loadTransport(remembered, {
     sessionGetError: new Error('storage blocked'),
   });
-  let resumeBody = null;
+  const challenges = new Map();
+  const resume = makeResumeMock(core, sessionId, remembered.ks, challenges);
   const calls = [];
   context.fetch = async (input, init) => {
     calls.push(String(input));
     if (String(input).includes('/remote/resume')) {
-      const payload = JSON.parse(init.body);
-      resumeBody = await makeResumeResponse(core, { tabNonce: payload.tabNonce, sessionId }, remembered.ks);
-      return new Response(JSON.stringify(resumeBody.body), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
+      return resume.handler(input, init);
     }
     return new Response(null, { status: 204 });
   };
@@ -489,31 +532,27 @@ test('sessionStorage access exception is not corruption: IDB resume still recove
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.ok(calls.some((u) => u.includes('/remote/resume')), 'resume must be attempted when storage is blocked');
+  assert.equal(resume.calls.length, 2, 'two-phase resume: challenge request + proof submission');
   assert.ok(!calls.some((u) => u.includes('/remote/refresh')), 'no refresh on a successful resume');
   assert.deepEqual(replaced, [], 'a recovered session must not route to /login');
   // A recovered session installs the wrapped transport (finalize sets logout).
   assert.equal(typeof context.__dshRemoteLogout, 'function', 'data plane must be wrapped after IDB resume');
-  assert.ok(resumeBody, 'resume request must have been answered');
+  assert.ok(challenges.size >= 1, 'a resume challenge must have been issued');
 });
 
-test('IDB record with ks + r: resume 401 and refresh 401 clears the record and routes to /login', async () => {
+test('crypto:off record (no ks): a legacy refresh 401 clears the record and routes to /login', async () => {
   const core = await import('../src/protocol/core.js');
   const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const oldSessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const rBlob = makeRBlob(core, rid);
   const { context, transport, idbOps, getStore } = await loadTransport({
     v: 2,
-    sessionId: core.b64(oldSessionId),
-    ks: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
-    seqC2s: 0,
-    seqS2cNext: 0,
+    sessionId: null,
     remember: true,
     r: rBlob,
   });
   const calls = [];
   context.fetch = async (input) => {
     calls.push(String(input));
-    if (String(input).includes('/remote/resume')) return new Response('{"ok":false}', { status: 401 });
     if (String(input).includes('/remote/refresh')) return new Response('{"ok":false,"error":"rotated"}', { status: 401 });
     return new Response(null, { status: 204 });
   };
@@ -523,7 +562,7 @@ test('IDB record with ks + r: resume 401 and refresh 401 clears the record and r
   transport.installDataPlaneWrapper();
   await new Promise((resolve) => setTimeout(resolve, 50));
 
-  assert.ok(calls.includes('/remote/refresh'), 'refresh must be attempted after resume 401');
+  assert.ok(calls.includes('/remote/refresh'), 'a crypto:off R record refreshes via the legacy path');
   assert.ok(replaced.includes('/login'), 'a rejected refresh must route to /login (fail closed)');
   assert.equal(getStore(), null, 'the record — R included — must be cleared after a rejected refresh');
   assert.ok(idbOps.delete >= 1, 'idbClear must run');
@@ -531,4 +570,66 @@ test('IDB record with ks + r: resume 401 and refresh 401 clears the record and r
   // into a plaintext passthrough (finalize(state) is what installs the AEAD
   // wrappers + logout hook; it must not have run).
   assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a rejected refresh');
+});
+
+// --- two-phase resume error semantics (REMOTE_PASSIVE_MITM_PLAN §6.3) --------
+// A 401 whose reason is `no-challenge` (one-shot challenge expired / consumed /
+// binding mismatch) or `bad-proof` (the Ks-derived AEAD proof failed) is a
+// transient one-shot failure, NOT evidence the session died. The restore chain
+// must keep the remembered Ks and fail closed (no refresh fallback, no idb
+// mutation) — only `no-session` may strip Ks and fall through to refresh.
+
+async function loadResumeErrorScenario(errorBody) {
+  const core = await import('../src/protocol/core.js');
+  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const ks = globalThis.crypto.getRandomValues(new Uint8Array(32));
+  const remembered = {
+    v: 2,
+    sessionId: core.b64(sessionId),
+    ks: core.b64(ks),
+    seqC2s: 0,
+    seqS2cNext: 0,
+    remember: true,
+    r: null,
+  };
+  const { context, transport, getStore } = await loadTransport(remembered);
+  const calls = [];
+  context.fetch = async (input) => {
+    calls.push(String(input));
+    if (String(input).includes('/remote/resume')) {
+      return new Response(JSON.stringify(errorBody), { status: 401 });
+    }
+    return new Response(null, { status: 204 });
+  };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { core, context, getStore, calls, replaced };
+}
+
+test('resume no-challenge (401) fails closed: keeps Ks, no refresh fallback, no idb mutation', async () => {
+  const { context, getStore, calls, replaced } = await loadResumeErrorScenario({ ok: false, error: 'no-challenge' });
+  assert.equal(calls.length, 1, 'only the resume challenge request is attempted');
+  assert.deepEqual(replaced, ['/login'], 'a rejected proof must route to /login (fail closed)');
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a rejected proof');
+  const stored = getStore();
+  assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive a no-challenge rejection');
+});
+
+test('resume bad-proof (401) fails closed: keeps Ks, no refresh fallback, no idb mutation', async () => {
+  const { context, getStore, calls, replaced } = await loadResumeErrorScenario({ ok: false, error: 'bad-proof' });
+  assert.equal(calls.length, 1, 'only the resume challenge request is attempted');
+  assert.deepEqual(replaced, ['/login'], 'a bad proof must route to /login (fail closed)');
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a bad proof');
+  const stored = getStore();
+  assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive a bad-proof rejection');
+});
+
+test('resume 401 with no reason code fails closed: keeps Ks (never assumes the session died)', async () => {
+  const { context, getStore, replaced } = await loadResumeErrorScenario({ ok: false });
+  assert.deepEqual(replaced, ['/login'], 'an unclassified resume 401 must fail closed to /login');
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport');
+  const stored = getStore();
+  assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive an unclassified 401');
 });

@@ -7,7 +7,7 @@
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../../lib/protocol/core.js';
-import { te, httpRequest, httpJson, bootEnv, login, setCookieValue, rpcStatus, pingReq } from './helpers.js';
+import { te, httpRequest, httpJson, bootEnv, login, setCookieValue, rpcStatus, pingReq, rpcJson, apiReq } from './helpers.js';
 
 // ===========================================================================
 // 远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3.2/§3.3) — 服务端端到端
@@ -53,44 +53,80 @@ describe('远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3)', () => {
     assert.equal(lg.status, 200);
     assert.equal(lg.json.ok, true);
     assert.ok(typeof lg.json.r === 'string' && lg.json.r.length > 0, 'remember login carries r');
+    assert.equal(lg.json.devicePub, '', 'login response carries an empty devicePub pending marker');
     const cookie = setCookieValue(lg.headers);
     assert.match(cookie, /Max-Age=7200/, 'cookie persists 2h');
     assert.match(cookie, /HttpOnly/);
 
-    // 2) Kill every in-memory session (simulate gateway restart / expiry).
+    // 2) Bind the device public key through the authenticated control layer.
+    //    The login session drives an /api/rpc register-device frame carrying a
+    //    rid-possession proof (审查修复 F4) — mirroring src/web/login.js.
+    const ss = await core.ecdhSecret(clientPriv, core.unb64(params.serverPub));
+    const ks = await core.deriveSessionKey(k, ss, core.unb64(lg.json.salt));
+    const dirs = await core.deriveDirectionKeys(ks);
+    const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
+    const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
+    const conf = await core.decodeFrame(s2cKey, core.unb64(lg.json.frame));
+    const sess = {
+      sessionId: core.unb64(lg.json.sessionId),
+      c2sKey,
+      s2cKey,
+      seq: { next: conf.seq + 1, take() { return this.next++; } },
+    };
+    const devPair = await core.generateEcdhKeyPair();
+    const devicePubB64 = core.b64(devPair.publicKey);
+    const rawR = core.unb64(lg.json.r);
+    const rid = rawR.subarray(0, 32);
+    const rpKp = await core.aeadKeyFromBytes(await core.deriveRidProofKey(rid));
+    const rpNonce = core.randomBytes(core.NONCE_LEN);
+    const rpCt = await core.aeadEncrypt(
+      rpKp,
+      rpNonce,
+      core.encodeRidProofPlain({ op: 'rid-proof', version: core.PROTOCOL_VERSION, deviceId: lg.json.deviceId }),
+    );
+    const rpBody = new Uint8Array(rpNonce.length + rpCt.length);
+    rpBody.set(rpNonce, 0);
+    rpBody.set(rpCt, rpNonce.length);
+    const reg = await rpcJson(gw, sess, apiReq(
+      'reg-device',
+      '/remote/register-device',
+      { deviceId: lg.json.deviceId, devicePub: devicePubB64, ridProof: core.b64(rpBody) },
+    ));
+    assert.equal(reg.status, 200, 'register-device control frame accepted');
+    assert.equal(reg.body.ok, true, 'registered ok');
+
+    // 3) Kill every in-memory session (simulate gateway restart / expiry).
     const logoutAll = await httpJson(innerBase, '/api/remote-gateway/logout-all', { method: 'POST' });
     assert.equal(logoutAll.status, 200);
 
-    // 3) POST /remote/refresh with the remembered r -> a brand-new main session
+    // 4) POST /remote/refresh with the remembered r -> a brand-new main session
     // whose conf frame decrypts under Ks = deriveRefreshKey(rid, serverRandom).
-    const rawR = core.unb64(lg.json.r);
     assert.equal(rawR.length, 88, 'R blob is 88 bytes');
-    const rid = rawR.subarray(0, 32);
     const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r: lg.json.r } });
     assert.equal(rf.status, 200);
     assert.equal(rf.json.ok, true);
     assert.equal(rf.json.cryptoOff, false);
     assert.ok(rf.json.sessionId && rf.json.salt && rf.json.frame, 'refresh response mirrors login shape');
-    const ks = await core.deriveRefreshKey(rid, core.unb64(rf.json.salt));
-    const dirs = await core.deriveDirectionKeys(ks);
-    const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
-    const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
-    const conf = await core.decodeFrame(s2cKey, core.unb64(rf.json.frame));
-    assert.equal(conf.dir, core.DIR_S2C);
-    const cp = core.parsePayload(conf.payload);
-    assert.equal(cp.t, 'conf');
-    assert.equal(cp.sessionId, rf.json.sessionId, 'conf frame carries the new sessionId');
+    const ksRefresh = await core.deriveRefreshKey(rid, core.unb64(rf.json.salt));
+    const rfDirs = await core.deriveDirectionKeys(ksRefresh);
+    const rfS2cKey = await core.aeadKeyFromBytes(rfDirs.s2c);
+    const rfC2sKey = await core.aeadKeyFromBytes(rfDirs.c2s);
+    const rfConf = await core.decodeFrame(rfS2cKey, core.unb64(rf.json.frame));
+    assert.equal(rfConf.dir, core.DIR_S2C);
+    const rfp = core.parsePayload(rfConf.payload);
+    assert.equal(rfp.t, 'conf');
+    assert.equal(rfp.sessionId, rf.json.sessionId, 'conf frame carries the new sessionId');
     const refreshCookie = setCookieValue(rf.headers);
     assert.match(refreshCookie, /Max-Age=7200/);
 
-    // 4) The refreshed session drives the data plane.
-    const sess = {
+    // 5) The refreshed session drives the data plane.
+    const rfsess = {
       sessionId: core.unb64(rf.json.sessionId),
-      c2sKey,
-      s2cKey,
+      c2sKey: rfC2sKey,
+      s2cKey: rfS2cKey,
       seq: { next: 0, take() { return this.next++; } },
     };
-    const res = await rpcStatus(gw, sess, pingReq('refresh-rpc-1'));
+    const res = await rpcStatus(gw, rfsess, pingReq('refresh-rpc-1'));
     assert.equal(res.status, 200, 'refreshed session proxies business data');
   });
 
@@ -129,5 +165,12 @@ describe('远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3)', () => {
     assert.equal(missing.status, 400);
     const get = await httpRequest(gw, '/remote/refresh');
     assert.equal(get.status, 404, 'GET /remote/refresh is not routed (asset 404)');
+    // The AEAD control-layer refresh shape (②) is removed — a bare anonymous
+    // { deviceId, r, nonce, refreshProof } must NOT mint a session (审查修复 F2).
+    const removed = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { deviceId: 'any-device', r: 'AAAA', nonce: 'x'.repeat(16), refreshProof: 'y'.repeat(40) },
+    });
+    assert.notEqual(removed.status, 200, 'the ② shape never mints a session');
   });
 });

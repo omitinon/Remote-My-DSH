@@ -26,7 +26,11 @@ export type AuditEvent =
   | 'enable'
   | 'token-rotate'
   | 'token-disable'
-  | 'logout-all';
+  | 'logout-all'
+  // v10 passive-MITM control-plane events (REMOTE_PASSIVE_MITM_PLAN §5/§9)
+  | 'device-register'
+  | 'control-reject'
+  | 'control-error';
 
 export type AuditLevel = 'info' | 'warn' | 'error';
 

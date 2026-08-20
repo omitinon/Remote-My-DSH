@@ -26,6 +26,7 @@
 import {
   randomBytes,
   deriveProofKey,
+  deriveRidProofKey,
   generateEcdhKeyPair,
   ecdhSecret,
   deriveSessionKey,
@@ -33,11 +34,17 @@ import {
   aeadKeyFromBytes,
   aeadEncrypt,
   decodeFrame,
+  encodeFrame,
+  jsonPayload,
   parsePayload,
   unb64,
   b64,
   PBKDF2_ITERATIONS_DEFAULT,
   DIR_S2C,
+  DIR_C2S,
+  CONTROL_PATH_REGISTER_DEVICE,
+  PROTOCOL_VERSION,
+  SeqState,
 } from '../protocol/core.js';
 // Main-thread PBKDF2 fallback (see workerPbkdf2 below). Imported directly
 // from the noble engine — never via core.js's engine() selector (that path
@@ -434,7 +441,108 @@ async function doLogin(token, remember) {
   }
   // The server's conf frame consumed s2c seq `decoded.seq` (the first frame of
   // this session's s2c stream), so the receiving side resumes at seq+1.
-  const seqS2cNext = decoded.seq + 1;
+  let seqS2cNext = decoded.seq + 1;
+  const c2sKey = await aeadKeyFromBytes(c2s);
+
+  // Device binding (REMOTE_PASSIVE_MITM_PLAN §5.1): when "remember this device",
+  // mint a fresh P-256 device key pair and register the public key through the
+  // ALREADY-AUTHENTICATED session (an AEAD control frame on /api/rpc, handled
+  // by the gateway's controlHandler — never an anonymous HTTP call). The
+  // private key stays in the browser (persisted to IndexedDB); the server binds
+  // it to the login's deviceId + R so a later device-proof refresh can prove
+  // device possession without sending the R over HTTP.
+  //
+  // rid-possession proof (审查修复 F4): the registration body must carry
+  // `ridProof` — an AEAD envelope under Kp_rid = HKDF(rid, info=ridProof) over
+  // the canonical encodeRidProofPlain plaintext (rid-proof ‖ version ‖
+  // deviceId). The rid is the 32-byte device key inside the login's R blob; it
+  // is derived locally and NEVER sent over the wire. The server's pending slot
+  // is keyed by this rid, so only the genuine rid holder (this browser) can
+  // bind its own device public key.
+  //
+  // Frame seq: the register control frame is the FIRST c2s frame of this fresh
+  // session. It uses seq 0, and — because encodeFrame/decodeFrame ALWAYS derive
+  // the AEAD nonce from the header seq (seqNonce(seq), no custom-nonce path in
+  // the core) — it is encrypted under seqNonce(0). The gateway's rpc-proxy runs
+  // the register-device interceptor AFTER the session's frame gate
+  // (tryDecryptC2s + checkFrame/acceptFrame), so this frame CONSUMES c2s seq 0:
+  // the window advances to 1 before any business traffic (REMOTE_PASSIVE_MITM
+  // PLAN 审查修复 C1). Business data therefore starts at seq 1, and the AEAD
+  // (key, nonce) pair for seq 0 is used exactly once — no nonce reuse. The
+  // persisted `seqC2s: 1` below is the business-stream resume offset.
+  let deviceId = null;
+  let devicePriv = null;
+  let devicePub = null;
+  // The register control response is a framed s2c response, which consumes
+  // s2c seq 1 on the server (the login conf consumed seq 0). When the register
+  // request was actually handled (HTTP 200), the next expected s2c seq is 2;
+  // when it was refused (HTTP non-200: 401/400/409/413 rejects) no s2c frame
+  // was emitted, so the next expected s2c seq stays 1.
+  let s2cConsumedByReg = false;
+  if (remember) {
+    const devPair = await generateEcdhKeyPair();
+    devicePriv = devPair.privateKey;
+    devicePub = devPair.publicKey;
+    deviceId = data.deviceId || null; // server mints it at login (remember=true)
+    if (deviceId && devicePub) {
+      try {
+        // Kp_rid = HKDF(rid, info=ridProof) — the rid is the 32-byte device key
+        // inside the R blob; proof of rid possession never exposes the rid.
+        const rid = unb64(data.r).subarray(0, 32);
+        const rpKp = await aeadKeyFromBytes(await deriveRidProofKey(rid));
+        const rpNonce = randomBytes(12);
+        const rpCt = await aeadEncrypt(
+          rpKp,
+          rpNonce,
+          new TextEncoder().encode(`rid-proof\u0000${PROTOCOL_VERSION}\u0000${deviceId}`),
+        );
+        const ridProofBody = new Uint8Array(rpNonce.length + rpCt.length);
+        ridProofBody.set(rpNonce, 0);
+        ridProofBody.set(rpCt, rpNonce.length);
+        // Register control frame: c2s seq 0 under seqNonce(0) — the standard
+        // frame encoder (encodeFrame derives the nonce from the seq; there is
+        // no custom-nonce path). The gateway's register-device interceptor
+        // runs after the frame gate, so seq 0 is consumed by the session
+        // window; business frames start at seq 1 (见上方 Frame seq 注释, C1).
+        const regFrame = await encodeFrame(
+          c2sKey,
+          unb64(data.sessionId),
+          DIR_C2S,
+          0, // first c2s seq — consumed by the register control frame (C1)
+          jsonPayload({
+            t: 'req',
+            v: 1,
+            rpcId: 'reg-device',
+            method: 'POST',
+            path: CONTROL_PATH_REGISTER_DEVICE,
+            headers: { 'content-type': 'application/json' },
+            body: b64(new TextEncoder().encode(JSON.stringify({ deviceId, devicePub: b64(devicePub), ridProof: b64(ridProofBody) }))),
+          }),
+          0,
+        );
+        const regRes = await fetch('/api/rpc', {
+          method: 'POST',
+          headers: { 'content-type': 'application/octet-stream' },
+          body: regFrame,
+        });
+        if (regRes.ok) {
+          // The register frame was handled by the gateway's control interceptor
+          // and its s2c response frame consumed s2c seq 1 (C1). The restored
+          // stream must expect seq 2 next.
+          s2cConsumedByReg = true;
+        } else if (regRes.status === 401 || regRes.status === 400) {
+          // Device already bound to this session, or the session was rejected —
+          // best-effort; the key pair is still persisted so the next restore
+          // retries registration through the control layer.
+          console.warn('[dsh-remote] device registration control frame rejected:', regRes.status);
+        }
+      } catch (err) {
+        // Best-effort: a failed registration only loses the device-proof path;
+        // the Ks record (sessionStorage + idb) still enables resume.
+        console.error('[dsh-remote] device registration control frame failed:', err);
+      }
+    }
+  }
 
   // 4. Store the session (D19). Default: sessionStorage, gone with the tab.
   //    v9: record version 2 stores Ks bytes (b64), same shape transport.ts
@@ -448,8 +556,13 @@ async function doLogin(token, remember) {
     v: 2,
     sessionId: data.sessionId,
     ks: b64(ksBytes),
-    seqC2s: 0,
-    seqS2cNext,
+    // seqC2s 1: the register control frame consumed c2s seq 0 through the
+    // session's frame gate (seqNonce(0) + window, 审查修复 C1), so business
+    // data starts at seq 1.
+    seqC2s: 1,
+    // seqS2cNext 2 when the register response was framed (conf 0 + reg 1),
+    // else 1 (conf 0 only).
+    seqS2cNext: s2cConsumedByReg ? seqS2cNext + 1 : seqS2cNext,
     remember,
   };
   if (data && typeof data.r === 'string') record.r = data.r;
@@ -461,18 +574,22 @@ async function doLogin(token, remember) {
 
   // Remember-this-device: persist the Ks bytes (b64) so a fresh tab can run
   // the resume handshake (D19, v7); the R blob rides along so a session that
-  // dies while the device is away can still refresh. Best-effort. v9: plain
-  // bytes, no CryptoKey structured clone involved.
+  // dies while the device is away can still refresh. v3 record (REMOTE_PASSIVE
+  // _MITM_PLAN §10.1): carries the device key pair so a no-Ks restore can run
+  // the device-proof refresh without sending the R over HTTP. Best-effort.
   if (remember) {
     const persisted = {
-      v: 2,
+      v: 3,
       sessionId: data.sessionId,
       ks: b64(ksBytes),
-      seqC2s: 0,
-      seqS2cNext,
+      seqC2s: 1, // the register control frame consumed c2s seq 0 via the frame gate (C1)
+      seqS2cNext: s2cConsumedByReg ? seqS2cNext + 1 : seqS2cNext,
       remember: true,
     };
     if (data && typeof data.r === 'string') persisted.r = data.r;
+    if (deviceId) persisted.deviceId = deviceId;
+    if (devicePriv) persisted.devicePriv = b64(devicePriv);
+    if (devicePub) persisted.devicePub = b64(devicePub);
     try {
       await idbPut(persisted);
     } catch (err) {

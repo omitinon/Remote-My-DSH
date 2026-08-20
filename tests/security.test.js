@@ -367,11 +367,67 @@ async function sessionFromLogin(lg) {
     cryptoOff: false,
     sessionId: core.unb64(res.json.sessionId),
     sessionIdB64: res.json.sessionId,
+    ks,
     c2sKey,
     s2cKey,
     seq: { next: 0, take() { return this.next++; } },
     cookieValue: cookie.split(';')[0].trim(),
   };
+}
+
+/**
+ * Two-phase resume helper (REMOTE_PASSIVE_MITM_PLAN §6): phase one requests a
+ * one-shot challenge bound to (sessionId, tabNonce); phase two submits an AEAD
+ * proof under Kp_resume = HKDF(Ks, info='dsh-remote-resume-proof-v1') binding
+ * op/version/sessionId/tabNonce/challenge/serverRandom. Returns both request
+ * results plus the raw challenge so tests can forge replay/binding cases.
+ *
+ * opts:
+ *   wrongProofKey        sign with the login proof key instead of Kp_resume (MAC fail)
+ *   wrongOp              bind a different op-domain ('refresh') into the plaintext
+ *   submitDifferentTabNonce  phase-two request carries a different tabNonce than the
+ *                            challenge was minted for (binding mismatch -> no-challenge)
+ *   proofDifferentTabNonce   phase-two proof plaintext binds a different tabNonce
+ *                            than the challenge (plaintext mismatch -> bad-proof)
+ */
+async function resumeProof(gwBase, sess, opts = {}) {
+  const tabNonce = core.randomBytes(32);
+  const tabNonceB64 = core.b64(tabNonce);
+  const ch = await httpJson(gwBase, '/remote/resume', {
+    method: 'POST',
+    json: { sessionId: sess.sessionIdB64, tabNonce: tabNonceB64 },
+  });
+  if (ch.status !== 200) return { challengeReq: ch };
+  const challenge = ch.json.challenge;
+  const serverRandom = ch.json.serverRandom;
+  const submitTabNonceB64 = opts.submitDifferentTabNonce ? core.b64(core.randomBytes(32)) : tabNonceB64;
+  const proofTabNonceB64 = opts.proofDifferentTabNonce ? core.b64(core.randomBytes(32)) : tabNonceB64;
+  const proofOp = opts.wrongOp ? 'refresh' : 'resume';
+  const kpRaw = opts.wrongProofKey
+    ? await core.deriveProofKey(sess.ks)
+    : await core.deriveResumeProofKey(sess.ks);
+  const kp = await core.aeadKeyFromBytes(kpRaw);
+  const proofNonce = core.randomBytes(core.NONCE_LEN);
+  const plain = core.encodeResumeProofPlain({
+    op: proofOp,
+    version: core.PROTOCOL_VERSION,
+    sessionId: sess.sessionIdB64,
+    tabNonce: proofTabNonceB64,
+    challenge,
+    serverRandom,
+  });
+  const proof = await core.aeadEncrypt(kp, proofNonce, plain);
+  const r = await httpJson(gwBase, '/remote/resume', {
+    method: 'POST',
+    json: {
+      sessionId: sess.sessionIdB64,
+      tabNonce: submitTabNonceB64,
+      challenge,
+      nonce: core.b64(proofNonce),
+      proof: core.b64(proof),
+    },
+  });
+  return { challengeReq: ch, proofReq: r, challenge, serverRandom };
 }
 
 async function rpcFrame(gwBase, sess, payload) {
@@ -787,16 +843,109 @@ describe('M3 /remote/resume 限流', () => {
     await env.close();
   });
 
-  test('a valid session still resumes (happy path preserved)', async () => {
+  test('a valid session still resumes (happy path preserved, two-phase proof)', async () => {
     const lg = await login(gw, env.token);
     assert.equal(lg.res.status, 200);
-    const r = await httpJson(gw, '/remote/resume', {
+    const sess = await sessionFromLogin(lg);
+    assert.ok(sess.ks, 'crypto:on session has Ks to sign the resume proof');
+    const { challengeReq, proofReq, challenge, serverRandom } = await resumeProof(gw, sess);
+    assert.equal(challengeReq.status, 200);
+    assert.equal(challengeReq.json.ok, true);
+    assert.ok(challenge && serverRandom, 'phase one returns challenge + serverRandom');
+    assert.equal(challengeReq.json.challengeTtlMs, 60_000, 'challenge TTL is the configured 60s');
+    assert.equal(proofReq.status, 200);
+    assert.equal(proofReq.json.ok, true);
+    assert.ok(proofReq.json.tabSessionId && proofReq.json.frame && proofReq.json.serverRandom, 'resume response complete');
+  });
+
+  test('resume proof: no-session / no-challenge / bad-proof are distinct 401s', async () => {
+    // 1) unknown session -> no-session (phase one). An unknown session carries
+    //    a fresh random sessionId so its backoff key is never shared.
+    const unknown = await httpJson(gw, '/remote/resume', {
       method: 'POST',
-      json: { sessionId: lg.res.json.sessionId, tabNonce: core.b64(core.randomBytes(32)) },
+      json: { sessionId: core.b64(core.randomBytes(core.SESSION_ID_LEN)), tabNonce: core.b64(core.randomBytes(32)) },
     });
-    assert.equal(r.status, 200);
-    assert.equal(r.json.ok, true);
-    assert.ok(r.json.tabSessionId && r.json.frame && r.json.serverRandom, 'resume response complete');
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.json.error, 'no-session');
+
+    // 2) wrong proof key -> bad-proof. Each scenario uses its OWN login (its
+    //    own sessionId -> its own backoff key) so a failed attempt on one
+    //    scenario can never throttle the next one.
+    const loginBadKey = await login(gw, env.token);
+    const sessBadKey = await sessionFromLogin(loginBadKey);
+    const wrongKey = await resumeProof(gw, sessBadKey, { wrongProofKey: true });
+    assert.equal(wrongKey.proofReq.status, 401);
+    assert.equal(wrongKey.proofReq.json.error, 'bad-proof');
+
+    // 3) cross-op proof -> bad-proof (proof plaintext mismatch).
+    const loginWrongOp = await login(gw, env.token);
+    const sessWrongOp = await sessionFromLogin(loginWrongOp);
+    const wrongOp = await resumeProof(gw, sessWrongOp, { wrongOp: true });
+    assert.equal(wrongOp.proofReq.status, 401);
+    assert.equal(wrongOp.proofReq.json.error, 'bad-proof');
+
+    // 4) proof plaintext binds a different tabNonce than the challenge -> bad-proof.
+    const loginWrongPlain = await login(gw, env.token);
+    const sessWrongPlain = await sessionFromLogin(loginWrongPlain);
+    const wrongPlainTab = await resumeProof(gw, sessWrongPlain, { proofDifferentTabNonce: true });
+    assert.equal(wrongPlainTab.proofReq.status, 401);
+    assert.equal(wrongPlainTab.proofReq.json.error, 'bad-proof');
+
+    // 5) phase-two request carries a different tabNonce than the challenge was
+    //    minted for -> the challenge binding mismatch reads as no-challenge.
+    const loginWrongSubmit = await login(gw, env.token);
+    const sessWrongSubmit = await sessionFromLogin(loginWrongSubmit);
+    const wrongSubmitTab = await resumeProof(gw, sessWrongSubmit, { submitDifferentTabNonce: true });
+    assert.equal(wrongSubmitTab.proofReq.status, 401);
+    assert.equal(wrongSubmitTab.proofReq.json.error, 'no-challenge');
+
+    // 6) a correct proof succeeds.
+    const loginGood = await login(gw, env.token);
+    const sessGood = await sessionFromLogin(loginGood);
+    const good = await resumeProof(gw, sessGood);
+    assert.equal(good.proofReq.status, 200);
+    assert.ok(good.proofReq.json.tabSessionId, 'a correct Ks proof creates a tab session');
+  });
+
+  test('resume challenge is one-shot: a consumed challenge cannot mint a second tab session', async () => {
+    const lg = await login(gw, env.token);
+    assert.equal(lg.res.status, 200);
+    const sess = await sessionFromLogin(lg);
+    const tabNonce = core.randomBytes(32);
+    const tabNonceB64 = core.b64(tabNonce);
+    const ch = await httpJson(gw, '/remote/resume', {
+      method: 'POST',
+      json: { sessionId: sess.sessionIdB64, tabNonce: tabNonceB64 },
+    });
+    assert.equal(ch.status, 200);
+    const { challenge, serverRandom } = ch.json;
+    const kp = await core.aeadKeyFromBytes(await core.deriveResumeProofKey(sess.ks));
+    const sign = async () => {
+      const proofNonce = core.randomBytes(core.NONCE_LEN);
+      const proof = await core.aeadEncrypt(
+        kp,
+        proofNonce,
+        core.encodeResumeProofPlain({
+          op: 'resume',
+          version: core.PROTOCOL_VERSION,
+          sessionId: sess.sessionIdB64,
+          tabNonce: tabNonceB64,
+          challenge,
+          serverRandom,
+        }),
+      );
+      return httpJson(gw, '/remote/resume', {
+        method: 'POST',
+        json: { sessionId: sess.sessionIdB64, tabNonce: tabNonceB64, challenge, nonce: core.b64(proofNonce), proof: core.b64(proof) },
+      });
+    };
+    const first = await sign();
+    assert.equal(first.status, 200, 'first use of the challenge succeeds');
+    assert.ok(first.json.tabSessionId);
+    // Replay the SAME challenge + proof — one-shot consumption must refuse it.
+    const replay = await sign();
+    assert.equal(replay.status, 401);
+    assert.equal(replay.json.error, 'no-challenge', 'a replayed challenge reads as no-challenge');
   });
 
   test('repeated resume with an unknown sessionId is throttled to 429 + Retry-After', async () => {

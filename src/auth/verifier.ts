@@ -28,7 +28,7 @@ const R_LEN = RID_LEN + FP_LEN + EXP_LEN + TAG_LEN;
  * 'once'/'permanent' carry exp=0 (never time-expire; 'once' is enforced by the
  * single-use consumed set, 'permanent' by token-rotation fp matching only).
  */
-function refreshExpMs(refresh: string, now: number): number {
+export function refreshExpMs(refresh: string, now: number): number {
   const mult: Record<string, number> = {
     '10m': 600_000,
     '30m': 1_800_000,

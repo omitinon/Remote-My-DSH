@@ -146,6 +146,58 @@ export async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessag
     }
   }
 
+  // AEAD control-plane interception (REMOTE_PASSIVE_MITM_PLAN §5.2): control
+  // paths carried inside the frame — currently ONLY the device-public-key
+  // registration — are handled by the injected controlHandler INSTEAD of being
+  // forwarded to the inner DSH webServer. They are already key-authenticated +
+  // seq-replay-protected by the outer AEAD frame, and the device public key
+  // never travels as an HTTP JSON body. The AEAD control-layer refresh
+  // (CONTROL_PATH_REFRESH) was REMOVED (审查修复 F2): its rid rode in the R
+  // prefix in plaintext, so an anonymous replay could mint a session with no
+  // device private key — the device-proof refresh (③) is the only refresh now.
+  // A control path with no handler configured is refused — never forwarded,
+  // never silently proxied to the inner layer.
+  if (p.path === core.CONTROL_PATH_REGISTER_DEVICE) {
+    if (!innerCtx.controlHandler) {
+      innerCtx.audit?.audit('warn', 'control-reject', { path: p.path, sessionId: session.idB64, reason: 'no-handler' });
+      sendFramedControlError(innerCtx, res, session, rpcId, 503, 'control handler unavailable');
+      return;
+    }
+    let out: { status: number; json: Record<string, unknown>; setCookie?: string };
+    try {
+      const text = bodyBytes ? Buffer.from(bodyBytes).toString('utf8') : '';
+      out = await innerCtx.controlHandler(req, p.path, text);
+    } catch (err) {
+      innerCtx.audit?.audit('warn', 'control-error', { path: p.path, sessionId: session.idB64, error: String((err as Error).message) });
+      sendFramedControlError(innerCtx, res, session, rpcId, 502, String((err as Error).message));
+      return;
+    }
+    res.writeHead(200, rpcOuterHeaders());
+    const writer = new FrameWriter(innerCtx, res, session, rpcId);
+    try {
+      const headers: Record<string, string | string[]> = { 'content-type': 'application/json; charset=utf-8' };
+      if (out.setCookie) headers['set-cookie'] = [out.setCookie];
+      const payload: Record<string, unknown> = {
+        t: 'res',
+        v: 1,
+        rpcId,
+        status: out.status,
+        headers,
+        body: core.b64(Buffer.from(JSON.stringify(out.json), 'utf8')),
+        done: true,
+      };
+      await writer.writeFrame(payload);
+      res.end();
+    } catch {
+      try {
+        res.destroy();
+      } catch {
+        /* already gone */
+      }
+    }
+    return;
+  }
+
   const out = http.request({
     host: '127.0.0.1',
     port: innerCtx.innerPort,
@@ -322,6 +374,47 @@ async function sendFramedError(
       status,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
       body: core.b64(Buffer.from(message, 'utf8')),
+      done: true,
+    });
+    res.end();
+  } catch {
+    try {
+      res.destroy();
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+/** Framed JSON error for a control-plane interception failure (no handler /
+ * handler threw). Same shape as sendFramedError but carries JSON so the client
+ * can read the machine-readable `error` field (used by the restore chain). */
+async function sendFramedControlError(
+  innerCtx: ProxyContext,
+  res: ServerResponse,
+  session: Session,
+  rpcId: string,
+  status: number,
+  message: string,
+): Promise<void> {
+  if (res.headersSent || res.destroyed) {
+    try {
+      res.destroy();
+    } catch {
+      /* ignore */
+    }
+    return;
+  }
+  try {
+    res.writeHead(200, rpcOuterHeaders());
+    const writer = new FrameWriter(innerCtx, res, session, rpcId);
+    await writer.writeFrame({
+      t: 'res',
+      v: 1,
+      rpcId,
+      status,
+      headers: { 'content-type': 'application/json; charset=utf-8' },
+      body: core.b64(Buffer.from(JSON.stringify({ ok: false, error: message }), 'utf8')),
       done: true,
     });
     res.end();

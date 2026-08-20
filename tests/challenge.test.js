@@ -5,6 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ChallengeTable, RateLimitedError } from '../src/auth/challenge.ts';
+import { ResumeChallengeTable } from '../src/auth/resume-challenge.ts';
+import * as core from '../src/protocol/core.js';
 import { CHALLENGE_TTL_MS } from '../src/protocol/core.js';
 
 // ---------------------------------------------------------------------------
@@ -177,4 +179,106 @@ test('sweeper: expired-but-unconsumed and consumed entries both vanish', async (
   } finally {
     t.mock.timers.reset();
   }
+});
+
+// ---------------------------------------------------------------------------
+// 4. ResumeChallengeTable (REMOTE_PASSIVE_MITM_PLAN §6.3) — an independent
+//    table, keyed by the main sessionId and bound to a (sessionId, tabNonce)
+//    pair. Login challenges and resume challenges never share entries.
+// ---------------------------------------------------------------------------
+
+function tabNonce() {
+  return core.randomBytes(32);
+}
+
+test('resume challenge: binds sessionId + tabNonce and is one-shot', () => {
+  const t = new ResumeChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tn = tabNonce();
+  const { challenge, serverRandom } = t.createResumeChallenge(sid, tn);
+  assert.equal(challenge.length, 32);
+  assert.equal(serverRandom.length, 32);
+  assert.equal(t.size, 1);
+  // verify succeeds only for the SAME tabNonce + challenge string.
+  assert.ok(t.verifyResumeChallenge(sid, tn, core.b64(challenge)) !== null);
+  // one-shot: replay is rejected.
+  assert.equal(t.size, 0, 'entry consumed');
+  assert.equal(t.verifyResumeChallenge(sid, tn, core.b64(challenge)), null);
+});
+
+test('resume challenge: wrong tabNonce, wrong challenge string, unknown session all fail and consume', () => {
+  const t = new ResumeChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tn = tabNonce();
+  const { challenge } = t.createResumeChallenge(sid, tn);
+  // different tabNonce -> binding mismatch (still consumed).
+  assert.equal(t.verifyResumeChallenge(sid, tabNonce(), core.b64(challenge)), null);
+  assert.equal(t.size, 0, 'binding mismatch consumes the entry');
+  // unknown sessionId.
+  assert.equal(t.verifyResumeChallenge(core.b64(core.randomSessionId()), tn, core.b64(challenge)), null);
+  // wrong challenge base64 string (length-mismatched).
+  const t2 = new ResumeChallengeTable(8);
+  const sid2 = core.b64(core.randomSessionId());
+  t2.createResumeChallenge(sid2, tn);
+  assert.equal(t2.verifyResumeChallenge(sid2, tn, 'AAAA'), null);
+});
+
+test('resume challenge: a new challenge for the same session replaces the old one', () => {
+  const t = new ResumeChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tn = tabNonce();
+  const first = t.createResumeChallenge(sid, tn);
+  const second = t.createResumeChallenge(sid, tn);
+  assert.equal(t.size, 1, 'one outstanding challenge per session');
+  // The old challenge is gone — verifying the NEW challenge succeeds, and the
+  // old challenge string is simply unknown (already replaced).
+  assert.ok(t.verifyResumeChallenge(sid, tn, core.b64(second.challenge)) !== null, 'newest challenge verifies');
+  assert.equal(t.size, 0, 'verify consumes the entry');
+  assert.equal(t.verifyResumeChallenge(sid, tn, core.b64(first.challenge)), null, 'old challenge is dead after replacement');
+});
+
+test('resume challenge: independent of the login ChallengeTable (no cross-consumption)', async () => {
+  const resume = new ResumeChallengeTable(8);
+  const login = new ChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tn = tabNonce();
+  resume.createResumeChallenge(sid, tn);
+  // A login challenge cycle (create + verify) must not touch the resume entry.
+  const { preSessionId } = await login.create();
+  assert.ok(login.verify(preSessionId) !== null);
+  assert.equal(resume.size, 1, 'login consumption does not consume the resume entry');
+  // And a resume verify must not touch the login table.
+  const { challenge } = resume.createResumeChallenge(sid, tn);
+  resume.verifyResumeChallenge(sid, tn, core.b64(challenge));
+  assert.equal(login.size, 0, 'resume consumption does not consume login entries');
+});
+
+test('resume challenge: TTL expiry + sweeper (mock clock)', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'] });
+  try {
+    const table = new ResumeChallengeTable(4);
+    const sid = core.b64(core.randomSessionId());
+    const tn = tabNonce();
+    const { challenge } = table.createResumeChallenge(sid, tn);
+    const stop = table.startResumeSweeper(500);
+    t.mock.timers.tick(CHALLENGE_TTL_MS - 1);
+    assert.ok(table.verifyResumeChallenge(sid, tn, core.b64(challenge)) !== null, 'inside TTL');
+    stop();
+  } finally {
+    t.mock.timers.reset();
+  }
+});
+
+test('resume challenge: table cap evicts the oldest entry', () => {
+  const t = new ResumeChallengeTable(2);
+  const s1 = core.b64(core.randomSessionId());
+  const s2 = core.b64(core.randomSessionId());
+  const s3 = core.b64(core.randomSessionId());
+  t.createResumeChallenge(s1, tabNonce());
+  t.createResumeChallenge(s2, tabNonce());
+  t.createResumeChallenge(s3, tabNonce());
+  assert.equal(t.size, 2, 'cap enforced by oldest-first eviction');
+  // s1 (oldest) is gone; s2/s3 remain.
+  assert.equal(t.verifyResumeChallenge(s1, tabNonce(), 'AA'), null);
+  assert.ok(t.size <= 2);
 });

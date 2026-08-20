@@ -13,6 +13,7 @@ export const SEQ_WINDOW_DEFAULT: number;
 export const HEADER_LEN: number;
 export const DIR_C2S: number;
 export const DIR_S2C: number;
+export const CONTROL_PATH_REGISTER_DEVICE: string;
 export const INFO: {
   proof: string;
   session: string;
@@ -21,6 +22,10 @@ export const INFO: {
   tab: string;
   refresh: string;
   rotate: string;
+  resumeProof: string;
+  deviceProof: string;
+  refreshProof: string;
+  ridProof: string;
 };
 
 export class ProtocolError extends Error {
@@ -58,6 +63,40 @@ export function importEcdhPublicKey(raw: Uint8Array): Promise<Uint8Array>;
 export function ecdhSecret(privateKey: Uint8Array, peerRaw: Uint8Array): Promise<Uint8Array>;
 
 export function deriveProofKey(k: Uint8Array): Promise<Uint8Array>;
+export function deriveResumeProofKey(ks: Uint8Array): Promise<Uint8Array>;
+export function encodeResumeProofPlain(args: {
+  op: string;
+  version: number;
+  sessionId: string;
+  tabNonce: string;
+  challenge: string;
+  serverRandom: string;
+}): Uint8Array;
+export function deriveDeviceProofKey(ikm: Uint8Array): Promise<Uint8Array>;
+export function encodeDeviceProofPlain(args: {
+  op: string;
+  version: number;
+  deviceId: string;
+  challenge: string;
+  serverEphemeralPublicKey: string;
+  devicePublicKey: string;
+}): Uint8Array;
+export function deriveRidProofKey(rid: Uint8Array): Promise<Uint8Array>;
+export function encodeRidProofPlain(args: {
+  op: string;
+  version: number;
+  deviceId: string;
+}): Uint8Array;
+/** CLIENT-COMPAT ONLY (审查修复 F2): the AEAD control-layer refresh was removed
+ * from the server; these primitives survive so the shipped client bundle keeps
+ * compiling until it migrates to the device-proof flow. */
+export function deriveRefreshProofKey(ikm: Uint8Array): Promise<Uint8Array>;
+export function encodeRefreshProofPlain(args: {
+  op: string;
+  version: number;
+  deviceId: string;
+  ridHex: string;
+}): Uint8Array;
 export function deriveSessionKey(k: Uint8Array, ss: Uint8Array, salt: Uint8Array): Promise<Uint8Array>;
 export function deriveDirectionKeys(ks: Uint8Array): Promise<{ c2s: Uint8Array; s2c: Uint8Array }>;
 export function deriveRotatedKey(ks: Uint8Array, serverRandom: Uint8Array): Promise<Uint8Array>;

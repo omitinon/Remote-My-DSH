@@ -11,8 +11,12 @@ src/index.ts                 插件入口、控制面路由、热重载（listen
 src/config.ts                gateway.yml schema、默认值、路径、校验
 src/protocol/                协议常量、KDF、ECDH、AEAD、帧、序号窗口
 src/auth/                    challenge、登录、验证器、限流、审计
+src/auth/device-registry.ts  设备 + R 绑定注册表（持久化 <profile>/remote-refresh-registry.json）
+src/auth/device-challenge.ts 一次性 device/refresh challenge（一次性服务器临时 ECDH 密钥对）
+src/auth/resume-challenge.ts 一次性 resume challenge（ResumeChallengeTable）
 src/session/manager.ts       会话密钥、序号、轮换、容量和失效
 src/server/                  seam probe、HTTP/WS 反代、TLS、自签证书、allowIps、监听器、设置 API
+src/server/loopback.ts       isLoopbackHost 纯函数（非 loopback + crypto:off 运行时拒绝）
 src/server/proxy.ts          反代薄壳（认证决策、明文反代、WS 升级）
 src/server/rpc-proxy.ts      AEAD RPC 帧代理（M1 帧头预鉴权）
 src/server/ws-proxy.ts       WS 事件泵与升级拦截（背压）
@@ -47,9 +51,9 @@ archive/                     已实施的一次性方案、验收记录、历史
 
 | 任务 | 首先阅读 | 关联文件 |
 |---|---|---|
-| 插件启动、路由、热重载 | `src/index.ts` | `src/config.ts`, `src/server/seam.ts`, `src/server/listener.ts`, `src/server/settings-api.ts` |
+| 插件启动、路由、热重载 | `src/index.ts` | `src/config.ts`, `src/server/seam.ts`, `src/server/listener.ts`, `src/server/settings-api.ts`, `src/server/loopback.ts` |
 | 协议或密码学 | `src/protocol/core.js` | `src/protocol/core.d.ts`, `src/protocol/engines/*`, `tests/protocol.test.js`, `tests/engine.test.js` |
-| 登录、token、challenge | `src/auth/login.ts` | `src/auth/challenge.ts`, `src/auth/verifier.ts`, `tests/challenge.test.js`, `tests/verifier.test.js` |
+| 登录、token、challenge | `src/auth/login.ts` | `src/auth/challenge.ts`, `src/auth/verifier.ts`, `src/auth/resume-challenge.ts`, `src/auth/device-registry.ts`, `src/auth/device-challenge.ts`, `tests/challenge.test.js`, `tests/verifier.test.js`, `tests/device-binding.test.js` |
 | 限流与来源识别 | `src/auth/ratelimit.ts` | `src/server/allowips.ts`, `src/index.ts`, `tests/ratelimit.test.js` |
 | 会话与密钥轮换 | `src/session/manager.ts` | `src/auth/login.ts`, `src/client/transport.ts` |
 | HTTP/WS/SSE 反代 | `src/server/proxy.ts` | `src/server/proxy-util.ts`, `src/server/rpc-proxy.ts`, `src/server/ws-proxy.ts`, `tests/integration/` |
@@ -117,13 +121,21 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 233/233，16 套件）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 **285/285**，19 套件；`npm run test:protocol` 40/40）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾的已提交批次——**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化，本次）**：3 个只读审查 Agent 并行总审查（审查结论见 `archive/审查修复方案.md`）后实施——F-1 `readSession` 区分存储访问异常与内容损坏（修复隐私模式/存储禁用下无限 /login 回归）；F-2 流式 pull 错误先报错再清理上游；F-3 rpc 413 补 close 兜底；S-1 `proxy-util.ts` 新增 `readReqBody` 统一收口三处 body reader 模板；S-3/S-4 死代码清理；删除根目录 `NUL`；`npm test` 233/233 全绿。更早提交为**提交4（Browser 在线会话 + 面板 UI）**（215/215）：`session` 简洁时长、WS 连接生命周期、主题化面板；**提交3（代码拆分批次）**：`archive/拆分方案.md` 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
+当前索引覆盖本次收尾批次——**HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20，本次）**：按计划四批内容实施加总审查后两轮修复（服务端 F1–F5、客户端 P1–P4），全量 `npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run pack:smoke`（94 文件）通过。更早提交为**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化）**（3 个只读审查 Agent 并行总审查，审查结论见 `archive/审查修复方案.md`，`npm test` 233/233 全绿）；再早为**提交4（Browser 在线会话 + 面板 UI）**（215/215）、**提交3（代码拆分批次）**（`archive/拆分方案.md` 批次 A / B1 / B2 + 总审查收尾）、**提交1（功能批次）**与**提交2（文档批次）**。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地。
 
-- **提交4 · Browser 在线会话 + 面板 UI（本次，2026-08-19）**：
+- **HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20，本次）**：
+  - 第一批 · HTTP 数据面约束：新增 `src/server/loopback.ts`（`isLoopbackHost` 纯函数）；`src/config.ts` 新增 `allowInsecureRemote`（默认 `false`，显式降级开关）；`src/index.ts` 运行时判定「非 loopback + `crypto:off`」启动 fail-loud（`crypto:auto/on` 任何 host 不触发、loopback 开发场景照常）。新增 `tests/loopback.test.js` 与 `tests/integration/insecure-remote.test.js`。
+  - 第二批 · resume proof 两阶段：新增 `src/auth/resume-challenge.ts`（独立于登录表的 `ResumeChallengeTable`，一次性 challenge + serverRandom）；`src/auth/login.ts` `handleResume` 改单路径两阶段——先发 challenge、客户端用 main Ks 派生的 proof key 提交 AEAD proof（`INFO.resumeProof` 域分离），逐字节比对规范明文后才创建 tab session；错误三态 `no-session`/`no-challenge`/`bad-proof`——resume 降级仅在 `no-session` 触发，其余 fail-closed 保留 Ks。`src/protocol/core.js` 新增 `deriveResumeProofKey`/`encodeResumeProofPlain`。
+  - 第三批 · 设备绑定 R + AEAD 控制层 refresh：新增 `src/auth/device-registry.ts`（持久化 `<profile>/remote-refresh-registry.json`，4096 上限、revoked/consumed 跨重启保留）与 `src/auth/device-challenge.ts`；`handleRefresh` 三入口——legacy 匿名 `{r}`（设备绑定 gate，无绑定 401 `R_NO_DEVICE`）、AEAD 控制层（`/api/rpc` 帧内、R 永不进 HTTP body）、device-proof 两阶段（无 Ks 时）；`handleRegisterDeviceControl` 设备注册；refresh 成功即轮换 R 并消费旧 rid；`src/client/idb.ts` record 升 v3（含设备字段，v2 缺设备字段不整条清库）、`session-state.ts` 新增 `deviceRefreshHandshake`/`buildAeadRefreshProof`、`src/web/login.js` remember 登录用 AEAD 控制帧注册公钥。
+  - 服务端审查修复（F1–F5）：F1 空 pub pending 槽绕设备绑定门修复（补查 `!rec.devicePubB64` → 401 `R_NO_DEVICE`）；F2 删除匿名 ② AEAD 控制层 refresh 铸会话能力（`handleAeadRefresh` 整体删除 + `CONTROL_PATH_REFRESH` 死代码清除，core.js 保留 refresh-proof 原语为客户端兼容导出）；F3 `handleDeviceChallenge` 补限流（`device:<deviceId>` key，phase two 同策略）；F4 register-device 增加 rid 持有证明（`deriveRidProofKey` = `HKDF(rid, info=ridProof)`，rid 永不进请求体）；F5 `device-registry.ts` `load` 损坏提示 + `pruneIfFull` 优先逐出未撤销最旧、保留 revoked/consumed。
+  - 客户端审查修复（C1/C4/C5 + P1–P4）：`src/web/login.js` nonce 机制注释修正（注册帧实际用 c2s seq 0 + seqNonce(0)，删假 `regNonce` 与「独立一次性 nonce」虚假注释）；`tests/integration/login-register-seq.test.js` 新增判别断言（注册帧后重发 seq 0 必须 409 stale）；`session-state.ts` 删除 `maybeUpgradeToV3`/`sendRegisterDeviceControl` 补绑死代码（服务端槽位仅登录时刻铸造，「v2 无法补绑」是真实限制）；refresh 成功无设备字段记录 persist 保持 v2（不假装 v3）；`core.js` CLIENT-COMPAT 注释更新。
+  - 全量 `npm test` **285/285**（19 套件）+ `npm run test:protocol` 40/40 + `npm run build` + `npm run pack:smoke`（94 文件）通过。
+
+- **提交4 · Browser 在线会话 + 面板 UI（2026-08-19）**：
   - `src/config.ts`：`session` 支持设置面板简洁 `数字+s/m/h` 格式，0 值统一按 30 秒兜底；旧 `browser+<dur>` / `fixed:<dur>` 继续读取并统一解析为 Browser 在线策略（`fixed:` 不再固定到期）。
   - `src/session/manager.ts`：WS 在线连接计数、父子会话连接继承、幂等 attach/detach 和断线宽限窗口；连接打开时不因 TTL 到期清理，最后一条连接关闭后才开始保留时间倒计时。
   - `src/server/ws-proxy.ts`、`src/server/proxy.ts`：加密 WS 与 `crypto:off` WS 隧道均接入连接生命周期，所有关闭、升级失败和背压终止路径释放连接。

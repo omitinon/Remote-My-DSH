@@ -1,7 +1,7 @@
 # DSH 远程网关插件（@dsh1/dsh-remote-gateway）设计计划与协议规格
 
 > **本文件定位**：设计决策记录（§2 决策表 D1–D27）+ 功能场景（§3）+ 总体架构与 DSH 对接（§4）+ 自加密协议规格（§5）+ 安全设计汇总（§6）+ CLI 与配置（§7）+ 实施阶段（§8）+ 测试计划（§9）+ 风险（§10）+ 否决项记录（§11）。**章节编号是代码注释与测试的引用锚点（如 `PLAN.md §5.2`、`PLAN §9`），整理时保持编号不变；本节只作导航。**
-> **当前验收状态（2026-08-18）**：自动化测试 187/187 通过，`npm run pack:smoke` 通过；已在 DSH `0.1.0-rc.6` 真实完成——官方 loader boot manifest（`__DSH_BOOT__`）与客户端 `/plugins/<id>/client.js` 加载接缝、真实表单登录与首页导航、设置面板状态 API、relay TLS 终止 → 网关 → AEAD RPC 端到端（事实见 `archive/ACCEPTANCE_STATUS.md`）。浏览器侧手测清单（bfcache 断线重连、移动端切后台恢复、R 刷新凭据跨 cookie 过期再登录）留给用户 live 实测。
+> **当前验收状态（2026-08-20）**：自动化测试 **285/285**（19 套件）通过，`npm run test:protocol` 40/40、`npm run pack:smoke` 通过；已在 DSH `0.1.0-rc.6` 真实完成——官方 loader boot manifest（`__DSH_BOOT__`）与客户端 `/plugins/<id>/client.js` 加载接缝、真实表单登录与首页导航、设置面板状态 API、relay TLS 终止 → 网关 → AEAD RPC 端到端（事实见 `archive/ACCEPTANCE_STATUS.md`）。浏览器侧手测清单（bfcache 断线重连、移动端切后台恢复、R 刷新凭据跨 cookie 过期再登录）留给用户 live 实测。
 > 目标 DSH 版本：0.1.0-rc.6（对接/回归基线）；本机环境 2026-08-18 已升级至 rc.7，升级后按 §4.4 对接面清单回归。
 > 包名：`@dsh1/dsh-remote-gateway`（与 README / PROJECT / AGENTS / package.json 一致）。
 > 逐波实施细节（提交、测试数量、批次）见 `CHANGELOG.md`；v9、v11 的协议级影响已并入 §2 决策表与 §5 规格正文；已实施的一次性方案与历史诊断报告归档于 `archive/`。

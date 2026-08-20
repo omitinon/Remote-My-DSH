@@ -2,7 +2,44 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
-### 本批次：审查修复（2026-08-19）｜✅ 已同步
+### 本批次：登录失败后自动重拉 login-params（2026-08-20）｜⏳ 未同步
+
+#### Changed
+
+- `src/web/login.js` 登录失败重试逻辑：任何**非限流**失败的登录（401 `bad-token` / 网络错误）在展示错误前先 `await loadParams()` 重新拉取 `/remote/login-params`，替换已被消费的一次性挑战（v7：一次登录 POST 无论成败都会消费其 challenge）。修复前失败后 `params` 保持为已失效挑战，下次提交必命中 `no-challenge` 关卡、反复显示「访问令牌错误」，只能靠手动刷新页面恢复；修复后重试自动携带新挑战，令牌本身正确（如从桌面面板复制的当前 token）时即可直接登录成功。
+- 429 限流分支**不**重拉：`login.ts` 在挑战消费前判 backoff，限流时挑战仍有效，且需保留倒计时文案。`loadParams()` 自身不抛错；拉取失败时 `loadFailed` 语义不变（下次提交仍会再拉）。
+
+#### Verification
+
+- `npm run build:login` 重建 `lib/web/login.bundle.js`（登录页唯一分发包；`copy-web.mjs` 排除裸 `login.js`）通过，改动已进入产物。
+- 仅改浏览器端登录页，不影响服务端认证逻辑与集成测试面。
+
+（来源：主 Agent 诊断「远端手机粘贴本地 token 报访问令牌错误」——审计为 `no-challenge`（一次性挑战 60s TTL 过期/已被消费），token 本身有效；修复失败重试复用失效挑战的陷阱。）
+
+### 本批次：设置导航图标条去闪烁（mobile-adapt 方案 A）（2026-08-20）｜⏳ 未同步
+
+#### Changed
+
+- `src/client/mobile-adapt.ts` `syncCssBlocks()`：`SETTINGS_NAV_CSS` 由「按 `.VOzbGW_nav` 锚点探测门控（存在才写入样式表）」改为**无条件包含**，与已修过的 `SETTINGS_PANEL_CSS` 同一范式。理由：设置 dialog 官方为懒挂载 + 关闭即卸载（`dsh-client-ui-settings-general/client.js` 的 `open && <SettingsPanel/>` / `close=setOpen(false)`），门控导致首次打开时样式表里没有图标条规则 → 首帧按官方样式（188px、图标+文字并排）渲染，等 body MutationObserver 防抖 150ms 后才补写 → 每次打开都闪「调整前→调整后」。选择器全带 `html.dsh-remote-mobile` 前缀，无条件包含不泄漏到非移动视图；DSH 升级改类名时规则不匹配任何元素 → 官方布局、fail-safe 不变；`warnOnce('settingsNav')` 诊断保留。
+- `tests/mobile-adapt.test.js`：「phase-2 CSS blocks are probed」用例断言翻转——nav CSS 由「锚点缺失时跳过 / 出现后注入」改为「从启动起常驻，dialog 打开时无注入空窗」；保留 sidebar CSS 的按锚点门控断言。
+
+#### Verification
+
+- `npm test`：**251/251**（16 套件）通过。
+- `npm run build`：通过；重新打包（86 文件）、装入 profile、精确 PID 重启 DSH（新 PID 40252），`GET /api/remote-gateway/config` 确认 `mobileAdapt: "auto"`。
+
+（来源：只读研究 Sub Agent 根因报告（懒挂载 + 门控 + 150ms 防抖）→ 方案 A，主 Agent 实施。）
+
+### 本批次：文档整理归档（2026-08-20）｜✅ 已同步
+
+#### Changed
+
+- **归档已完成的方案文档**：根目录 `拆分方案.md`（批次 A/B1/B2 已全部执行完毕并验收）与 `审查修复方案.md`（批次 1-4 已实施并提交 `73eb042`）移入 `archive/`，顶部补「📦 已归档」注记；`拆分方案.md` 的小节编号是 `src/client/*` 与 `src/server/*` 注释的引用锚点（§3/§4），归档后编号不变、引用不破坏。
+- **保留未完成方案**：`REMOTE_MOBILE_ADAPT_PLAN.md`（阶段一/二已实现部署，缩放机制困境已暂停，待后续方向）与 `REMOTE_PARAMS_INTEGRITY_PLAN.md`（已拍板、未实施）保留在根目录。
+- **更新文档索引**：`AGENTS.md` 快速结构清单移除已归档两行、新增 `REMOTE_PARAMS_INTEGRITY_PLAN.md` 行、修正 `REMOTE_MOBILE_ADAPT_PLAN.md` 状态描述、archive 描述补充「已执行完毕的方案」；`AGENTS.md` 批次索引与 `PROJECT.md` 文档导航、`README.md` 结构拆分指向中的裸文件名统一改为 `archive/` 前缀；`PROJECT.md` 文档导航新增 `REMOTE_PARAMS_INTEGRITY_PLAN.md` 行并修正移动适配状态。
+
+（来源：主 Agent，文档整理。）
+
 
 #### Changed
 
@@ -20,7 +57,7 @@
 - `npm run build`：通过。
 - `npm run pack:smoke`：通过，打包内容 84 个文件。
 
-（来源：审查修复方案.md 批次 1-4，3 个 CodingAgent 执行，主 Agent 复核验收。）
+（来源：archive/审查修复方案.md 批次 1-4，3 个 CodingAgent 执行，主 Agent 复核验收。）
 
 ### 本批次：安全边界与资源清理修复（2026-08-19）｜✅ 已同步
 
@@ -132,7 +169,7 @@
 > 对应提交：`7931954`（v8 波2 五模块）→ `f06a55c`（v8 波3 审查修复 + tls:auto）→ `fcc1cd0`（v8 P0 处置）→ `560ff85`（v8 波4 文档/基准收尾）→ `36909d6`（v9 波1 引擎层）→ `421f67e`（v9 波2 消费方）→ `282fd87`（v9 波3 审查修复）→ `586074b`（v9 波3 文档收尾），另含实施前期存量编译修复。
 > 测试：138/138 全绿（protocol / engine / config / verifier / challenge / ratelimit / integration / security / tls）。
 
-### 本批次：代码拆分批次 A（拆分方案.md §3）｜✅ 已同步
+### 本批次：代码拆分批次 A（archive/拆分方案.md §3）｜✅ 已同步
 
 纯结构搬运、行为零变化；执行前基线 187/187，本批验收 201/201（187 原断言守恒 + 新增 14 个 allowips 单测），收尾聚合补入后全量口径 **211/211**（15 套件，见「代码拆分总审查 + 收尾修复」节）。全量 `npm test` + `npm run pack:smoke` 通过（2026-08-18，主 Agent 统一验收）。
 
@@ -162,7 +199,7 @@
 - 新增 `tests/integration/` 目录：`tests/integration.test.js`（1955 行）按 7 个 describe 整段拆分为 login-dataplane / settings-api / token-once / crypto-off / hot-reload / token-tier / refresh 共 7 个 test 文件 + `helpers.js` 公共夹具（fake Cordis ctx、inner webServer、登录/数据面/WS 辅助全部导出）；断言一字未改（与原文逐行 EXACT MATCH 验证），文件级 after 钩子随 login-dataplane。
 - 修改 `tests/index.js`（28 → 35 行）：聚合替换为 7 个新文件 import + allowips.test.js；删除 `tests/integration.test.js`。
 
-### 本批次：代码拆分批次 B1（拆分方案.md §4 B1）｜✅ 已同步
+### 本批次：代码拆分批次 B1（archive/拆分方案.md §4 B1）｜✅ 已同步
 
 `src/server/proxy.ts` 四拆（来源：B1 拆分 agent）；全量 `npm test` 201/201 断言守恒 + `npm run build` + `npm run pack:smoke` 通过（主 Agent 复核）。
 
@@ -174,7 +211,7 @@
 - 依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环；`src/index.ts` 4 个导入符号（`decideAuth` / `proxyRequest` / `proxyUpgrade` / `secureResponseHeaders`）均仍从 `./server/proxy.js` 解析，未改动 index.ts 与任何测试；45 个搬移声明块与 HEAD 逐字比对一致。
 - 附注：`scripts/bench.mjs` 注释指向 `src/server/proxy.ts` 的 `STREAM_CHUNK_BYTES`，该常量现居 `rpc-proxy.ts`（bench 自带副本不受影响），随文档批次修正。
 
-### 本批次：代码拆分批次 B2（拆分方案.md §4 B2）｜✅ 已同步
+### 本批次：代码拆分批次 B2（archive/拆分方案.md §4 B2）｜✅ 已同步
 
 `src/index.ts` 拆 listener + settings-api（来源：B2 拆分 agent）；全量 `npm test` 201/201 断言守恒 + `npm run build` + `npm run pack:smoke` 通过（主 Agent 复核）。
 
@@ -451,3 +488,69 @@
 - **`PROJECT.md`**：§2 文档导航移除 `archive/README.md` 索引行，改为「archive/ = 归档冻结，不再索引」一行说明。（来源：主 agent）
 
 （来源：主 agent，用户指令「归档的索引还是删除一下」）
+
+### 本批次：远程手机适配阶段一 v1（2026-08-19）｜⏳ 未同步
+
+用户拍板"先做一版"的远程手机竖屏适配先行版（REMOTE_MOBILE_ADAPT_PLAN §3 阶段一）：**阶梯缩放**（显示尺寸跟随真机 CSS 视口，按 `innerWidth` 分档选 zoom）＋ 可配置开关（`mobileAdapt: 'off' | 'auto' | 'on'`，默认 `'auto'`）。
+
+#### Changed
+
+- **`src/config.ts`**：`GatewayConfig` 新增 `mobileAdapt: 'off' | 'auto' | 'on'`（照抄 padding 的 5 步接线：字段 + `defaultConfig()` 默认 `'auto'` + `GatewaySchema` `z.union` 三选一 `.default('auto')` + `validateConfig()` 值域校验，抛错 `gateway: mobileAdapt must be off | auto | on`）。该字段随 `GET /api/remote-gateway/config` 全量自动下发，无需改 settings-api。
+- **新增 `src/client/mobile-adapt.ts`**：核心适配层。导出稳定契约 `installMobileAdapt(enabled: boolean)`（enabled=true 才启用，false 彻底关闭无副作用），含内部 `uninstall` 清理。竖屏/窄屏检测：`matchMedia('(orientation: portrait)')` 监听 + `resize`（防抖 150ms）/`orientationchange`（立即）监听 + 无 matchMedia 时 `innerWidth < 520` 兜底；启用时 `<html>` 加 `class="dsh-remote-mobile"` 并设 `document.documentElement.style.zoom`，退出（横屏/宽屏/disabled）移除类并 `zoom=''`。**阶梯档位（用户拍板 Ladder B）**：`≥800 → 1.0（不缩放）`、`≥520 → 0.9`、`≥310 → 0.8`、`<310 → 0.7`，区间与值 v1 初值可调（实现内注释标明）。注入 `<style>` 复用 `data-plugin`/`data-plugin-css` 模式（`@dsh1/dsh-remote-gateway/mobile-adapt.css`），CSS 写在同文件顶部字符串常量（阶段二注入层骨架，本版只放最简基础样式，**不实现**阶段二微调：侧边栏 overlay / 设置导航收窄 / 底部显示栏精简）。`typeof document === 'undefined'` 时直接 return（vm 测试/非浏览器安全）。
+- **`src/client/index.ts`**：import `installMobileAdapt`（放在 `./random-uuid-shim.js` 之后，不动 shim 首 import 约束）；新增 `initMobileAdapt()` 在模块求值期用被包装的全局 fetch 异步 `GET /api/remote-gateway/config`，读 `config.mobileAdapt` 决策：`'on'→enabled=true`、`'auto'→hasGatewaySession()` 为真才 enabled、`'off'/读失败/无 session→不启用`，再调用 `installMobileAdapt(enabled)`。**不依赖**设置面板 `syncConfig`（远程不注册，§2.3 修正 2）、**不依赖** `window.__DSH_REMOTE__`（死代码，§2.3 修正 3）；config 读取失败静默降级不缩放、绝不抛错影响 DSH 启动；`installDataPlaneWrapper()` 调用顺序与 fail-closed 语义不变。
+- **`src/client/panel.ts`**：`formFromConfig` 加 `mobileAdapt: config.mobileAdapt || 'auto'`；`configPayloadFromForm` 返回对象加 `mobileAdapt: form.mobileAdapt`；设置面板在 padding 下拉后加 mobileAdapt 下拉（off/auto/on，仿 padding 的 CustomSelect 写法），带 hint 文案。
+- **`src/client/i18n.ts`**：zh/en 词典补 `config.mobileAdapt`、`config.mobileAdaptHint`（"手机远程访问时的界面缩放适配"）及 `config.mobileAdapt.off/auto/on`。
+- **新增 `tests/mobile-adapt.test.js`**：仿 `tests/transport.test.js` 的 vm harness（esbuild 打包 + node:vm 新 realm 手工 mock 浏览器全局，无 jsdom）。9 条用例：`installMobileAdapt(false)` 无副作用；竖屏窄屏注入 style（data-plugin/data-plugin-css）+ 类 + 阶梯 zoom（360→0.8 / 540→0.9 / 270→0.7 / 1280→不缩放）；档位边界（800→不缩放、520→0.9、310→0.8、309→0.7）；退出竖屏/变宽恢复（类移除、zoom 清空）；orientationchange 立即生效（无防抖）；监听挂载唯一且 uninstall 移除；enabled 后再 false 清理；卸载后重装重新挂监听并生效；无 matchMedia 时 innerWidth 兜底。
+- **`tests/index.js`**：聚合列表 `transport.test.js` 后加 `import './mobile-adapt.test.js';`。
+
+#### Verification
+
+- `npm test`：**242/242**（16 套件）通过（基线 233 + 新增 9 用例）。
+- `npm run test:protocol`：35/35 通过。
+- `npm run build`：通过（lib/client.js 175.7kb，已含 mobile-adapt 接线与中英文案）。
+- 阶梯缩放档位阈值与 zoom 值为 v1 初值，真机验证后可调；阶段二微调（侧边栏 overlay / 设置导航收窄 / 底部显示栏精简）未实现，留后续批次。
+
+（来源：Sub Agent，主 Agent 复核。）
+
+### 本批次：远程手机适配阶段二（2026-08-19）｜⏳ 未同步
+
+在阶段一缩放层之上实现「优雅注入层骨架 + 三个 UI 微调」（REMOTE_MOBILE_ADAPT_PLAN §3 / §3.1 / §4.1）。阶段一阶梯缩放逻辑与 `installMobileAdapt(enabled)` 稳定接口**零改动**（index.ts 调用方不变）。
+
+#### Changed
+
+- **`src/client/mobile-adapt.ts`**（本批次唯一源码改动）：
+  - **注入层骨架**（§3.1 五原则落地）：文件头新增 `SEL` 锚点常量映射表（`sidebarFrame`/`sidebarCol`/`sidebarToggle`/`settingsNav`/`settingsNavCell`/`settingsNavIcon`/`settingsNavActive`/`statsBar`，DSH 升级单点更新）；`probe()`/`query()` 注入前探测；`warnOnce()` 每功能缺失锚点仅警告一次（`[dsh-remote] mobile-adapt: ... 未生效（锚点缺失 ...）`）；阶段二 CSS 按探针结果动态组装进 `<style>`（`syncCssBlocks()`，锚点缺失跳过该块、出现后惰性补注入，DSH 类名变化 → 静默回退官方布局 fail-safe）；`setupPhase2()`/`teardownPhase2()`/`syncPhase2()` 挂载编排——mobile 类生效时挂载、失效/卸载时完整清理；body 级 `MutationObserver`（subtree childList+characterData，防抖 150ms）驱动 SPA 后渲染锚点的惰性挂载与文本回退重应用。
+  - **微调 1 侧边栏 overlay**：CSS（`SIDEBAR_CSS`，全部 `html.dsh-remote-mobile` 作用域）——展开态（frame **无** `data-sidebar-collapsed` 属性）`grid-template-columns: 0px minmax(0,1fr) 0px !important` 让对话全宽；frame 补 `position: relative` 作定位基准；`sidebarCol` 改 `position:absolute; left:0; top:0; bottom:0; width:min(280px,84vw); z-index:30; box-shadow` 浮层化；遮罩 `.dsh-remote-sidebar-mask`（absolute inset:0 z-25，插 frame 内部——absolute 脱离 grid 流，盖对话区、在侧边栏之下）。JS 最小化——展开态幂等创建遮罩、`MutationObserver` 观察 frame 的 `data-sidebar-collapsed` 属性（attributes+attributeFilter）驱动显隐、遮罩点击 `querySelector(SEL.sidebarToggle)?.click()` 走官方 toggle（翻转 layout store，不破坏 DSH 状态）；rail 态与桌面宽屏不受影响。
+  - **微调 2 设置导航图标条**：纯 CSS（`SETTINGS_NAV_CSS`）——`VOzbGW_nav` 收窄 `width:52px`；`VOzbGW_navCell` `font-size:0` 隐藏直接文本节点（**可访问性取舍**：`font-size:0` 不把文字移出可访问树，BUTTON 可访问名保留，优于 display:none/clip）+ flex 居中图标；`VOzbGW_navCell:hover`（桌面）与 `VOzbGW_active`（触屏选中）恢复 `font-size:14px` + 文字在 icon 右侧展开（nowrap + 圆角背景阴影浮出，不挤压右侧设置项）；svg 显式 width/height=16 不受 font-size 影响。dialog 按需渲染 → CSS 类选择器天然惰性，无 JS 挂载，仅探针决定 CSS 块注入。
+  - **微调 3 底部显示栏精简**：JS——导出纯函数 `compactStatText(text)`（5 条正则映射：`10 轮 · 19 步→10/19`、`LLM 9m28s · 工具调用 7.3s→9m28s`、`首 token 平均 2.3s · 94 tok/s→94t/s`、`缓存命中 94%→命中94%`、`输入 624K tok · 输出 49.5K tok→624K/49.5K`；未知形态原样返回）；遍历 `FJxK0a_root` 直接子元素，**`|` 分隔符元素原样不动**只改写数据段（紧凑格式天然 `10/19|9m28s|...` 无空格）；原文缓存于 `el.dataset.dshFull`（外部重渲染文本变化自动重新缓存并重应用，幂等）；交互——`mouseenter/mouseleave`（桌面 hover 临时展开）、整栏 `click` 切换紧凑↔完整（`stopPropagation` 防止冒泡触发详情面板官方行为）；uninstall/类失效恢复原文并清缓存。
+  - **`apply()`/`uninstall()` 最小挂钩**：apply 末尾 `syncPhase2()`（类加删驱动微调挂载/清理）、uninstall 加 `teardownPhase2()`；`injectMobileCss()` 改为复用已注入 style 标签并保存引用（`cssTag`）供 CSS 块动态组装。
+- **`tests/mobile-adapt.test.js`**（本批次唯一测试改动）：vm harness 扩展 mock 最小 DOM API（`makeEl` 通用元素：dataset/children/listeners/attributes/isConnected/remove、`document.body`、`document.querySelector` 锚点注册表、`MutationObserver` mock、warn 收集）；**新增 8 条阶段二用例**：`compactStatText` 5 条映射 + 分隔符/未知原样；侧边栏遮罩跟随 `data-sidebar-collapsed` 属性（展开创建/收起移除/再展开重建）；重复 install 遮罩幂等 + uninstall 移除；遮罩点击路由官方 toggle；CSS 块探针（锚点缺失跳过、sidebar/nav 出现后惰性补注入）；stats 改写/缓存/click 切换/hover/uninstall 恢复；外部重渲染检测重应用；锚点全缺 warn 一次 + 后出现锚点自动生效（fail-safe）。原 9 条阶段一用例断言语义保持不变。
+
+#### Verification
+
+- `npm test`：**250/250**（16 套件）通过（基线 242 + 新增 8 用例）。
+- `npm run build`：通过（lib/client.js 180.1kb，已含阶段二注入层）。
+- 浏览器/真机待验证项：遮罩定位上下文（frame `position:relative` 生效前提）、触屏点击 stats 栏与详情面板按钮的冲突（已加 stopPropagation 待实测确认）、设置导航 `font-size:0` 文字隐藏后的可访问名（理论保留，待实测）、stats 重渲染回退链路。
+
+（来源：Sub Agent，主 Agent 复核。）
+
+
+### 本批次：HTTP 层威胁模型只读评估（2026-08-20）｜⏳ 未同步
+
+用户提出「内容加载完镜像回传服务端校验、失败即踢出」以增强 HTTP 安全性的思路。核实代码现状后完成只读威胁建模，产出归档文档（不改码）。
+
+#### Added
+
+- **`archive/THREAT_MODEL_REMOTE_HTTP.md`**（本批次唯一产出，评估类文档）：
+  - 结论：**内容镜像回传校验收益≈0、不建议**（回传走明文可被同改、静态资产回传与网关源同源一致、动态内容无基准）；**固定 serverPub 与前向安全冲突，慎用**；**证书指纹核对（自签场景）推荐**；**HTTPS + 官方 bootstrap 是正统路线**。
+  - 分层风险评级表 + 推荐路线（HTTPS → 指纹核对 → 官方 bootstrap）。
+  - 代码事实索引（控制面明文、clientIp 只看直连对端、serverPub 每次临时 ECDH 密钥、login.html 无 SRI 等，均已核实）。
+
+#### 依据的关键代码事实
+
+- 控制面（`/login`、`/remote/*`、`/remote/login-params`）明文，数据面 `/api/rpc` AEAD（`src/server/proxy.ts:96-99`）。
+- `allowIps` 默认 `[]` 全放行（`src/config.ts:81`）；`clientIp` 仅直连对端（`src/index.ts:259-261`）。
+- `serverPub` 每次新建临时 ECDH 密钥（`src/auth/challenge.ts:51-56`），本身构成天然篡改检测。
+- 登录页 CSP 存在但资产**无 SRI/integrity**（`src/web/login.html`）。
+
+（来源：主 Agent 直接评估，未派发、未改码。）

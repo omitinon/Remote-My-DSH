@@ -37,6 +37,12 @@ export interface GatewayConfig {
   session: string;
   /** 'off' | '4k' | '16k' frame padding. */
   padding: 'off' | '4k' | '16k';
+  /**
+   * Remote mobile scaling (REMOTE_MOBILE_ADAPT_PLAN §3): 'off' disables it
+   * entirely; 'auto' (default) enables it only while accessing remotely (a
+   * gateway session exists); 'on' forces it on.
+   */
+  mobileAdapt: 'off' | 'auto' | 'on';
   /** Optional IP allow-list (applied on the gateway itself). */
   allowIps: string[];
   /** PBKDF2 iterations; custom-passphrase mode must stay >= 300_000 (hard check). */
@@ -71,6 +77,7 @@ export function defaultConfig(): GatewayConfig {
     token: 'auto',
     session: 'browser+2h',
     padding: 'off',
+    mobileAdapt: 'auto',
     allowIps: [],
     iterations: PBKDF2_ITERATIONS_DEFAULT,
     knownProxy: [],
@@ -96,6 +103,7 @@ export const GatewaySchema = z.object({
   token: z.string().default('auto'),
   session: z.string().default('browser+2h'),
   padding: z.union([z.const('off'), z.const('4k'), z.const('16k')]).default('off'),
+  mobileAdapt: z.union([z.const('off'), z.const('auto'), z.const('on')]).default('auto'),
   allowIps: z.array(z.string()).default([]),
   iterations: z.natural().default(PBKDF2_ITERATIONS_DEFAULT),
   knownProxy: z.array(z.string()).default([]),
@@ -157,6 +165,9 @@ export function validateConfig(cfg: GatewayConfig): void {
   }
   if (cfg.padding !== 'off' && cfg.padding !== '4k' && cfg.padding !== '16k') {
     throw new Error('gateway: padding must be off | 4k | 16k');
+  }
+  if (cfg.mobileAdapt !== 'off' && cfg.mobileAdapt !== 'auto' && cfg.mobileAdapt !== 'on') {
+    throw new Error('gateway: mobileAdapt must be off | auto | on');
   }
   // Audit rotation sanity (v8): a positive file cap and a sane history count.
   if (!cfg.audit || typeof cfg.audit !== 'object') {

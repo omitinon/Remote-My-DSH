@@ -37,11 +37,10 @@ examples/                    LAN、IPv6、自签 TLS、relay 配置模板、brow
 PROJECT.md                   完整项目说明
 README.md                    用户使用说明
 PLAN.md                      设计决策、协议规格和规划记录（章节编号为代码引用锚点）
-拆分方案.md                  代码拆分与重构方案（transport/index/proxy 大文件拆分，批次 A/B，已执行完毕）
-审查修复方案.md              审查结论 + 修复实施（安全边界/恢复链 fail-closed/简洁化批次 1-4，已实施）
-REMOTE_MOBILE_ADAPT_PLAN.md  远程手机竖屏适配方案（阶段一待执行）
+REMOTE_MOBILE_ADAPT_PLAN.md  远程手机竖屏适配方案（阶段一/二已实现部署；缩放机制困境已暂停，待后续方向）
+REMOTE_PARAMS_INTEGRITY_PLAN.md  登录参数签名 + 证书指纹核对实现计划（已拍板，未实施）
 CHANGELOG.md                 统一变更记录入口（批次分节、已同步/未同步标记）
-archive/                     已实施的一次性方案、验收记录与历史诊断报告（归档冻结，不索引）
+archive/                     已实施的一次性方案、验收记录、历史诊断报告与已执行完毕的方案（归档冻结，不索引）
 ```
 
 ## 文件定位
@@ -122,7 +121,7 @@ npm run pack:smoke
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾的已提交批次——**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化，本次）**：3 个只读审查 Agent 并行总审查（审查结论见 `审查修复方案.md`）后实施——F-1 `readSession` 区分存储访问异常与内容损坏（修复隐私模式/存储禁用下无限 /login 回归）；F-2 流式 pull 错误先报错再清理上游；F-3 rpc 413 补 close 兜底；S-1 `proxy-util.ts` 新增 `readReqBody` 统一收口三处 body reader 模板；S-3/S-4 死代码清理；删除根目录 `NUL`；`npm test` 233/233 全绿。更早提交为**提交4（Browser 在线会话 + 面板 UI）**（215/215）：`session` 简洁时长、WS 连接生命周期、主题化面板；**提交3（代码拆分批次）**：拆分方案.md 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
+当前索引覆盖本次收尾的已提交批次——**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化，本次）**：3 个只读审查 Agent 并行总审查（审查结论见 `archive/审查修复方案.md`）后实施——F-1 `readSession` 区分存储访问异常与内容损坏（修复隐私模式/存储禁用下无限 /login 回归）；F-2 流式 pull 错误先报错再清理上游；F-3 rpc 413 补 close 兜底；S-1 `proxy-util.ts` 新增 `readReqBody` 统一收口三处 body reader 模板；S-3/S-4 死代码清理；删除根目录 `NUL`；`npm test` 233/233 全绿。更早提交为**提交4（Browser 在线会话 + 面板 UI）**（215/215）：`session` 简洁时长、WS 连接生命周期、主题化面板；**提交3（代码拆分批次）**：`archive/拆分方案.md` 批次 A / B1 / B2 全部执行完毕并验收，总审查通过 + 收尾修复；**提交1（功能批次）**与**提交2（文档批次）**为更早提交。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地，本次仅补记 CHANGELOG 节并随文档批次归档同步。
 
 - **提交4 · Browser 在线会话 + 面板 UI（本次，2026-08-19）**：
   - `src/config.ts`：`session` 支持设置面板简洁 `数字+s/m/h` 格式，0 值统一按 30 秒兜底；旧 `browser+<dur>` / `fixed:<dur>` 继续读取并统一解析为 Browser 在线策略（`fixed:` 不再固定到期）。
@@ -134,9 +133,9 @@ npm run pack:smoke
   - 全量 `npm test` **215/215**（15 套件）+ `npm run test:protocol` 35/35 + `npm run build` + `npm run pack:smoke`（84 文件）通过。
 - **会话策略与设置页文案对齐（2026-08-19）**：设置面板明确 `session` 的 `browser+2h` 活动续期/断线两小时恢复与 `fixed` 固定到期，并明确 `refresh`（“记住此设备”）恢复凭据的有效期与 `once` 一次成功使用后失效；配置字段、API payload 和后端策略不变。`npm test` 211/211、`npm run test:protocol` 35/35、`npm run build`、`npm run pack:smoke`（84 文件）通过。
 - **提交3 · 代码拆分批次**：
-  - 批次 A（拆分方案.md §3）：`src/client/transport.ts` 五拆——新增 `idb.ts` / `session-state.ts` / `frame-io.ts` / `fetch-wrapper.ts` / `ws-wrapper.ts`，transport 薄壳化（1779 → 412 行，公开导出面 5 符号 esbuild 实测不变）；`src/client/index.ts` 三拆——新增 `i18n.ts` / `panel.ts`（821 行逐字守恒）；`src/server/allowips.ts` 提取（14 个单测）；`tests/integration.test.js`（1955 行）按 7 个 describe 拆为 `tests/integration/` 7 个 test 文件 + `helpers.js` 公共夹具。
-  - 批次 B1（拆分方案.md §4 B1）：`src/server/proxy.ts` 四拆——新增 `proxy-util.ts` / `rpc-proxy.ts` / `ws-proxy.ts`，proxy 薄壳化（1050 → 350 行）；45 个搬移声明块与 HEAD 逐字一致，依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环。
-  - 批次 B2（拆分方案.md §4 B2）：`src/index.ts` 拆 listener + settings-api——新增 `src/server/listener.ts`（热重载先关后绑 + 失败回滚）/ `settings-api.ts`（6 端点），index 薄壳化（1083 → 669 行）；导出面（name/inject/apply + default）不变。
+  - 批次 A（`archive/拆分方案.md` §3）：`src/client/transport.ts` 五拆——新增 `idb.ts` / `session-state.ts` / `frame-io.ts` / `fetch-wrapper.ts` / `ws-wrapper.ts`，transport 薄壳化（1779 → 412 行，公开导出面 5 符号 esbuild 实测不变）；`src/client/index.ts` 三拆——新增 `i18n.ts` / `panel.ts`（821 行逐字守恒）；`src/server/allowips.ts` 提取（14 个单测）；`tests/integration.test.js`（1955 行）按 7 个 describe 拆为 `tests/integration/` 7 个 test 文件 + `helpers.js` 公共夹具。
+  - 批次 B1（`archive/拆分方案.md` §4 B1）：`src/server/proxy.ts` 四拆——新增 `proxy-util.ts` / `rpc-proxy.ts` / `ws-proxy.ts`，proxy 薄壳化（1050 → 350 行）；45 个搬移声明块与 HEAD 逐字一致，依赖方向 `proxy-util ← {proxy, rpc-proxy, ws-proxy}` 无环。
+  - 批次 B2（`archive/拆分方案.md` §4 B2）：`src/index.ts` 拆 listener + settings-api——新增 `src/server/listener.ts`（热重载先关后绑 + 失败回滚）/ `settings-api.ts`（6 端点），index 薄壳化（1083 → 669 行）；导出面（name/inject/apply + default）不变。
   - 总审查 + 收尾修复：总审查通过（导出面 / 39 文件 import 图无环 / 安全逻辑与 HEAD 逐字一致）；`scripts/bench.mjs` 3 处陈旧注释修正（指向 `rpc-proxy.ts`）；`tests/index.js` 聚合补入 `session.test.js` / `randomuuid-shim.test.js`（原 HEAD 存量遗漏）；`rpc-proxy.ts` 头注释改指归档 v7 bootstrap.js 契约。
   - 全量 `npm test` **211/211**（15 套件）+ `npm run build` + `npm run pack:smoke` 通过（84 文件）。
   - 客户端去冗余重构（2026-08-18）：`fetch-wrapper.ts` 集中请求元数据组装，`panel.ts` 合并刷新请求，`transport.ts` 缓存安装作用域配置，`ws-wrapper.ts` 抽取终止清理辅助；原有请求重建、取消保护、配置快照、协议/事件顺序与 crypto fail-closed 语义保持不变。`npm test` 211/211、`npm run test:protocol` 35/35、`npm run build`、`npm run pack:smoke`（84 文件）通过。

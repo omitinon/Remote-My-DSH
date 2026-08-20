@@ -32,6 +32,7 @@ import './security.test.js';
 import './package.test.js';
 import './wsutil.test.js';
 import './transport.test.js';
+import './mobile-adapt.test.js';
 import './transport-refresh.test.js';
 import './session.test.js';
 import './randomuuid-shim.test.js';

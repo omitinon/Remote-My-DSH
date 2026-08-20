@@ -512,7 +512,15 @@ form.addEventListener('submit', async (ev) => {
       showError(t.errRateLimited);
     } else {
       setButtonLabel(t.submit, false);
-      showError(err && err.message ? err.message : t.errGeneric);
+      const message = err && err.message ? err.message : t.errGeneric;
+      // A failed login consumed the one-shot challenge (v7) — the server
+      // invalidates it on success or failure — so the current `params` (whose
+      // preSessionId is bound to that challenge) can never be used again.
+      // Fetch fresh login params before showing the error: otherwise every
+      // retry hits the no-challenge gate and reports "访问令牌错误" until a
+      // manual reload. loadParams() never throws and re-focuses the input.
+      await loadParams();
+      showError(message);
     }
   }
 });

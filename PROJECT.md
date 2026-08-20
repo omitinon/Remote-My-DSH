@@ -23,9 +23,9 @@
 - `AGENTS.md`：面向 Agent 的精简索引，帮助快速定位代码和选择验证入口。
 - `PLAN.md`：设计决策、协议规格、风险和阶段规划（章节编号为代码引用锚点，保持稳定）。
 - `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
-- `拆分方案.md`：代码拆分与重构方案（`src/client/transport.ts`、`src/index.ts`、`src/server/proxy.ts` 等大文件拆分，批次 A/B；2026-08-18 已全部执行完毕并验收，执行记录见 CHANGELOG）。
-- `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一待批准执行）。
-- `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
+- `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一/二已实现部署；缩放机制困境已暂停，待后续方向）。
+- `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数签名 + TLS 证书指纹核对实现计划（已拍板，未实施）。
+- `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
 
 如果历史规划文档与验收记录对当前实现状态有冲突，以源码、`package.json` 和 `archive/ACCEPTANCE_STATUS.md` 为准；协议和安全边界变更应同时检查 `README.md`、`PLAN.md` 与测试。

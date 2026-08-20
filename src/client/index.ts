@@ -36,6 +36,7 @@ import './random-uuid-shim.js';
 import tokensCss from '../web/tokens.css';
 import panelCss from './panel.css';
 import { installDataPlaneWrapper, hasGatewaySession } from './transport.js';
+import { installMobileAdapt } from './mobile-adapt.js';
 import { detectBrowserLocale } from './i18n.js';
 import { RemoteAccessPanel } from './panel.js';
 
@@ -78,6 +79,39 @@ injectStyles();
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   installDataPlaneWrapper();
 }
+
+// ---------------------------------------------------------------------------
+// Remote mobile adaptation (REMOTE_MOBILE_ADAPT_PLAN §3, phase-1 v1)
+// ---------------------------------------------------------------------------
+// The mobileAdapt value is only reachable via an async GET — the module
+// evaluation cannot read it synchronously. Read it with the (possibly
+// AEAD-wrapped) global fetch and hand the decision to installMobileAdapt:
+//   'on'  → always enabled;
+//   'auto' → enabled only while accessing remotely (a gateway session exists;
+//            direct 127.0.0.1 has none and is never scaled);
+//   'off' / read failure / no session → disabled.
+// The GET is deliberately NOT routed through the settings panel's syncConfig
+// (it is not registered in remote access mode, REMOTE_MOBILE_ADAPT_PLAN §2.3
+// 修正 2) and does NOT depend on window.__DSH_REMOTE__ (dead code, §2.3
+// 修正 3). Failures degrade silently — never affect DSH startup.
+function initMobileAdapt() {
+  if (typeof document === 'undefined') return;
+  const decide = (mode) => {
+    if (mode === 'on') return true;
+    if (mode === 'auto') return hasGatewaySession();
+    return false; // 'off', unknown, or read failure
+  };
+  fetch('/api/remote-gateway/config')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((data) => {
+      const mode = data && data.config && data.config.mobileAdapt;
+      installMobileAdapt(decide(mode));
+    })
+    .catch(() => {
+      installMobileAdapt(false);
+    });
+}
+initMobileAdapt();
 
 // ---------------------------------------------------------------------------
 // Plugin entry (export surface of the dsh.client bundle)

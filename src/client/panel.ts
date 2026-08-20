@@ -130,6 +130,7 @@ function configPayloadFromForm(cfg, form, validation) {
     // browser sliding-session policy and never receives refresh here.
     session: `browser+${validation.session.value}`,
     padding: form.padding,
+    mobileAdapt: form.mobileAdapt,
     refresh: form.refresh,
     allowIps: splitList(form.allowIps),
     knownProxy: splitList(form.knownProxy),
@@ -146,6 +147,7 @@ function formFromConfig(config) {
     tlsPath: isPath ? config.tls : '',
     session: sessionDurationFromConfig(config.session),
     padding: config.padding,
+    mobileAdapt: config.mobileAdapt || 'auto',
     refresh: config.refresh,
     allowIps: (config.allowIps || []).join(', '),
     knownProxy: (config.knownProxy || []).join(', '),
@@ -837,6 +839,29 @@ export function RemoteAccessPanel() {
               { value: '16k', label: t('config.padding.16k') },
             ],
           }),
+        ),
+        E(
+          'div',
+          { className: 'dsh-remote-form-row dsh-remote-form-row--with-hint' },
+          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-mobileadapt' }, t('config.mobileAdapt')),
+          E(
+            'div',
+            { className: 'dsh-remote-form-control' },
+            E(CustomSelect, {
+              id: 'dsh-remote-mobileadapt',
+              label: t('config.mobileAdapt'),
+              openLabel: t('select.open'),
+              closeLabel: t('select.close'),
+              value: form.mobileAdapt,
+              onChange: setField('mobileAdapt'),
+              options: [
+                { value: 'off', label: t('config.mobileAdapt.off') },
+                { value: 'auto', label: t('config.mobileAdapt.auto') },
+                { value: 'on', label: t('config.mobileAdapt.on') },
+              ],
+            }),
+            E('div', { className: 'dsh-remote-field-desc' }, t('config.mobileAdaptHint')),
+          ),
         ),
         E(
           'div',

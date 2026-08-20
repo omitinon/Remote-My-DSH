@@ -36,6 +36,8 @@ const DEBOUNCE_MS = 150;
 const SEL = {
   sidebarFrame: '.pI_x6G_frame',
   sidebarCol: '.pI_x6G_sidebarCol',
+  centerCol: '.pI_x6G_centerCol',
+  detailsCol: '.pI_x6G_detailsCol',
   sidebarToggle: '.hHd-Xa_toggle',
   settingsNav: '.VOzbGW_nav',
   settingsNavCell: '.VOzbGW_navCell',
@@ -64,15 +66,43 @@ html.dsh-remote-mobile {
 // positioning takes it out of the grid flow while the frame's own
 // `position: relative` (added below) makes it the covering box for the
 // conversation area, under the sidebar (z-25 < z-30).
+//
+// Two DSH details make this more than a one-line overlay, both verified in the
+// rc.7 bundle (dsh-client-ui-layout/lib/client.js, 2026-08-20):
+// 1. The three frame children (sidebar / centerCol / detailsCol) carry NO
+//    explicit grid-column — DSH auto-places them by DOM order. Making the
+//    sidebar absolute takes it out of flow, which would auto-shift the
+//    conversation into column 1 (0px) and hide it entirely; hence the explicit
+//    grid-column pins below keep the conversation in the full-width track.
+// 2. The frame animates the sidebar pull via `transition: grid-template-columns`
+//    (DSH itself kills it under [data-dragging] / prefers-reduced-motion). That
+//    animation would make the conversation fly in/out on toggle, so mobile
+//    scope disables it — open/close snap with the conversation frozen.
+//
+// The expanded-state first track is DSH `computeColumns`'s rail constant
+// (`sidebar === 0 ? 56` — the collapsed rail is 56px): taking the same value
+// for the expanded overlay's first track keeps the middle track geometry
+// pixel-identical between both states ([56, viewport]) so toggling the drawer
+// never reflows or shifts the conversation. Single point of update — bump here
+// if a DSH upgrade changes the rail constant (same SEL-hash-constant style).
 const SIDEBAR_CSS = `
-html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) {
-  grid-template-columns: 0px minmax(0, 1fr) 0px !important;
+html.dsh-remote-mobile ${SEL.sidebarFrame} {
+  position: relative;
+  transition: none !important;
 }
-html.dsh-remote-mobile ${SEL.sidebarFrame} { position: relative; }
+html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) {
+  grid-template-columns: 56px minmax(0, 1fr) 0px !important;
+}
 html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.sidebarCol} {
   position: absolute; left: 0; top: 0; bottom: 0;
   width: min(280px, 84vw); z-index: 30;
   box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
+}
+html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.centerCol} {
+  grid-column: 2;
+}
+html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.detailsCol} {
+  grid-column: 3;
 }
 html.dsh-remote-mobile .${SIDEBAR_MASK_CLASS} {
   position: absolute; inset: 0; z-index: 25;
@@ -315,7 +345,8 @@ function warnOnce(key, selector) {
 // nav) or late sidebar gets its block appended when it appears.
 function syncCssBlocks() {
   if (!cssTag) return;
-  const sidebar = probe(SEL.sidebarFrame);
+  const sidebar =
+    probe(SEL.sidebarFrame) && probe(SEL.sidebarCol) && probe(SEL.centerCol) && probe(SEL.detailsCol);
   const nav = probe(SEL.settingsNav);
   const panel = probe(SEL.settingsPanel);
   const stats = probe(SEL.statsBar);
@@ -575,7 +606,9 @@ function setupPhase2() {
     });
   }
   if (!sidebarFrame) {
+    const missingCols = [SEL.sidebarCol, SEL.centerCol, SEL.detailsCol].filter((s) => !probe(s));
     if (!probe(SEL.sidebarFrame)) warnOnce('sidebar', SEL.sidebarFrame);
+    else if (missingCols.length) warnOnce('sidebarCols', missingCols.join(' '));
     else mountSidebar();
   }
   if (!statsRoot) {

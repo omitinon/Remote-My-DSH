@@ -122,6 +122,9 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
   const navCells = [];
   const warns = [];
   const frameEl = makeEl();
+  const sidebarColEl = makeEl();
+  const centerColEl = makeEl();
+  const detailsColEl = makeEl();
   const statsEl = makeEl();
   const navEl = makeEl();
   const toggleEl = makeEl();
@@ -182,7 +185,15 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
       countOrientation() { return winHandlers.orientationchange.size; },
       countMql() { return mqlChangeHandlers.size; },
       // ---- phase-2 helpers ----
-      registerFrame() { elements['.pI_x6G_frame'] = frameEl; return frameEl; },
+      registerFrame(includeCols = true) {
+        elements['.pI_x6G_frame'] = frameEl;
+        if (includeCols) {
+          elements['.pI_x6G_sidebarCol'] = sidebarColEl;
+          elements['.pI_x6G_centerCol'] = centerColEl;
+          elements['.pI_x6G_detailsCol'] = detailsColEl;
+        }
+        return frameEl;
+      },
       getFrame() { return frameEl; },
       setFrameCollapsed(collapsed) {
         if (collapsed) frameEl.setAttribute('data-sidebar-collapsed', 'true');
@@ -472,6 +483,77 @@ test('phase-2 CSS blocks are probed: missing anchors skip, appearing anchors inj
       helpers.getCssText().includes('var(--dsh-remote-zoom)'),
     'settings-panel fill-view CSS present when the dialog opens (adaptive to the zoom tier)',
   );
+});
+
+// The sidebar overlay must guarantee the user-facing contract (REMOTE_MOBILE_
+// ADAPT_PLAN §3 微调 1, 2026-08-20 revisit): the conversation stays exactly in
+// place (full width, no reflow) while the sidebar floats over it as a drawer
+// and the content beneath is dimmed. Assert the injected CSS text itself — the
+// mask lifecycle alone (other tests) would stay green even if the grid override
+// or the overlay rules were silently dropped.
+test('sidebar overlay CSS locks the content-unmoved + dim contract', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  helpers.registerFrame();
+  adapt.installMobileAdapt(true);
+  const css = helpers.getCssText();
+
+  // 1. Conversation keeps full width — the !important grid override beats the
+  //    React inline grid when the sidebar expands. The first track matches the
+  //    collapsed rail (DSH computeColumns `sidebar === 0 ? 56`), so the middle
+  //    track geometry is identical in both states ([56, viewport]) and toggling
+  //    the drawer never reflows / shifts the conversation.
+  assert.ok(
+    css.includes('grid-template-columns: 56px minmax(0, 1fr) 0px !important'),
+    'expanded sidebar must not shrink the conversation column',
+  );
+  // 2. The sidebar becomes an absolute overlay floating on the left.
+  assert.ok(
+    css.includes('.pI_x6G_sidebarCol') &&
+      css.includes('position: absolute; left: 0; top: 0; bottom: 0'),
+    'sidebar renders as an absolute overlay above the conversation',
+  );
+  // 3. The overlay sits above the dim mask (30 > 25), and the mask dims the
+  //    conversation beneath it.
+  assert.ok(css.includes('z-index: 30'), 'sidebar floats above the mask');
+  assert.ok(css.includes('z-index: 25'), 'mask sits under the sidebar');
+  assert.ok(
+    css.includes('background: rgba(0, 0, 0, 0.35)'),
+    'mask dims (semi-transparent) the conversation underneath',
+  );
+  // 4. DSH auto-places its three frame children by DOM order; making the
+  //    sidebar absolute would shift the conversation back into the 0px column
+  //    and hide it (real-device bug 2026-08-20). The explicit pins keep the
+  //    conversation in the full-width track.
+  assert.ok(
+    css.includes('.pI_x6G_centerCol') && css.includes('grid-column: 2'),
+    'conversation pinned to the full-width column',
+  );
+  assert.ok(
+    css.includes('.pI_x6G_detailsCol') && css.includes('grid-column: 3'),
+    'details column stays out of the way',
+  );
+  // 5. The official `transition: grid-template-columns` slide is disabled in
+  //    the mobile scope so opening/closing never animates the conversation
+  //    (real-device bug: content flew in/out from the screen edge).
+  assert.ok(
+    css.includes('transition: none !important'),
+    'frame slide animation disabled in the mobile scope',
+  );
+});
+
+test('sidebar overlay CSS is skipped when a column anchor is missing (fail-safe)', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  helpers.registerFrame(false); // frame present, but the column anchors are not rendered
+  adapt.installMobileAdapt(true);
+  const css = helpers.getCssText();
+  assert.ok(!css.includes('.pI_x6G_sidebarCol'), 'overlay rules skipped while a column anchor is absent');
+  assert.ok(!css.includes('grid-column: 2'), 'column pins not injected either');
+  assert.ok(helpers.getMask() === null, 'no unstyled mask div leaks into the grid');
+  assert.ok(helpers.getWarns().some((w) => w.includes('sidebarCols')), 'missing column anchors warn once');
 });
 
 test('settings-nav cell labels are copied to data-label for the above-icon tooltip', async () => {

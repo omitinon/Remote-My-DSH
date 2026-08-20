@@ -55,6 +55,7 @@ export class GatewayListener {
   private server: http.Server | null = null;
   private lastBound: { host: string; port: number } | null = null;
   private activeCfg: GatewayConfig | null = null;
+  private rebuilding = false;
   private requestHandler: GatewayRequestHandler = () => undefined;
   private upgradeHandler: GatewayUpgradeHandler = () => undefined;
 
@@ -179,6 +180,9 @@ export class GatewayListener {
     nextEnabled: boolean,
     sync: GatewayListenerSyncHooks,
   ): Promise<{ host: string; port: number }> {
+    if (this.rebuilding) throw new Error('gateway: concurrent rebuild in progress');
+    this.rebuilding = true;
+    try {
     const prevCfg = this.activeCfg ?? nextCfg;
     const old = this.server;
     const samePort = !!old && !!this.lastBound && this.lastBound.port === nextCfg.port;
@@ -235,6 +239,9 @@ export class GatewayListener {
       // the old listener remains authoritative and continues serving.
       await this.closeServer(server);
       throw err;
+    }
+    } finally {
+      this.rebuilding = false;
     }
   }
 }

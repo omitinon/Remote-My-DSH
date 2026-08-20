@@ -55,8 +55,9 @@ export async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessag
     const chunks = await readReqBody(req, { prefix: HEADER_LEN });
     // All bytes up to the prefix are the header; the rest of that same first
     // chunk is the ciphertext that follows (must be handed to the next read).
-    head = Buffer.concat(chunks).subarray(0, HEADER_LEN);
-    overflow = Buffer.concat(chunks).subarray(HEADER_LEN);
+    const prefixBuf = Buffer.concat(chunks);
+    head = prefixBuf.subarray(0, HEADER_LEN);
+    overflow = prefixBuf.subarray(HEADER_LEN);
   } catch {
     rejectRpc(res, 400, 'bad frame');
     return;
@@ -355,7 +356,12 @@ async function sendFramedError(
   rpcId: string,
   status: number,
   message: string,
+  extraHeaders: Record<string, string> = { 'content-type': 'text/plain; charset=utf-8' },
 ): Promise<void> {
+  const isJson = extraHeaders['content-type']?.includes('application/json');
+  const body = isJson
+    ? core.b64(Buffer.from(JSON.stringify({ ok: false, error: message }), 'utf8'))
+    : core.b64(Buffer.from(message, 'utf8'));
   if (res.headersSent || res.destroyed) {
     try {
       res.destroy();
@@ -372,8 +378,8 @@ async function sendFramedError(
       v: 1,
       rpcId,
       status,
-      headers: { 'content-type': 'text/plain; charset=utf-8' },
-      body: core.b64(Buffer.from(message, 'utf8')),
+      headers: extraHeaders,
+      body,
       done: true,
     });
     res.end();
@@ -397,34 +403,9 @@ async function sendFramedControlError(
   status: number,
   message: string,
 ): Promise<void> {
-  if (res.headersSent || res.destroyed) {
-    try {
-      res.destroy();
-    } catch {
-      /* ignore */
-    }
-    return;
-  }
-  try {
-    res.writeHead(200, rpcOuterHeaders());
-    const writer = new FrameWriter(innerCtx, res, session, rpcId);
-    await writer.writeFrame({
-      t: 'res',
-      v: 1,
-      rpcId,
-      status,
-      headers: { 'content-type': 'application/json; charset=utf-8' },
-      body: core.b64(Buffer.from(JSON.stringify({ ok: false, error: message }), 'utf8')),
-      done: true,
-    });
-    res.end();
-  } catch {
-    try {
-      res.destroy();
-    } catch {
-      /* ignore */
-    }
-  }
+  return sendFramedError(innerCtx, res, session, rpcId, status, message, {
+    'content-type': 'application/json; charset=utf-8',
+  });
 }
 
 /** Headers for the outer /api/rpc response (framing channel; CSP harmless). */

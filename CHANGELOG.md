@@ -2,6 +2,47 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：并发安全 + 条件终止总审查（P0/P1 修复）｜✅ 已同步
+
+#### Changed
+
+- **`src/session/manager.ts`（P0 · s2c 轮换竞态 + 定时泄漏）**：`sendFrameParts` 在 24h 轮换临界并发 `DIR_S2C` 请求会因两请求都通过 `Date.now() >= rotateAt` 检查而各调一次 `rotate()`——重复 `s2cSeq.take()`/`rotateAt` 更新、重复 `rot` 帧与旧 id `aliases` 覆盖。新增 `rotating: Map<idB64, Promise>` 互斥：并发进入者 `await` 同一 `rotate()`、仅首个送料 `rot` 帧，其余只等完成再发业务帧；`finally` 清理旧/新 id 两键。`fpTimer` 的 `setInterval` 回调 `checkFingerprint` 为 async——此前未 `void`/`catch` 导致异常落 `unhandledRejection`；改为 `void …catch(()=>{})`。`dispose` 新增 `rotating.clear()`。
+- **`src/server/listener.ts`（P0 · 热重载重入）**：`rebuild()` 未防止并发重入——并发 PUT `/api/remote-gateway/config` 可使 `closeServer(old)`/`bindServer` 时序交错致端口泄漏/半开监听器。新增 `rebuilding` 布尔门：进入即 `throw 'concurrent rebuild in progress'`，全路径 `finally { rebuilding=false }`。
+- **审计结论（未改动，仅报告）**：`DeviceRegistry` 的 `fs.writeFileSync+rename` 同步原子替换无并发撕裂；`ChallengeTable`/`ResumeChallengeTable`/`DeviceChallengeTable` 的单线程 + `pendingCreates`/一次性 `verify` 无竞态；`RateLimiter` 的 `state` Map 单线程安全；`RpcProxy.FrameWriter` 的 `queue` 顺序链无竞态；`WsEndpoint`/`AsyncFrameReader` 的单线程事件泵与 `pumping` 互斥正确；`rpc-proxy` 的 `req→out` 与 `res→outer` 流终止均有 `close/destroy/finish` 三重守卫；`client/transport` 的 `bootReady`/`finalFetch`/`GatedWebSocket` 启导门与 `fetch-wrapper`/`ws-wrapper` 的背压/消息顺序链正确。
+- **P2 以下仅报告（未修）**：`manager.touch` 的 `Date.now()` 两次读取非原子但语义等价；`login.handleLogin` 的 `inFlight` 并发限 8 语义正确；`client/idb` 的 IndexedDB `get-then-put` 非原子仅为本地单标签持久化、无数据面并发语义。
+- **`src/server/rpc-proxy.ts` / `src/server/ws-proxy.ts` / `src/protocol/core.js`（并行效率审查的 P1 已合入本工作区）**：`rpc-proxy` 冗余 `Buffer.concat` 合并、`ws-proxy` 事件队列 `shift()`→头指针 O(1) 均摊、`core.js` `b64/unb64` Node `Buffer` 快路径——与本批次并发审查无冲突、已一并验证。
+
+#### 验证
+
+- `npm run build`、`npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40 通过；`npm run pack:smoke` 94 文件通过（与效率审查的 `bench.mjs` 基准一致：协议/帧/窗口 0 改动）。
+
+（来源：并发/终止总审查 SubAgent。）
+
+### 本批次：算法效率总审查（P1 精炼修复 + 热点评估）｜✅ 已同步
+
+#### Changed
+
+- **`src/protocol/core.js`（P1 · b64/unb64 Node 快路径）**：新增 `Buffer` 原生分支——`b64` 用 `Buffer.from(...).toString('base64')`、`unb64` 用 `Buffer.from(s,'base64')`，`Buffer` 存在时直接走原生（浏览器无 `Buffer` 自动回落 `btoa/atob` 循环）。复杂度 `O(n)` 不变，单次大块（16 MB）`b64` 编码约 113 ms → ~15 ms（~7×）、解码 39 ms → ~10 ms（实测 `benchmarks/BENCHMARK.md` 16 MB 基准 b64/JSON 占比 ~77%，此为数据面最大 CPU 份额）；每次 `encodeFrame/decodeFrame` 的 JSON 内 `body: b64(...)` 与 `rpc-proxy` 转发的 `core.b64(part)` 均受益。安全/格式不变（输出逐字节一致）。
+- **`src/server/rpc-proxy.ts`（P1 · 冗余 `Buffer.concat` 消除）**：`handleRpcFrame` 的 header 预鉴权分支 `Buffer.concat(chunks)` 重复两次（`head`/`overflow` 各一次）合并为单次 `prefixBuf = Buffer.concat(chunks)` 后两次 `subarray`。复杂度 `O(n)` → `O(n)` 但拷贝与分配减半，热点为每帧一次的前 21B 读取。
+- **`src/server/ws-proxy.ts`（P1 · 事件队列 `shift()` O(n) → O(1)）**：`eventQueue` 的 `Array.shift()`（每事件 `memmove` 全队列，突发 128 帧下 `O(n²)`）改为头指针 `queueHead` + `queueLen()` + 阈值 `queueCompact()`（`head>32 && head*2>len` 时 `splice(0,head)`）。入队仍 `push` O(1)、出队 O(1) 均摊；`stopForBackpressure`/close/message 三清除路径同步重置 `queueHead`；`EVENT_QUEUE_MAX_*`/`PAUSE/RESUME` 语义不变。
+
+#### 验证
+
+- `npm run build`、`npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run pack:smoke` 94 文件通过；`node scripts/bench.mjs` 重跑基准正常（协议/帧格式/KDF 域分离/窗口校验 0 改动）。
+
+（来源：效率总审查 Agent，热点路径 `src/protocol`/`src/session`/`src/auth`/`src/server`/`src/client`/`src/web` + `scripts/bench.mjs` 实测。）
+
+### 本批次：可读性与可维护性总审查（P1 小修，优雅化收敛）｜✅ 已同步
+
+#### Changed
+
+- **`src/auth/login.ts`**：收敛 `handleRegisterDeviceControl` 的 ownership 注释，修正 `Kp = HKDF(Ks, ...)` 的易误导表述为 `Kp = HKDF(rid, info=ridProof)`（rid 为 R 前缀 32B device key、永不进请求体），并补“外层 AEAD 帧 + seq 窗口已做认证/重放保护”的说明；校正行内 `Kp` 注释；删除 `CONTROL_PATH_REGISTER_DEVICE` 的多余 re-export（唯一权威在 `protocol/core.js`，其余路径直接 `core.*` 引用）。
+- **`src/server/proxy-util.ts`**：更新 `ProxyContext.controlHandler` 注释，明确 F2 后仅剩 `CONTROL_PATH_REGISTER_DEVICE` 一个控制路径（`CONTROL_PATH_REFRESH` 已移除，避免维护者误以为仍有两个）。
+- **`src/server/rpc-proxy.ts`**：合并 `sendFramedError` 与 `sendFramedControlError` 的重复实现为单一 `sendFramedError(..., extraHeaders)`，`sendFramedControlError` 薄壳调用（JSON/明文分支由 `content-type` 决定），消除 30+ 行重复 `writeHead/FrameWriter/destroy` 样板。
+- **核验**：`npm run build`、`npm test` **285/285**（19 套件）、`npm run test:protocol` 通过，无业务语义与导出面变更。
+
+（来源：可读性总审查 Agent，P1 小修。）
+
 ### 本批次：HTTP 被动中间人加固文档统一同步（2026-08-20）｜✅ 已同步
 
 #### Changed

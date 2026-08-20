@@ -81,11 +81,17 @@ export class SessionManager {
   // must only establish the baseline, never compare (and kill) against it.
   private lastFingerprint: string | null = null;
   private disposed = false;
+  /** Per-session rotation promise — serializes concurrent sendFrameParts that
+   * both hit the 24h deadline at the same await point (single-threaded JS but
+   * async interleaving at each await). Followers await the same rotation. */
+  private rotating = new Map<string, Promise<Uint8Array>>();
 
   constructor(opts: SessionManagerOptions) {
     this.opts = opts;
     this.sweeper = setInterval(() => this.sweep(), SWEEP_INTERVAL_MS);
-    this.fpTimer = setInterval(() => this.checkFingerprint(), SWEEP_INTERVAL_MS);
+    this.fpTimer = setInterval(() => {
+      void this.checkFingerprint().catch(() => {});
+    }, SWEEP_INTERVAL_MS);
     if (typeof this.sweeper.unref === 'function') this.sweeper.unref();
     if (typeof this.fpTimer.unref === 'function') this.fpTimer.unref();
     // Baseline is established lazily on the first checkFingerprint cycle, so a
@@ -362,7 +368,29 @@ export class SessionManager {
   async sendFrameParts(session: Session, dir: number, payload: unknown): Promise<Uint8Array[]> {
     const parts: Uint8Array[] = [];
     if (dir === DIR_S2C && session.dirKeys && Date.now() >= session.rotateAt) {
-      parts.push(await this.rotate(session));
+      // Serialize concurrent rotations for the same session id. JS is
+      // single-threaded but async interleaving at each await can make two
+      // concurrent s2c sends both pass the rotateAt check before either
+      // updates it — without this gate both would rotate, leaking a dup rot
+      // frame and corrupting the s2c seq. Followers await the single rotation
+      // and then send only their business frame (no dup rot).
+      const existing = this.rotating.get(session.idB64);
+      if (existing) await existing;
+      else {
+        const key = session.idB64;
+        const p = this.rotate(session);
+        this.rotating.set(key, p);
+        let rotFrame: Uint8Array;
+        try {
+          rotFrame = await p;
+          parts.push(rotFrame);
+        } finally {
+          this.rotating.delete(key);
+          // Rotation changes the session id; a follower that resolved the
+          // session under the new id must not see a stale entry.
+          this.rotating.delete(session.idB64);
+        }
+      }
     }
     const keys = session.dirKeys;
     if (!keys) throw new Error('gateway: cannot frame a crypto:off session');
@@ -477,6 +505,7 @@ export class SessionManager {
     this.disposed = true;
     clearInterval(this.sweeper);
     clearInterval(this.fpTimer);
+    this.rotating.clear();
     this.sessions.clear();
     this.aliases.clear();
     this.cookieIndex.clear();

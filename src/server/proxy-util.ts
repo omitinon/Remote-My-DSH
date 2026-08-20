@@ -46,12 +46,15 @@ export interface ProxyContext {
    */
   audit?: Audit;
   /**
-   * AEAD control-plane handler (REMOTE_PASSIVE_MITM_PLAN §5.2): the rpc-proxy
-   * intercepts control paths carried inside /api/rpc frames — the AEAD
-   * control-layer refresh and the device-public-key registration — and hands
-   * them to this injected function INSTEAD of forwarding to the inner DSH
-   * webServer. Injected from index.ts (a LoginHandler closure) so the proxy
-   * never depends back on src/auth (dependency direction stays acyclic).
+   * AEAD control-plane handler (REMOTE_PASSIVE_MITM_PLAN §5.2, 审查修复 F2):
+   * the rpc-proxy intercepts control paths carried inside /api/rpc frames —
+   * currently ONLY the device-public-key registration
+   * (CONTROL_PATH_REGISTER_DEVICE) — and hands them to this injected function
+   * INSTEAD of forwarding to the inner DSH webServer. The former AEAD
+   * control-layer refresh (CONTROL_PATH_REFRESH) was removed — a bare recorded
+   * R must never mint a session without device-private-key proof. Injected from
+   * index.ts (a LoginHandler closure) so the proxy never depends back on
+   * src/auth (dependency direction stays acyclic).
    *
    * Signature: (outerReq, path, requestBody) => LoginResponse-like
    * { status, json, setCookie? }. `outerReq` is the original /api/rpc HTTP

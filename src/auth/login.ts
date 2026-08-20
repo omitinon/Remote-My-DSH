@@ -48,9 +48,6 @@ const REFRESH_OP = 'refresh';
  * separated from every other proof op so a recorded login/resume/device proof
  * can never open the register-device slot. */
 const RID_PROOF_OP = 'rid-proof';
-/** Re-export of the control-plane paths (defined in protocol/core.js) so
- * index.ts / rpc-proxy.ts import them from the single shared leaf module. */
-export { CONTROL_PATH_REGISTER_DEVICE } from '../protocol/core.js';
 
 export interface LoginResponse {
   status: number;
@@ -861,18 +858,15 @@ export class LoginHandler {
    * that would let an attacker who merely holds SOME valid session hijack
    * another device's pending slot (the slot's rid is secret, but the pending
    * slot exists for every remember-login). The registration therefore requires
-   * `ridProof`: an AEAD proof under Kp = HKDF(this session's Ks, info=ridProof)
-   * over the canonical `encodeRidProofPlain` plaintext (ridProof ‖ deviceId).
-   * Only a caller who derives the key from the current rid CAN prove
-   * possession, and because the proof is bound to the gateway session's Ks, a
-   * recorded proof cannot be replayed by a different session.
-   *
-   * Why Ks-based: the register frame rides inside an already key-authenticated
-   * + seq-replay-protected AEAD frame (rpc-proxy), whose session's Ks is held
-   * only by the authenticated caller. Binding the proof to that same Ks means
-   * the registration is tied to both (a) the possession of the current rid and
-   * (b) the authenticated session that owns the outer frame — the exact
-   * ownership an arbitrary hijacker cannot reproduce. */
+   * `ridProof`: an AEAD proof under Kp = HKDF(rid, info=ridProof)
+   * over the canonical `encodeRidProofPlain` plaintext (rid-proof ‖ version ‖
+   * deviceId). The rid is the 32-byte device key inside the R blob and never
+   * travels in the request — the server derives Kp from the registry record's
+   * current ridHex, so only the rid holder can prove possession. The outer
+   * AEAD frame (rpc-proxy, already key-authenticated + seq-replay-protected)
+   * ensures the proof is submitted by the authenticated session that owns the
+   * registration; a recorded outer frame cannot be replayed by a different
+   * session due to its seq window. */
   async handleRegisterDeviceControl(req: IncomingMessage, body: string): Promise<LoginResponse> {
     let parsed: Record<string, unknown>;
     try {
@@ -930,7 +924,7 @@ export class LoginHandler {
     }
     const nonce = proofBytes.subarray(0, NONCE_LEN);
     const ciphertext = proofBytes.subarray(NONCE_LEN);
-    // Kp = HKDF(Ks, info=ridProof) over the CURRENT rid — the proof proves rid
+    // Kp = HKDF(rid, info=ridProof) over the CURRENT rid — the proof proves rid
     // possession WITHOUT the rid ever travelling in a request.
     const kpRaw = await core.deriveRidProofKey(Buffer.from(rec.ridHex, 'hex'));
     const kp = await core.aeadKeyFromBytes(kpRaw);

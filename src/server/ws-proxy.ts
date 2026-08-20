@@ -68,7 +68,10 @@ export async function startEventPump(
 ): Promise<void> {
   const connectionId = `ws-${Date.now().toString(36)}-${core.b64(core.randomBytes(16))}`;
   const eventQueue: { data: Buffer; opcode: number }[] = [];
+  let queueHead = 0;
   let eventQueueBytes = 0;
+  const queueLen = () => eventQueue.length - queueHead;
+  const queueCompact = () => { if (queueHead > 32 && queueHead * 2 > eventQueue.length) { eventQueue.splice(0, queueHead); queueHead = 0; } };
   let pumping = false;
   let innerEnded = false;
   let stopped = false;
@@ -90,6 +93,7 @@ export async function startEventPump(
   outer.onClose(() => {
     stopped = true;
     eventQueue.length = 0;
+    queueHead = 0;
     eventQueueBytes = 0;
     releaseConnection();
     if (innerEp) innerEp.destroy();
@@ -101,6 +105,7 @@ export async function startEventPump(
     if (stopped) return;
     stopped = true;
     eventQueue.length = 0;
+    queueHead = 0;
     eventQueueBytes = 0;
     releaseConnection();
     outer.close(1008);
@@ -140,6 +145,7 @@ export async function startEventPump(
     if (stopped) return;
     stopped = true;
     eventQueue.length = 0;
+    queueHead = 0;
     eventQueueBytes = 0;
     innerCtx.audit?.audit('warn', 'upgrade-reject', {
       path: realPath,
@@ -154,15 +160,16 @@ export async function startEventPump(
     if (pumping) return;
     pumping = true;
     try {
-      while (!stopped && !outer.isClosed && eventQueue.length > 0) {
-        const msg = eventQueue.shift()!;
+      while (!stopped && !outer.isClosed && queueLen() > 0) {
+        const msg = eventQueue[queueHead++]!;
         eventQueueBytes -= msg.data.length;
-        if (eventQueue.length <= EVENT_QUEUE_RESUME_FRAMES) innerEp?.resumeInput();
+        if (queueLen() <= EVENT_QUEUE_RESUME_FRAMES) innerEp?.resumeInput();
+        queueCompact();
         await sendWsEvent(innerCtx, outer, session, msg);
       }
     } finally {
       pumping = false;
-      if (innerEnded && eventQueue.length === 0 && !stopped && !outer.isClosed) {
+      if (innerEnded && queueLen() === 0 && !stopped && !outer.isClosed) {
         stopped = true;
         await sendWsClose(innerCtx, outer, session);
         releaseConnection();
@@ -176,13 +183,13 @@ export async function startEventPump(
   innerEp.onMessage((msg) => {
     if (stopped || outer.isClosed) return;
     const nextBytes = eventQueueBytes + msg.data.length;
-    if (eventQueue.length >= EVENT_QUEUE_MAX_FRAMES || nextBytes > EVENT_QUEUE_MAX_BYTES) {
+    if (queueLen() >= EVENT_QUEUE_MAX_FRAMES || nextBytes > EVENT_QUEUE_MAX_BYTES) {
       stopForBackpressure();
       return;
     }
     eventQueue.push(msg);
     eventQueueBytes = nextBytes;
-    if (eventQueue.length >= EVENT_QUEUE_PAUSE_FRAMES) innerEp?.pauseInput();
+    if (queueLen() >= EVENT_QUEUE_PAUSE_FRAMES) innerEp?.pauseInput();
     void pumpEvents();
   });
   innerEp.onClose(() => {

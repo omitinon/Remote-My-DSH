@@ -125,9 +125,15 @@ npm run pack:smoke
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾批次——**HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20，本次）**：按计划四批内容实施加总审查后两轮修复（服务端 F1–F5、客户端 P1–P4），全量 `npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run pack:smoke`（94 文件）通过。更早提交为**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化）**（3 个只读审查 Agent 并行总审查，审查结论见 `archive/审查修复方案.md`，`npm test` 233/233 全绿）；再早为**提交4（Browser 在线会话 + 面板 UI）**（215/215）、**提交3（代码拆分批次）**（`archive/拆分方案.md` 批次 A / B1 / B2 + 总审查收尾）、**提交1（功能批次）**与**提交2（文档批次）**。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地。
+当前索引覆盖本次收尾批次——**总审查与修复（2026-08-21，本次）**：并发安全/条件终止（P0×2）、算法效率（P1×3）、可读性（P1×3）三路 SubAgent 并行审查修复，业务/权限维度两次派发异常由主 Agent 轻量兜底（无 P0），全量 `npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run build` + `npm run pack:smoke`（94 文件）通过。上一提交为**HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20）**：按计划四批内容实施加总审查后两轮修复（服务端 F1–F5、客户端 P1–P4），285/285；更早为**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化）**（`archive/审查修复方案.md`，233/233）、**提交4（Browser 在线会话 + 面板 UI）**（215/215）、**提交3（代码拆分批次）**（`archive/拆分方案.md` 批次 A / B1 / B2 + 总审查收尾）、**提交1（功能批次）**与**提交2（文档批次）**。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地。
 
-- **HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20，本次）**：
+- **总审查与修复（2026-08-21，本次）**：
+  - 并发安全/条件终止 P0×2：`SessionManager.sendFrameParts` 24h 轮换并发竞态 → `rotating` Map 互斥（仅首个发 `rot` 帧）+ `rotating.clear()`；`fpTimer` async 未 catch → `void…catch`；`GatewayListener.rebuild` 并发重入门 → `rebuilding` 布尔门 + `finally`。
+  - 算法效率 P1×3：`core.js b64/unb64` 增加 `Buffer` 原生快路径（16 MB 7×提升）；`rpc-proxy` 合并重复 `Buffer.concat`；`ws-proxy` `shift()` → 头指针 `O(1)` 均摊。
+  - 可读性 P1×3：修正 `login.ts` `Kp=HKDF(rid)` 注释 + 删 `CONTROL_PATH_REGISTER_DEVICE` re-export；更新 `proxy-util` 控制路径注释；合并 `rpc-proxy` 重复 `sendFramedError`。
+  - 业务/权限维度两次派发异常，主 Agent 轻量兜底：`decideAuth`/`allowIps`/`knownProxy`/`crypto` 门控/`R_NO_DEVICE`/`resume` 三态/`logout` 校验链路抽查无 P0，未改业务语义。
+
+- **HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20）**：
   - 第一批 · HTTP 数据面约束：新增 `src/server/loopback.ts`（`isLoopbackHost` 纯函数）；`src/config.ts` 新增 `allowInsecureRemote`（默认 `false`，显式降级开关）；`src/index.ts` 运行时判定「非 loopback + `crypto:off`」启动 fail-loud（`crypto:auto/on` 任何 host 不触发、loopback 开发场景照常）。新增 `tests/loopback.test.js` 与 `tests/integration/insecure-remote.test.js`。
   - 第二批 · resume proof 两阶段：新增 `src/auth/resume-challenge.ts`（独立于登录表的 `ResumeChallengeTable`，一次性 challenge + serverRandom）；`src/auth/login.ts` `handleResume` 改单路径两阶段——先发 challenge、客户端用 main Ks 派生的 proof key 提交 AEAD proof（`INFO.resumeProof` 域分离），逐字节比对规范明文后才创建 tab session；错误三态 `no-session`/`no-challenge`/`bad-proof`——resume 降级仅在 `no-session` 触发，其余 fail-closed 保留 Ks。`src/protocol/core.js` 新增 `deriveResumeProofKey`/`encodeResumeProofPlain`。
   - 第三批 · 设备绑定 R + AEAD 控制层 refresh：新增 `src/auth/device-registry.ts`（持久化 `<profile>/remote-refresh-registry.json`，4096 上限、revoked/consumed 跨重启保留）与 `src/auth/device-challenge.ts`；`handleRefresh` 三入口——legacy 匿名 `{r}`（设备绑定 gate，无绑定 401 `R_NO_DEVICE`）、AEAD 控制层（`/api/rpc` 帧内、R 永不进 HTTP body）、device-proof 两阶段（无 Ks 时）；`handleRegisterDeviceControl` 设备注册；refresh 成功即轮换 R 并消费旧 rid；`src/client/idb.ts` record 升 v3（含设备字段，v2 缺设备字段不整条清库）、`session-state.ts` 新增 `deviceRefreshHandshake`/`buildAeadRefreshProof`、`src/web/login.js` remember 登录用 AEAD 控制帧注册公钥。

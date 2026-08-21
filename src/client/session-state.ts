@@ -214,6 +214,14 @@ class SessionState {
         if (rotated.ksB64) rec.ks = rotated.ksB64;
       } else {
         rec.sessionId = this.sessionIdB64;
+        // Always back-write the tab session's Ks bytes. A session minted by
+        // the resume/refresh restore chain starts with no sessionStorage
+        // record; without this, the first commitC2s/persist would create a
+        // ks-less record that the next same-tab refresh judges corrupt and
+        // routes to /login (the tab died, while a fresh tab still recovers).
+        // Same documented tab-lifetime residual risk as login.js's record
+        // (PLAN §5.3) — stored Ks is readable by same-origin XSS.
+        if (this.ksKey && this.ksKey.length > 0) rec.ks = b64(this.ksKey);
       }
       rec.seqC2s = this.c2sSeq.next;
       rec.seqS2cNext = this.s2cSeq.next;

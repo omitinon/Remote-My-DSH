@@ -484,6 +484,68 @@ test('sessionStorage access exception is not corruption: IDB resume still recove
   assert.ok(challenges.size >= 1, 'a resume challenge must have been issued');
 });
 
+test('resume-created tab session persists a complete sessionStorage record; same-tab refresh restores without /login', async () => {
+  const core = await import('../src/protocol/core.js');
+  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const remembered = {
+    v: 3,
+    sessionId: core.b64(sessionId),
+    ks: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+    seqC2s: 1,
+    seqS2cNext: 2,
+    remember: true,
+    ridHex: 'ab'.repeat(32),
+    deviceId: 'dev-1',
+    devicePriv: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(32))),
+    devicePub: core.b64(globalThis.crypto.getRandomValues(new Uint8Array(33))),
+  };
+  const { context, transport, getSession } = await loadTransport(remembered);
+  const challenges = new Map();
+  const resume = makeResumeMock(core, sessionId, remembered.ks, challenges);
+  const calls = [];
+  context.fetch = async (input, init) => {
+    calls.push(String(input));
+    if (String(input).includes('/remote/resume')) return resume.handler(input, init);
+    return new Response(null, { status: 204 }); // /api/rpc carrier: 204, no body
+  };
+  const replaced = [];
+  context.location.replace = (url) => { replaced.push(url); };
+
+  // Cycle 1 — fresh tab: IndexedDB resume mints a tab session, no sessionStorage yet.
+  transport.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(calls.some((u) => u.includes('/remote/resume')), 'resume must run on a fresh tab');
+  assert.equal(typeof context.__remoteMyDshLogout, 'function', 'data plane wrapped after resume');
+
+  // The first business fetch calls commitC2s → persist(). The written record
+  // MUST carry the tab session's Ks bytes (regression: it used to be written
+  // without `ks`, and the same-tab refresh then judged it corrupt → /login).
+  await context.fetch('http://gateway.test/api/workspace.list', { method: 'POST', body: '{}' });
+  const persisted = JSON.parse(getSession('remote_my_dsh_ks'));
+  assert.equal(persisted.v, 2, 'tab record is the documented v2 shape');
+  assert.equal(typeof persisted.ks, 'string', 'persisted record must carry the tab Ks bytes');
+  assert.equal(typeof persisted.sessionId, 'string', 'persisted record must carry the tab session id');
+  assert.equal(typeof persisted.seqC2s, 'number', 'persisted record must carry the seq offset');
+
+  // Cycle 2 — same-tab refresh: a fresh JS heap boots against that sessionStorage
+  // record (no IndexedDB, no network). It must restore from the record alone and
+  // NOT route to /login, exactly like a login-created record.
+  const { context: ctx2, transport: t2 } = await loadTransport(null);
+  ctx2.sessionStorage.setItem('remote_my_dsh_ks', getSession('remote_my_dsh_ks'));
+  const calls2 = [];
+  ctx2.fetch = async (input) => {
+    calls2.push(String(input));
+    return new Response(null, { status: 204 });
+  };
+  const replaced2 = [];
+  ctx2.location.replace = (url) => { replaced2.push(url); };
+  t2.installDataPlaneWrapper();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(calls2, [], 'refresh boot must restore from sessionStorage without any network');
+  assert.deepEqual(replaced2, [], 'refresh must not route to /login');
+  assert.equal(typeof ctx2.__remoteMyDshLogout, 'function', 'refresh boot must wrap the data plane');
+});
+
 test('crypto:off record (no ks): naked R is cleared and routes to /login without HTTP', async () => {
   const core = await import('../src/protocol/core.js');
   const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));

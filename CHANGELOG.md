@@ -2,6 +2,25 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：记住设备后同标签页刷新被踢回登录页修复（2026-08-22）｜⏳ 未同步
+
+#### Fixed
+
+- **`src/client/session-state.ts`**：`SessionState.persist()` 非轮换路径现在始终回写当前 tab 会话的 Ks 字节（`rec.ks = b64(this.ksKey)`）。此前 resume/refresh 恢复链铸造的 tab 会话在内存中持有 Ks_tab，但首次 `commitC2s()`/`acceptS2c()` 触发的 `persist()` 只写 `sessionId`/`seqC2s`/`seqS2cNext`/`remember`，不写 `ks`——该残缺记录被写入 sessionStorage 后，**同标签页刷新**时 `hasGatewaySession()` 判为无会话、`restoreSession()`（strict）判为损坏并 fail-closed 跳 `/login`；而新开标签页因 sessionStorage 为空、走 IndexedDB resume 仍能恢复，故用户看到「新标签页正常、同标签刷新踢回」的差异。修复后 tab 记录与 login.js 写入的完整记录一致（相同 tab 存活期残余风险，PLAN §5.3）。
+
+#### Added
+
+- **`tests/transport-refresh.test.js`**：新增两阶段回归——① 全新 tab 走 IndexedDB resume 恢复后，首次业务 fetch 触发 `persist()`，断言 sessionStorage 记录携带 tab 的 `ks` 字节；② 用该记录模拟同标签页刷新重新引导，断言零网络请求、不跳 `/login`、数据面正常包装。
+
+#### Verification
+
+- `npm test`：**298/299**（19 suites，1 skipped，0 failed）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过。
+
+（来源：用户反馈记住此设备后同标签页刷新被踢回输入令牌页；根因定位 + 修复 + 回归由主 Agent 直接完成。）
+
 ### 本批次：二维码入口暂时禁用（2026-08-22）｜⏳ 未同步
 
 #### Changed

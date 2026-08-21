@@ -2,6 +2,16 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：开源准备（2026-08-21）｜⏳ 未同步
+
+#### Added / Changed
+
+- **新增文件**：`LICENSE`（MIT，Copyright © 2026 OneCat2015）；`SECURITY.md`（GitHub Security Advisory 上报渠道 + 安全模型摘要：算法公开/密钥保密、非 loopback 强制 AEAD 数据面、内层 webServer 必须回环绑定、R 恢复凭据不进 HTTP body）；`.github/workflows/ci.yml`（Node 20/22 矩阵跑 `npm test` + `test:protocol` + `pack:smoke`）与 `release.yml`（push `v*` tag 自动 `npm publish`，需配置 `secrets.NPM_TOKEN`）。
+- **package.json**：补 `license: MIT` 与 `repository`（github.com/OneCat2015/remote-my-dsh.git）。
+- **卫生核查**：git 历史无 gateway.yml/pepper/token/tgz/deploy 日志；`examples/` 模板无真实密钥；`npm publish --dry-run` 通过（95 文件，含 LICENSE）；npm 裸名 `remote-my-dsh` 官方源空闲。
+- **GitHub**：用户已预建公开空仓库 `OneCat2015/Remote-My-DSH`（描述「一个Deepseek Harness远程插件（AI Coding注意）」），本地代码首推待 archive/ 决定与提交授权。
+- **来源**：用户拍板开源方案——平台 GitHub、许可证 MIT、npm 立即发布（账号注册中）、README 中英双语且风格由用户深度定制（待定稿）。
+
 ### 本批次：全仓改名 remote-my-dsh（2026-08-21）｜⏳ 未同步
 
 #### Changed

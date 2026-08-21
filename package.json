@@ -1,6 +1,11 @@
 {
   "name": "remote-my-dsh",
   "version": "0.1.0",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/OneCat2015/remote-my-dsh.git"
+  },
   "description": "remote-my-dsh: DSH Web UI remote-access gateway — token challenge-response auth + AEAD self-encryption + optional TLS",
   "type": "module",
   "main": "lib/index.js",

@@ -69,6 +69,28 @@ class MockMutationObserver {
   }
   observe(target, options) { this.target = target; this.options = options; }
   disconnect() { this.disconnected = true; }
+  // Real MutationObserver queues (microtask, merged) mutation callbacks. This
+  // mirrors that: `take()` schedules the callback for the current microtask
+  // queue, and a tick later fires each pending observer once. The 150ms
+  // debounce in schedulePhase2Sync then runs exactly like it does in the
+  // browser (one merged mutation burst -> one re-render), which is what the
+  // live-following stats re-render test must exercise (real-device bug: the
+  // compact bar froze once data updated).
+  take() {
+    queueMicrotask(() => {
+      for (const o of MockMutationObserver.instances) {
+        if (!o.disconnected && o.pending) {
+          o.pending = false;
+          o.callback([], o);
+        }
+      }
+    });
+  }
+  // Synchronous delivery for tests that assert immediately after a fire (the
+  // frame attribute observer — real browsers also run the callback body
+  // synchronously once the queued microtask runs).
+  takeSync() { this.callback([], this); }
+  pending = false;
 }
 
 async function loadMobileAdapt({ withMatchMedia = true } = {}) {
@@ -161,9 +183,18 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
   vm.runInNewContext(result.outputFiles[0].text, context, { filename: 'mobile-adapt.test.bundle.js' });
 
   const fire = (set) => { for (const fn of [...set]) fn(); };
-  const fireObservers = (target) => {
+  const fireObservers = (target, sync) => {
+    // Mirror the real MutationObserver merge: a mutation burst is delivered as
+    // one batched callback per observer (microtask queue), then the 150ms
+    // debounce collapses repeated bursts into one phase-2 re-sync.
     for (const o of MockMutationObserver.instances) {
-      if (o.target === target && !o.disconnected) o.callback([], o);
+      if (o.target === target && !o.disconnected) {
+        if (sync) o.takeSync();
+        else {
+          o.pending = true;
+          o.take();
+        }
+      }
     }
   };
   return {
@@ -204,6 +235,17 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
       },
       registerToggle() { elements['.hHd-Xa_toggle'] = toggleEl; return toggleEl; },
       registerStats() { elements['.FJxK0a_root'] = statsEl; return statsEl; },
+      // DSH's StatsLine re-renders the root with fresh keyed segments on every
+      // data update — the OLD root (and any bubble we appended) is replaced by
+      // a NEW element. `replaceStats()` simulates that wholesale swap, which is
+      // the real-device scenario behind "compact on first paint, then the bar
+      // flips back to the official layout".
+      replaceStats() {
+        const next = makeEl();
+        elements['.FJxK0a_root'] = next;
+        return next;
+      },
+      getCurrentStats() { return elements['.FJxK0a_root']; },
       registerNav() { elements['.VOzbGW_nav'] = navEl; return navEl; },
       registerNavCell(label) {
         const cell = makeEl({ tagName: 'BUTTON', className: 'VOzbGW_navCell' });
@@ -220,8 +262,8 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
       getStatsTip() {
         return statsEl.children.find((c) => c.className === 'remote-my-dsh-stats-tip') ?? null;
       },
-      fireBodyObserver() { fireObservers(body); },
-      fireFrameObserver() { fireObservers(frameEl); },
+      fireBodyObserver() { fireObservers(body, false); },
+      fireFrameObserver() { fireObservers(frameEl, true); },
     },
   };
 }
@@ -680,3 +722,53 @@ test('missing anchors warn once per feature without breaking the others', async 
   assert.ok(helpers.getMask(), 'late frame mounts the sidebar tweak');
   assert.equal(seg.textContent, '命中94%', 'late stats bar compacts');
 });
+
+// The real-device bug: DSH's StatsLine re-renders on data updates and REPLACES
+// the root div (keyed segments) with a brand-new element. The old binding
+// pointed at a detached node, so the new bar showed the official full text
+// until the page reloaded. The layer must re-probe the live anchor, drop the
+// stale listeners, re-bind the new root and re-compact it.
+test('stats bar re-binds and re-compacts when DSH replaces the root element', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+
+  // First render: root #1 with the full text.
+  const first = helpers.registerStats();
+  const seg1 = makeEl({ textContent: '10 轮 · 19 步' });
+  const sep1 = makeEl({ textContent: '|' });
+  const seg1b = makeEl({ textContent: 'LLM 9m28s · 工具调用 7.3s' });
+  first.appendChild(seg1); first.appendChild(sep1); first.appendChild(seg1b);
+  adapt.installMobileAdapt(true);
+  assert.equal(seg1.textContent, '10/19', 'first root compacts on mount');
+
+  // DSH re-renders with fresh numbers and a NEW root element (real-device
+  // scenario: statsRoot held a detached reference -> bar flipped to full text).
+  const second = helpers.replaceStats();
+  const seg2 = makeEl({ textContent: '12 轮 · 25 步' });
+  const sep2 = makeEl({ textContent: '|' });
+  const seg2b = makeEl({ textContent: 'LLM 10m12s · 工具调用 8.1s' });
+  second.appendChild(seg2); second.appendChild(sep2); second.appendChild(seg2b);
+  helpers.fireBodyObserver();
+  await settle();
+
+  // The NEW root must be compacted (this is the exact regression we fixed).
+  assert.equal(seg2.textContent, '12/25', 'replaced root re-compacts with fresh numbers');
+  assert.equal(seg2b.textContent, '10m12s', 'replaced second segment re-compacts');
+
+  // The new root is clickable and shows the fresh full text in the bubble.
+  second.fire('click');
+  const tip = second.children.find((c) => c.className === 'remote-my-dsh-stats-tip');
+  assert.ok(tip, 'replaced root gets click binding and a bubble');
+  assert.equal(tip.textContent, '12 轮 · 25 步 | LLM 10m12s · 工具调用 8.1s', 'bubble reflects the replaced root');
+  second.fire('click'); // unpin
+
+  // The STALE root must have been unbound: clicking it does nothing (no bubble).
+  first.fire('click');
+  assert.equal(helpers.getCurrentStats().children.some((c) => c.className === 'remote-my-dsh-stats-tip' && c.style.display !== 'none'), false, 'stale root is unbound');
+
+  // Uninstall cleans up against the CURRENT root.
+  adapt.installMobileAdapt(false);
+  assert.equal(helpers.getCurrentStats().children.find((c) => c.className === 'remote-my-dsh-stats-tip'), undefined, 'uninstall removes the bubble from the current root');
+});
+

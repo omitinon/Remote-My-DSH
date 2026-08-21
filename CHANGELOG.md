@@ -2,6 +2,27 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：手机底部统计栏数据更新后样式还原修复（2026-08-22）｜⏳ 未同步
+
+#### Fixed
+
+- **`src/client/mobile-adapt.ts`**：修复手机竖屏下底部统计栏「首次显示紧凑、数据更新后变回完整原文」的问题，根因是两层叠加——
+  1. **root 元素被 React 替换**：DSH 的 `StatsLine`（`dsh-client-ui-conversation` 运行时插件）对每个统计段用 `key={group}` 渲染，数据更新时整个 root div（及内部 span）被整体替换。原实现 `statsRoot` 只在首次挂载时缓存引用、`setupPhase2` 用 `if (!statsRoot)` 门控，替换后 `statsRoot` 指向已脱离 DOM 的旧元素，新 root 无事件绑定也无压缩，显示官方完整文案。
+  2. **缓存不刷新**：`renderStats()` 对已缓存元素（`el.dataset.dshFull` 存在）不再更新缓存，即使元素被复用、`textContent` 被 DSH 改写，compacted 文本也冻结在首次的值。
+  - 修复：`syncStatsRoot()` 每次渲染都重新探测 `.FJxK0a_root`，发现当前元素与 `statsRoot` 不一致即解绑旧监听、重绑新 root；`setupPhase2` 由 `if (!statsRoot)` 改为 `if (!statsRoot || query(SEL.statsBar) !== statsRoot)` 驱动重新绑定；`renderStats()` 的缓存刷新逻辑改为「当前文本既非缓存原文、也非其压缩态时视为新数据更新缓存」，让压缩值跟随 DSH 实时数字。
+
+#### Added
+
+- **`tests/mobile-adapt.test.js`**：测试 harness 的 `MockMutationObserver` 增加 `take()`/`takeSync()`（microtask 合并触发，`fireBodyObserver` 异步、`fireFrameObserver` 同步），对齐真实 MutationObserver 的合并 + 150ms debounce 行为；新增 `replaceStats()` helper 模拟 DSH 替换 root；新增回归测试「stats bar re-binds and re-compacts when DSH replaces the root element」，在未修复代码上精确复现（新 root 显示完整原文 `12 轮 · 25 步` 而非 `12/25`），修复后转绿。
+
+#### Verification
+
+- `npm test`：**300**（19 suites，1 skipped，0 failed）。
+- `npm run test:protocol`：见下方记录。
+- `npm run build`：通过（mobile-adapt 单独 esbuild bundle 通过）。
+
+（来源：用户反馈手机适配注入的底部统计栏首次显示紧凑，一旦数据更新就变回原来样式；根因定位 + 修复 + 回归由主 Agent 直接完成。）
+
 ### 本批次：记住设备后同标签页刷新被踢回登录页修复（2026-08-22）｜⏳ 未同步
 
 #### Fixed

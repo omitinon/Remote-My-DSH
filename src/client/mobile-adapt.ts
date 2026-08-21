@@ -392,10 +392,19 @@ function isSeparator(text) {
 }
 
 // Compact render of the stats bar. Original segment texts are cached in
-// el.dataset.dshFull (first write or external re-render replaces the cache);
-// separators and unknown shapes are never rewritten. The bar ALWAYS shows the
-// compact text (user feedback 2026-08-20: it must not flip back to the full
-// text) — the full text lives in the floating bubble (statsTip) instead.
+// el.dataset.dshFull; separators and unknown shapes are never rewritten. The
+// bar ALWAYS shows the compact text (user feedback 2026-08-20: it must not flip
+// back to the full text) — the full text lives in the floating bubble (statsTip)
+// instead.
+//
+// The cache must keep tracking DSH's live numbers: the body observer re-renders
+// on every data update, and once a segment is compacted its textContent no
+// longer matches the full original, so an existing element must NOT be treated
+// as "already cached". We detect the current text via the known-good compacted
+// form — if the current text equals the cached text's compaction, the cache is
+// still valid (same numbers, re-render no-op); otherwise the text is a fresh
+// update and becomes the new cache. This keeps the compaction live-following
+// (real-device bug: the compact bar froze on first paint once data updated).
 function renderStats() {
   const root = statsRoot || query(SEL.statsBar);
   if (!root || !root.children) return;
@@ -406,8 +415,11 @@ function renderStats() {
     if (!el.dataset.dshFull) {
       el.dataset.dshFull = cur;
     } else {
-      const compacted = compactStatText(el.dataset.dshFull);
-      if (cur !== el.dataset.dshFull && cur !== compacted) {
+      const cached = el.dataset.dshFull;
+      const compacted = compactStatText(cached);
+      // `cur` is a fresh update when it is neither the cached original nor its
+      // compaction (i.e. new numbers, and not a re-render of the same value).
+      if (cur !== cached && cur !== compacted) {
         el.dataset.dshFull = cur; // external re-render replaced the text
       }
     }
@@ -475,14 +487,30 @@ function onStatsLeave() {
   hideStatsTip();
 }
 
-function bindStats() {
+// Re-check the live stats root every pass. DSH's StatsLine maps each stat
+// segment with key={group} and re-renders on every data update — the root div
+// (and its segment spans) are replaced wholesale once the numbers change
+// (real-device bug: after the first paint the bar flipped back to the official
+// layout because statsRoot pointed at a detached element and never re-bound).
+// A cheap identity probe keeps the listeners and compaction on the CURRENT
+// root instead of a stale reference.
+function syncStatsRoot() {
   const root = query(SEL.statsBar);
-  if (!root || root === statsRoot) return;
-  unbindStats();
-  statsRoot = root;
-  root.addEventListener('click', onStatsClick);
-  root.addEventListener('mouseenter', onStatsEnter);
-  root.addEventListener('mouseleave', onStatsLeave);
+  if (!root) {
+    unbindStats();
+    return;
+  }
+  if (root !== statsRoot) {
+    unbindStats();
+    statsRoot = root;
+    root.addEventListener('click', onStatsClick);
+    root.addEventListener('mouseenter', onStatsEnter);
+    root.addEventListener('mouseleave', onStatsLeave);
+  }
+}
+
+function bindStats() {
+  syncStatsRoot();
   renderStats();
 }
 
@@ -611,9 +639,9 @@ function setupPhase2() {
     else if (missingCols.length) warnOnce('sidebarCols', missingCols.join(' '));
     else mountSidebar();
   }
-  if (!statsRoot) {
+  if (!statsRoot || query(SEL.statsBar) !== statsRoot) {
     if (!probe(SEL.statsBar)) warnOnce('statsBar', SEL.statsBar);
-    else bindStats();
+    else bindStats(); // rebind when DSH replaced the root (statsRoot is stale)
   }
 }
 

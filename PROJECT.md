@@ -201,7 +201,7 @@ token 可以被 `remote-my-dsh token` 或 loopback/已认证设置 API 读取，
 
 ## 8. 当前实现状态与本次整理范围
 
-`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 **285/285**，19 套件，2026-08-20 全量跑通；`npm run test:protocol` 40/40），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
+`archive/ACCEPTANCE_STATUS.md` 记录验收事实：真实 DSH rc.6 client module 加载接缝、真实表单登录、首页设置入口、设置状态 API 和 relay TLS termination → gateway → AEAD RPC 端到端均验收通过。自动化测试随批次增长（当前工作树 **303/304**，19 套件，2026-08-22 全量跑通；`npm run test:protocol` 41/41），逐批数字见 `CHANGELOG.md`。本节下方为早期批次的整理快照，属历史记录。
 
 本次提交会把原工作区全部未提交内容与本文件、`AGENTS.md` 一并纳入版本控制，范围包括：
 
@@ -264,6 +264,6 @@ insert:
 
 ### 10.3 发布检查与渠道
 
-发布前检查 `package.json` 的 `name`、`files: ["lib"]`、`exports` 和 `dsh.client` 元数据；`README.md`/`LICENSE`/`package.json` 自动包含在包内，`examples/` 等仓库内容不随 npm 包发布。若走 npm publish：把 `name` 换为真实 scope → `npm run build` → 确认 `files` 白名单 → `npm publish`。
+发布前检查 `package.json` 的 `name`、`files: ["lib"]`、`exports` 和 `dsh.client` 元数据；`README.md`/`LICENSE`/`package.json` 自动包含在包内，`examples/` 等仓库内容不随 npm 包发布。name 已是 `remote-my-dsh`（裸名，2026-08-21 全仓改名后定型，MIT LICENSE 随包）——npm 账号注册后直接 `npm publish` → 确认 `files` 白名单 → `npm publish`。
 
 计划（2026-08-21，待执行）：将打包产物上传 GitHub Release，并发布到 npm，届时 README「快速开始」改为直接命令安装。

@@ -142,6 +142,7 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
   // Phase-2 anchor registry (selector -> mock element; absent = not rendered).
   const elements = {};
   const navCells = [];
+  const clockEls = [];
   const warns = [];
   const frameEl = makeEl();
   const sidebarColEl = makeEl();
@@ -174,7 +175,11 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
     body,
     createElement() { return makeEl(); },
     querySelector(sel) { return elements[sel] ?? null; },
-    querySelectorAll(sel) { return sel === '.VOzbGW_navCell' ? navCells : []; },
+    querySelectorAll(sel) {
+      if (sel === '.VOzbGW_navCell') return navCells;
+      if (sel === '.p-xYUq_timeStart' || sel === '.p-xYUq_timeEnd') return clockEls.filter((c) => c.clockSel === sel);
+      return [];
+    },
   };
   const module = { exports: {} };
   context.module = module;
@@ -255,6 +260,20 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
         return cell;
       },
       getNavCells() { return navCells; },
+      // Tweak-4: register a per-message IconActions clock span. `side` selects
+      // the anchor (`start` -> timeStart, `end` -> timeEnd, the default); the
+      // element is tracked in the clockEls live set so querySelectorAll picks
+      // it up on the next phase-2 pass.
+      registerClock(text, side = 'end') {
+        const el = makeEl({
+          textContent: text,
+          className: side === 'start' ? 'p-xYUq_timeStart' : 'p-xYUq_timeEnd',
+          clockSel: side === 'start' ? '.p-xYUq_timeStart' : '.p-xYUq_timeEnd',
+        });
+        clockEls.push(el);
+        return el;
+      },
+      getClockEls() { return clockEls; },
       registerPanel() {
         if (!elements['.VOzbGW_panel']) elements['.VOzbGW_panel'] = makeEl();
         return elements['.VOzbGW_panel'];
@@ -437,6 +456,94 @@ test('compactStatText maps the five stat shapes and leaves others alone', async 
   // The `|` separator and unknown shapes pass through untouched.
   assert.equal(adapt.compactStatText('|'), '|');
   assert.equal(adapt.compactStatText('未知文案 something'), '未知文案 something');
+});
+
+// ===== Tweak-4 (REMOTE_MOBILE_ADAPT_PLAN §4.1): per-message clock line =====
+
+test('compactMessageClock maps the clock + run + ttft + tps line', async () => {
+  const { adapt } = await loadMobileAdapt();
+  // Full row (the user-visible shape).
+  assert.equal(
+    adapt.compactMessageClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s'),
+    '02:25 · 11s · TTFT2.3s · 34t/s',
+  );
+  // Run duration crossing a minute (duration.minutes template).
+  assert.equal(
+    adapt.compactMessageClock('01:02 · 用时 1分05秒 · 首 token 1.2秒 · 41 tok/s'),
+    '01:02 · 1m05s · TTFT1.2s · 41t/s',
+  );
+  // Seconds run duration with zero minutes.
+  assert.equal(
+    adapt.compactMessageClock('09:30 · 用时 0分08秒 · 首 token 0.9秒 · 12.5 tok/s'),
+    '09:30 · 0m08s · TTFT0.9s · 12.5t/s',
+  );
+  // Throughput under ten keeps its decimal (formatTokensPerSecond contract).
+  assert.equal(
+    adapt.compactMessageClock('10:00 · 用时 30秒 · 首 token 3秒 · 8.4 tok/s'),
+    '10:00 · 30s · TTFT3s · 8.4t/s',
+  );
+  // Partial shapes: a running turn (run duration but no ttft/tps yet) compacts
+  // to the clock + duration — it is a genuine mid-generation state and the
+  // shorter form is still complete. A bare clock (turn not started yet) and
+  // unknown copy pass through untouched — never half-compressed.
+  assert.equal(adapt.compactMessageClock('02:25'), '02:25');
+  assert.equal(adapt.compactMessageClock('02:25 · 用时 11秒'), '02:25 · 11s');
+  assert.equal(adapt.compactMessageClock('02:25 · 首 token 2.3秒'), '02:25 · 首 token 2.3秒');
+  assert.equal(adapt.compactMessageClock('02:25 · 34 tok/s'), '02:25 · 34 tok/s');
+  // Unknown copy (DSH wording change) is left alone.
+  assert.equal(adapt.compactMessageClock('02:25 · 未知统计 something'), '02:25 · 未知统计 something');
+});
+
+test('clock lines compact in the mobile scope and restore on uninstall', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  const end = helpers.registerClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'end');
+  const start = helpers.registerClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'start');
+  adapt.installMobileAdapt(true);
+
+  assert.equal(end.textContent, '02:25 · 11s · TTFT2.3s · 34t/s', 'timeEnd row compacts');
+  assert.equal(start.textContent, '02:25 · 11s · TTFT2.3s · 34t/s', 'timeStart row compacts too');
+  assert.equal(end.dataset.dshFull, '02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'original cached');
+  assert.equal(start.dataset.dshFull, '02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'original cached');
+
+  // Uninstall restores the originals and clears the cache.
+  adapt.installMobileAdapt(false);
+  assert.equal(end.textContent, '02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'restored on uninstall');
+  assert.equal(start.textContent, '02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s', 'restored on uninstall');
+  assert.equal(end.dataset.dshFull, undefined, 'cache cleared');
+  assert.equal(start.dataset.dshFull, undefined, 'cache cleared');
+});
+
+test('clock-line compaction live-follows an external re-render', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  const clock = helpers.registerClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s');
+  adapt.installMobileAdapt(true);
+  assert.equal(clock.textContent, '02:25 · 11s · TTFT2.3s · 34t/s');
+
+  // DSH re-renders the same span with fresh numbers.
+  clock.textContent = '02:40 · 用时 15秒 · 首 token 2.0秒 · 31 tok/s';
+  helpers.fireBodyObserver();
+  await settle();
+  assert.equal(clock.textContent, '02:40 · 15s · TTFT2.0s · 31t/s', 'fresh numbers re-compact');
+  assert.equal(clock.dataset.dshFull, '02:40 · 用时 15秒 · 首 token 2.0秒 · 31 tok/s');
+});
+
+test('clock-line rows without stats are never touched in the mobile scope', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  // A bare clock (started / still-streaming turn) and an unknown copy must
+  // stay exactly as DSH rendered them.
+  const bare = helpers.registerClock('02:25');
+  const unknown = helpers.registerClock('02:25 · 未知统计 something');
+  adapt.installMobileAdapt(true);
+  assert.equal(bare.textContent, '02:25', 'bare clock untouched');
+  assert.equal(unknown.textContent, '02:25 · 未知统计 something', 'unknown copy untouched');
+  assert.equal(bare.dataset.dshFull, undefined, 'no cache written for untouched rows');
+  assert.equal(unknown.dataset.dshFull, undefined, 'no cache written for untouched rows');
 });
 
 test('sidebar mask follows the frame expanded/collapsed attribute', async () => {
@@ -706,6 +813,7 @@ test('missing anchors warn once per feature without breaking the others', async 
   assert.equal(warns.filter((w) => w.includes('statsBar')).length, 1);
   assert.equal(warns.filter((w) => w.includes('settingsNav')).length, 1);
   assert.equal(warns.filter((w) => w.includes('settingsPanel')).length, 1);
+  assert.equal(warns.filter((w) => w.includes('clockLines')).length, 1);
 
   // Another apply cycle must not repeat the warnings.
   helpers.fireResize();
@@ -717,10 +825,12 @@ test('missing anchors warn once per feature without breaking the others', async 
   const stats = helpers.registerStats();
   const seg = makeEl({ textContent: '缓存命中 94%' });
   stats.appendChild(seg);
+  const clock = helpers.registerClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s');
   helpers.fireBodyObserver();
   await settle();
   assert.ok(helpers.getMask(), 'late frame mounts the sidebar tweak');
   assert.equal(seg.textContent, '命中94%', 'late stats bar compacts');
+  assert.equal(clock.textContent, '02:25 · 11s · TTFT2.3s · 34t/s', 'late clock line compacts');
 });
 
 // The real-device bug: DSH's StatsLine re-renders on data updates and REPLACES

@@ -1,12 +1,12 @@
 # DSH 远程网关当前进度与验收状态
 
-> 更新时间：2026-08-21
+> 更新时间：2026-08-22
 >
 > 本文件记录本轮真实安装、测试和验收的最新事实。若本文件与历史 `PLAN.md`、`CHANGELOG.md` 中的旧状态描述冲突，以本文件为准。
 
 ## 一句话结论
 
-**代码、自动化测试、真实 DSH 加载接缝、relay 数据链路和真实浏览器 UI 验收均已通过；本批次进一步修复了 fresh-tab 恢复后的手机布局判定和 profile 同版本 tgz 强制部署流程。**
+**代码、自动化测试、真实 DSH 加载接缝、relay 数据链路和真实浏览器 UI 验收均已通过；本批次进一步修复了记住设备恢复链、手机布局、底部统计栏/统计行压缩与同标签页刷新踢回等问题，并完成开源准备与全仓改名。当前工作树全量 `npm test` 303/304（19 套件，1 skipped）通过，`npm run test:protocol` 41/41。**
 
 ## 当前目标
 
@@ -221,6 +221,26 @@ AGENTS.md
 
 本次 Git 提交包含上述源码、测试、构建脚本和文档的全部工作区改动；未回退或丢弃任何已有修改。
 
+## 本批次验收（2026-08-22）：手机统计行压缩、统计栏还原、同标签刷新踢回与二维码入口禁用
+
+对应变更记录：根目录 `CHANGELOG.md` 顶部 2026-08-22 四个批次。以下为本批次行为事实与覆盖状态：
+
+- `src/client/mobile-adapt.ts`：逐消息 IconActions 时钟行压缩（`compactMessageClock()`/`renderClockLines()`/`restoreClockLines()`，`02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s` → `02:25 · 11s · TTFT2.3s · 34t/s`，保留 ` · ` 分隔符），cache-and-restore 跟随逻辑与 stats bar 一致；`tests/mobile-adapt.test.js` 新增 4 测试。
+- 手机底部统计栏「首显紧凑、数据更新后变回完整原文」修复：root 被 React 替换（StatsLine keyed 重渲染）+ 缓存不刷新——`syncStatsRoot` 每次重探测、`setupPhase2` 门控改为「缓存 root 与当前不一致即重绑」、`renderStats` 缓存「当前文本既非原文也非压缩态即新数据」；新增 `replaceStats` helper + 回归测试。
+- `src/client/session-state.ts`：`persist()` 非轮换路径始终回写 tab 会话 Ks 字节，修复同标签页刷新被踢回登录页；新增 `tests/transport-refresh.test.js` 两阶段回归。
+- 二维码入口暂时禁用：设置页/登录页移除二维码生成与扫码入口（保留手动令牌登录，显示「将要实现」提示），`package.json` 删 `qrcode` 依赖（保留 `qrcode-terminal` 供 CLI）；`tests/login-page.test.js` 断言更新。
+
+验证：`npm test` **303/304**（19 suites，1 skipped，0 failed），`npm run test:protocol` 41/41，`npm run build` 与 `npm run pack:smoke`（96 文件）通过。
+
+## 本批次验收（2026-08-21）：开源准备与全仓改名
+
+对应变更记录：根目录 `CHANGELOG.md` 2026-08-21「开源准备」「全仓改名 remote-my-dsh」「修复记住此设备的注册响应判定」「TLS 证书引导、登录页扫码与令牌兼容修复」批次。以下为本批次行为事实与覆盖状态：
+
+- 新增 `LICENSE`（MIT，Copyright © 2026 OneCat2015）、`SECURITY.md`、`.github/workflows/ci.yml`（Node 20/22 矩阵）与 `release.yml`；package.json 补 `license: MIT` + `repository`；卫生核查无凭证/token/日志泄露；`npm publish --dry-run` 通过（95 文件）；npm 裸名 `remote-my-dsh` 官方源空闲。
+- 全仓改名 `remote-my-dsh`（包名/插件名/CLI/cookie/sessionStorage 键/IndexedDB 库/设置 API 路由/协议 info 域分离串/logger/CSS 类/死代码兼容位/展示名）；旧会话与「记住此设备」IndexedDB 材料失效一次；已实测部署到本机 DSH web profile（重启 PID 39848、网关 3443 与内层 3080 正常）。
+- 修复记住此设备的注册响应判定（内层 `payload.status` 判定设备公钥绑定成功，不再把外层 HTTP 200 误当业务成功）；TLS 证书引导（受控自签 Root CA 下载 + 证书 PEM 导入接口）与登录页扫码、令牌兼容（不 `trim()`、`decodeURIComponent` 保留 `+`）修复。
+- GitHub 用户已预建公开空仓库 `OneCat2015/Remote-My-DSH`；本地首推待 `archive/` 决定与提交授权，npm 发布待账号注册。
+
 ## 本批次验收（2026-08-21）：记住此设备恢复链与手机布局修复
 
 对应变更记录：根目录 `CHANGELOG.md` 当前批次。以下为本批次行为事实与覆盖状态：
@@ -314,4 +334,4 @@ AGENTS.md
 - [x] 真实运行时 UI 中“远程访问”可见；
 - [x] 同一登录会话浏览器侧 `/api/remote-gateway/state` 返回 HTTP 200 和 JSON。
 
-**当前状态：验收通过。**
+**当前状态：验收通过。** 截至 2026-08-22 收尾：记住设备恢复链、手机布局、手机底部统计栏/统计行压缩与同标签页刷新踢回等修复均已落地，开源准备与全仓改名已完成（源码已提交、GitHub 仓库已建、首推与 npm 发布待授权/待注册）；全量 `npm test` **303/304**（19 套件，1 skipped）通过，`npm run test:protocol` 41/41、`npm run pack:smoke` 通过。

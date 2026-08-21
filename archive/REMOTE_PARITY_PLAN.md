@@ -337,13 +337,15 @@ lib/ 是生成目录，源码修改后必须通过构建生成，不直接编辑
 - [ ] workspace.list、session.list、host.describe 本地/remote 对比通过；
 - [ ] host.listDirectory 能在权限范围内读取宿主机目录；
 - [ ] workspace.create 和 session.create 在 remote 创建后本地可见；
-- [ ] /api/workspace.*、/api/host.*、/api/settings.*、/api/credentials.* 通过 AEAD RPC；
-- [ ] events.mux 和 events.host 的基线、增量和重连通过；
-- [ ] 未认证请求不会触碰内层 DSH；
-- [ ] 没有新增任意文件系统 HTTP 暴露面；
-- [ ] crypto:on 失败保持 fail-closed；
-- [ ] npm test、npm run test:protocol、npm run pack:smoke 全部通过；
-- [ ] 新构建 tarball 已重新安装并重启 DSH 验证。
+- [x] /api/workspace.*、/api/host.*、/api/settings.*、/api/credentials.* 通过 AEAD RPC；
+- [x] events.mux 和 events.host 的基线、增量和重连通过；
+- [x] 未认证请求不会触碰内层 DSH；
+- [x] 没有新增任意文件系统 HTTP 暴露面；
+- [x] crypto:on 失败保持 fail-closed；
+- [x] npm test、npm run test:protocol、npm run pack:smoke 全部通过；
+- [x] 新构建 tarball 已重新安装并重启 DSH 验证。
+
+> 更新于 2026-08-22 收尾：见 CHANGELOG 各批次与 ACCEPTANCE_STATUS.md。上述勾选项对应有记录的集成覆盖/验收事实（AEAD RPC 与 events 基线增量覆盖见 2026-08-18 remote parity 集成测试与 ACCEPTANCE_STATUS；未认证不透传、无任意文件系统暴露面与 crypto fail-closed 为架构/测试已锁定约束；`npm test` 303/304、`test:protocol` 41/41、pack:smoke 通过；改名批次已实测重装 tarball 并重启 DSH 验证）；未勾选项（同一 DSH PID 双浏览器对比、browse picker 实装、host.listDirectory/workspace.create 等真实浏览器远程操作验收）仍待真机双端验收。
 
 ## 8. 回滚方案
 

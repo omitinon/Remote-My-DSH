@@ -16,7 +16,12 @@
 //   3. stats-bar compaction — the five segments map to compact text that stays
 //      compact; clicking / hovering shows the full text in a small floating
 //      bubble above the bar (user feedback 2026-08-20: the bar itself must NOT
-//      flip back to the original text).
+//      flip back to the original text);
+//   4. per-message clock-line compaction — each message's IconActions row is a
+//      single span whose text is `02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s`;
+//      on a phone that row overflows / wraps, so the layer rewrites it to
+//      `02:25 · 11s · TTFT2.3s · 34t/s` (same cache-and-restore contract as the
+//      stats bar; pure-clock rows and unknown shapes are untouched).
 // Every tweak probes its anchor first and skips with a one-time warning when
 // missing (DSH upgrade → silent fallback to the official layout, fail-safe).
 // SEL is the single point of update for DSH's CSS-module hashes.
@@ -46,6 +51,12 @@ const SEL = {
   settingsNavActive: '.VOzbGW_active',
   settingsPanel: '.VOzbGW_panel', // settings dialog root (user feedback 2026-08-20: zoom 0.8)
   statsBar: '.FJxK0a_root',
+  // Tweak-4 anchors: the two IconActions clock spans. DSH's MessageIconActions
+  // renders exactly one of them per message (clock === "start" → timeStart at
+  // the top, else timeEnd at the bottom); both carry the same run/ttft/tps
+  // segments, so the same compaction applies to either.
+  clockStart: '.p-xYUq_timeStart',
+  clockEnd: '.p-xYUq_timeEnd',
 };
 
 const SIDEBAR_MASK_CLASS = 'remote-my-dsh-sidebar-mask';
@@ -387,6 +398,28 @@ export function compactStatText(text) {
   return text;
 }
 
+// Tweak-4 per-message clock-line mapping. DSH's MessageIconActions concatenates
+// the clock, run duration, TTFT and throughput into one text node separated by
+// ` · ` (the dots are separate runTimeDot spans, so the text itself holds the
+// three segments with ` · ` between them). The compaction drops the Chinese
+// units but keeps the original ` · ` separators (readability on the phone):
+// `HH:MM · 用时 11秒 · 首 token 2.3秒 · 34 tok/s` → `02:25 · 11s · TTFT2.3s ·
+// 34t/s`. The run duration may be `{n}分{ss}秒` when a turn exceeds a minute.
+// Rows without a clock (started turns), partial shapes (e.g. still-streaming
+// TTFT-less text) and unknown copies are returned untouched — fail-safe for DSH
+// copy changes.
+export function compactMessageClock(text) {
+  const t = String(text).trim();
+  let m;
+  if (!(m = /^(\d{2}:\d{2}) · (?:用时 )?(?:(\d+)分)?(\d+)秒(?: · 首 token ([\d.]+)秒)?(?: · ([\d.]+) tok\/s)?$/.exec(t))) return text;
+  const [clock, mins, secs, ttft, tps] = [m[1], m[2], m[3], m[4], m[5]];
+  let out = clock;
+  if (mins || secs) out += ` · ${mins ? `${mins}m` : ''}${secs}s`;
+  if (ttft !== undefined) out += ` · TTFT${ttft}s`;
+  if (tps !== undefined) out += ` · ${tps}t/s`;
+  return out;
+}
+
 function isSeparator(text) {
   return String(text).trim() === '|';
 }
@@ -543,6 +576,65 @@ function restoreStats() {
   removeStatsTip();
 }
 
+// Tweak-4 clock-line compaction. Every message's IconActions clock span is an
+// independent element (one per message), so unlike the single stats root these
+// are scanned as a live set on every phase-2 pass. The per-element cache and
+// freshness check mirror the stats-segment logic exactly: a re-render with the
+// same numbers is a no-op, fresh numbers become the new cache, and unknown
+// shapes / pure-clock rows pass through untouched (their no-op cache is dropped
+// so untouched rows never carry our bookkeeping).
+function renderClockLines() {
+  for (const sel of [SEL.clockStart, SEL.clockEnd]) {
+    const els = queryAll(sel);
+    if (!els) continue;
+    for (const el of els) {
+      if (!el.dataset) continue;
+      const cur = el.textContent;
+      if (cur === undefined || cur === null) continue;
+      if (!el.dataset.dshFull) {
+        el.dataset.dshFull = cur;
+      } else {
+        const cached = el.dataset.dshFull;
+        const compacted = compactMessageClock(cached);
+        if (cur !== cached && cur !== compacted) {
+          el.dataset.dshFull = cur; // external re-render replaced the text
+        }
+      }
+      const compacted = compactMessageClock(el.dataset.dshFull);
+      if (compacted === el.dataset.dshFull) {
+        delete el.dataset.dshFull; // no-op compaction — leave the row untouched
+      } else {
+        el.textContent = compacted;
+      }
+    }
+  }
+}
+
+function restoreClockLines() {
+  for (const sel of [SEL.clockStart, SEL.clockEnd]) {
+    const els = queryAll(sel);
+    if (!els) continue;
+    for (const el of els) {
+      if (el.dataset && el.dataset.dshFull !== undefined) {
+        el.textContent = el.dataset.dshFull;
+        delete el.dataset.dshFull;
+      }
+    }
+  }
+}
+
+// Live-set probe for tweak-4 (multi-instance anchors). Falls back to a null
+// result so callers can treat "engine without querySelectorAll" like "nothing
+// rendered".
+function queryAll(selector) {
+  if (typeof document.querySelectorAll !== 'function') return null;
+  try {
+    return document.querySelectorAll(selector);
+  } catch {
+    return null;
+  }
+}
+
 // Tweak-1 mask click routes through the official sidebar toggle (flips the
 // layout store — DSH state untouched).
 function onMaskClick() {
@@ -643,6 +735,9 @@ function setupPhase2() {
     if (!probe(SEL.statsBar)) warnOnce('statsBar', SEL.statsBar);
     else bindStats(); // rebind when DSH replaced the root (statsRoot is stale)
   }
+  // Tweak-4: clock lines are probed as a live set (no cached root to rebind).
+  if (!probe(SEL.clockStart) && !probe(SEL.clockEnd)) warnOnce('clockLines', `${SEL.clockStart} ${SEL.clockEnd}`);
+  else renderClockLines();
 }
 
 function teardownPhase2() {
@@ -657,6 +752,7 @@ function teardownPhase2() {
   unmountSidebar();
   restoreStats();
   unbindStats();
+  restoreClockLines();
   statsPinned = false;
   statsHovered = false;
 }
@@ -667,6 +763,7 @@ function syncPhase2() {
     setupPhase2();
     syncSidebarMask();
     renderStats();
+    renderClockLines();
   } else {
     teardownPhase2();
   }

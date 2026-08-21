@@ -2,7 +2,23 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
-### 本批次：手机底部统计栏数据更新后样式还原修复（2026-08-22）｜⏳ 未同步
+### 本批次：手机消息底部统计行压缩（2026-08-22）｜✅ 已同步
+
+#### Added
+
+- **`src/client/mobile-adapt.ts`**：新增 Phase-2 微调 4——逐消息 IconActions 时钟行压缩。DSH 每条消息底部操作栏的时钟/统计行是单个 span（`.p-xYUq_timeStart` / `.p-xYUq_timeEnd`，`MessageIconActions` 按 `clock === "start"` 二选一渲染），其 textContent 形如 `02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s`，在手机竖屏下会溢出/折行。新增 `compactMessageClock()`（时间/运行/首 token/吞吐四段映射，`02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s` → `02:25 · 11s · TTFT2.3s · 34t/s`，保留原 ` · ` 分隔符；超一分钟的 `{n}分{ss}秒` → `1m05s`；运行中无 ttft/tps 的 `02:25 · 用时 11秒` → `02:25 · 11s`；纯时钟行、无 run 的散段和未知文案原样保留 fail-safe）与 `renderClockLines()`/`restoreClockLines()`（多实例 live 集扫描，复用 stats 段的 `dataset.dshFull` 原文缓存 + 「当前文本既非缓存原文也非其压缩态即视为新数据」跟随逻辑；no-op 压缩清除缓存，未触碰行不带 bookkeeping）。SEL 表新增 `clockStart`/`clockEnd` 锚点（DSH 升级 hash 变更时单点更新）；`setupPhase2` 探针缺锚点 warn once、`teardownPhase2`/`syncPhase2` 恢复与跟随，模式与 stats bar 压缩完全一致。
+- **`tests/mobile-adapt.test.js`**：harness `document.querySelectorAll` 支持 `.p-xYUq_timeStart`/`.p-xYUq_timeEnd` live 集；新增 `registerClock()`/`getClockEls()` helper；新增 4 个测试——`compactMessageClock` 全形态映射（满行/跨分钟/零分钟/小数吞吐/散段/未知文案）、mobile 作用域压缩 + uninstall 恢复、外部 re-render 实时跟随、无统计行在 mobile 作用域不被触碰。
+
+#### Verification
+
+- `npm test`：**303/304**（19 suites，1 skipped，0 failed）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过；`lib/client.js` 已含 `compactMessageClock`/`TTFT`/`p-xYUq_timeStart` 片段。
+- `npm run pack:smoke`：通过（96 文件）。
+
+（来源：用户希望手机查看时消息底部统计行与底部统计栏一样压缩显示，避免挤出屏幕外；由主 Agent 直接完成。）
+
+### 本批次：手机底部统计栏数据更新后样式还原修复（2026-08-22）｜✅ 已同步
 
 #### Fixed
 
@@ -23,7 +39,7 @@
 
 （来源：用户反馈手机适配注入的底部统计栏首次显示紧凑，一旦数据更新就变回原来样式；根因定位 + 修复 + 回归由主 Agent 直接完成。）
 
-### 本批次：记住设备后同标签页刷新被踢回登录页修复（2026-08-22）｜⏳ 未同步
+### 本批次：记住设备后同标签页刷新被踢回登录页修复（2026-08-22）｜✅ 已同步
 
 #### Fixed
 
@@ -42,7 +58,7 @@
 
 （来源：用户反馈记住此设备后同标签页刷新被踢回输入令牌页；根因定位 + 修复 + 回归由主 Agent 直接完成。）
 
-### 本批次：二维码入口暂时禁用（2026-08-22）｜⏳ 未同步
+### 本批次：二维码入口暂时禁用（2026-08-22）｜✅ 已同步
 
 #### Changed
 
@@ -53,7 +69,7 @@
 
 （来源：用户要求禁用当前设置页与登录页二维码功能，并将其标记为将要实现。）
 
-### 本批次：TLS 证书引导、登录页扫码与令牌兼容修复（2026-08-21）｜⏳ 未同步
+### 本批次：TLS 证书引导、登录页扫码与令牌兼容修复（2026-08-21）｜✅ 已同步
 
 #### Changed
 
@@ -72,7 +88,7 @@
 
 （来源：用户要求改善自签 CA/自有证书引导、登录页品牌与扫码体验，以及反馈复制含 `+`、`/`、`=` 的访问令牌后显示错误。）
 
-### 本批次：修复记住此设备的注册响应判定（2026-08-21）｜⏳ 未同步
+### 本批次：修复记住此设备的注册响应判定（2026-08-21）｜✅ 已同步
 
 #### Changed
 
@@ -82,7 +98,7 @@
 
 （来源：用户反馈“记住此设备”在客户端 HTTP 连接中似乎不生效；根因是注册控制帧错误响应被外层 HTTP 200 掩盖。）
 
-### 本批次：开源准备（2026-08-21）｜⏳ 未同步
+### 本批次：开源准备（2026-08-21）｜✅ 已同步
 
 #### Added / Changed
 
@@ -92,7 +108,7 @@
 - **GitHub**：用户已预建公开空仓库 `OneCat2015/Remote-My-DSH`（描述「一个Deepseek Harness远程插件（AI Coding注意）」），本地代码首推待 archive/ 决定与提交授权。
 - **来源**：用户拍板开源方案——平台 GitHub、许可证 MIT、npm 立即发布（账号注册中）、README 中英双语且风格由用户深度定制（待定稿）。
 
-### 本批次：全仓改名 remote-my-dsh（2026-08-21）｜⏳ 未同步
+### 本批次：全仓改名 remote-my-dsh（2026-08-21）｜✅ 已同步
 
 #### Changed
 

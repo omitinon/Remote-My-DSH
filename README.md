@@ -85,7 +85,7 @@ remote-my-dsh enable          # 或 DSH 设置 → 远程访问 → 启用
 ## 访问流程
 
 1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。
-2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 为 JS 字节，默认存 sessionStorage）。
+2. 输入 token → 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 为 JS 字节，默认存 sessionStorage）。二维码登录入口已暂时禁用（待实现），当前为手动令牌登录。
 3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 **cookie presence gate** 明文反代。`crypto:on` 时该 cookie 只证明浏览器完成过登录并允许取公开资源，不是有效会话认证；有效数据面认证仍由 Ks/AEAD 完成（`crypto:off` 才以会话 cookie 作为数据面身份）。
 4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 与设备绑定材料持久化到 IndexedDB，浏览器重开先经 resume 握手恢复；主会话失效时仅完整 v3 设备记录可继续 device-proof refresh，多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。`mobileAdapt:auto` 会等待这条恢复链完成后再决定是否启用手机布局。
 
@@ -209,7 +209,7 @@ $ remote-my-dsh status
 ## 发布
 
 - **本地安装为主**：`npm pack` tarball + `dsh plugin --profile web add <tgz>`，或本地目录 / file: 依赖。
-- **npm publish**（需要时）：① 把 `package.json` 的 `name` 换成真实个人 scope（当前为占位 scope）② `npm run build` ③ 确认 `files` 白名单只含 `lib`（`README.md`/`LICENSE`/`package.json` 自动包含；`examples/` 等仓库内容不随包发布，供仓库内参考）④ `npm publish`。
+- **npm publish**（需要时）：`name` 已是 `remote-my-dsh`（裸名，2026-08-21 全仓改名后定型，MIT LICENSE 随包）——npm 账号注册后直接 `npm publish` ① `npm run build` ② 确认 `files` 白名单只含 `lib`（`README.md`/`LICENSE`/`package.json` 自动包含；`examples/` 等仓库内容不随包发布，供仓库内参考）③ `npm publish`。
 
 ## 性能基准
 

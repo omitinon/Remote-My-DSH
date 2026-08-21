@@ -303,92 +303,36 @@ test('hasGatewaySession reflects the sessionStorage Ks record', async () => {
   assert.equal(transport.hasGatewaySession(), false);
 });
 
-// --- refreshHandshake success path -------------------------------------------
-test('refreshHandshake derives the refresh session and verifies the conf frame', async () => {
+// --- refreshHandshake fail-closed path ---------------------------------------
+test('refreshHandshake rejects every naked-R caller before network I/O', async () => {
   const { transport } = await loadTransport();
-  const core = await import('../src/protocol/core.js');
-  const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const rBlob = makeRBlob(core, rid);
-  const { body, dirs, ksRefresh } = await makeRefreshResponse(core, rid, sessionId);
-
-  const fetchCalls = [];
-  const origFetch = async (input) => {
-    fetchCalls.push(String(input));
-    return new Response(JSON.stringify(body), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  };
-
-  const state = await transport.refreshHandshake(origFetch, rBlob);
-  assert.deepEqual(fetchCalls, ['/remote/refresh']);
-  assert.equal(state.sessionIdB64, core.b64(sessionId));
-  assert.ok(state.ksKey, 'Ks bytes present');
-  assert.deepEqual([...state.ksKey], [...ksRefresh]);
-  assert.deepEqual([...state.c2sKey], [...(await core.aeadKeyFromBytes(dirs.c2s))]);
-  assert.deepEqual([...state.s2cKey], [...(await core.aeadKeyFromBytes(dirs.s2c))]);
-  assert.equal(state.c2sSeq.next, 0);
-  assert.equal(state.s2cSeq.next, 1); // conf frame consumed s2c seq 0
-  assert.equal(state.remember, true);
-});
-
-test('refreshHandshake rejects an incomplete response', async () => {
-  const { transport } = await loadTransport();
-  const core = await import('../src/protocol/core.js');
-  const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const origFetch = async () =>
-    new Response(JSON.stringify({ ok: true, cryptoOff: false, sessionId: 'x' }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
-  await assert.rejects(transport.refreshHandshake(origFetch, makeRBlob(core, rid)), /incomplete/);
+  let calls = 0;
+  const origFetch = async () => { calls++; return new Response(null, { status: 200 }); };
+  await assert.rejects(transport.refreshHandshake(origFetch, 'opaque-r'), /device-proof-required/);
+  assert.equal(calls, 0, 'legacy R must not reach HTTP');
 });
 
 // --- restoreSession three-tier chain ------------------------------------------
-test('IDB record with only an R credential (no ks) refreshes into a session', async () => {
+test('IDB record with only an R credential (no ks) fails closed without HTTP', async () => {
   const core = await import('../src/protocol/core.js');
   const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
-  const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
   const rBlob = makeRBlob(core, rid);
-  const { body } = await makeRefreshResponse(core, rid, sessionId);
-  // crypto:off remember record shape: no ks → tier ② (resume) is skipped and
-  // the chain lands directly on tier ③ (refresh).
-  const { context, transport, idbOps, getStore } = await loadTransport({
+  const { context, transport, getStore } = await loadTransport({
     v: 2,
     sessionId: null,
     remember: true,
     r: rBlob,
   });
   const calls = [];
-  context.fetch = async (input) => {
-    calls.push(String(input));
-    if (String(input).includes('/remote/refresh')) {
-      return new Response(JSON.stringify(body), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-    return new Response(null, { status: 204 });
-  };
+  context.fetch = async (input) => { calls.push(String(input)); return new Response(null, { status: 204 }); };
   const replaced = [];
   context.location.replace = (url) => { replaced.push(url); };
-
   transport.installDataPlaneWrapper();
   await new Promise((resolve) => setTimeout(resolve, 50));
-
-  assert.ok(calls.includes('/remote/refresh'), 'refresh handshake must be attempted');
-  assert.ok(!calls.some((u) => u.includes('/remote/resume')), 'no resume without a ks record');
-  assert.deepEqual(replaced, [], 'refresh success must not route to /login');
-  // A restored session installs the wrapped transport (__dshRemoteLogout is
-  // only set by finalize(state)).
-  assert.equal(typeof context.__dshRemoteLogout, 'function', 'data plane must be wrapped after refresh');
-  // The refreshed session was written back, keeping r.
-  assert.ok(idbOps.put >= 1, 'refreshed record must be persisted');
-  const stored = getStore();
-  assert.equal(stored.sessionId, core.b64(sessionId));
-  assert.equal(stored.r, rBlob, 'r must be preserved after a successful refresh');
-  assert.equal(stored.remember, true);
+  assert.deepEqual(calls, [], 'R-only records must not issue a legacy refresh request');
+  assert.deepEqual(replaced, ['/login']);
+  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.equal(getStore(), null, 'deprecated R-only record is cleared');
 });
 
 test('C4: resume 401 on a crypto:on v2 record (ks + r, no device fields) refuses the bare R and routes to /login', async () => {
@@ -540,7 +484,7 @@ test('sessionStorage access exception is not corruption: IDB resume still recove
   assert.ok(challenges.size >= 1, 'a resume challenge must have been issued');
 });
 
-test('crypto:off record (no ks): a legacy refresh 401 clears the record and routes to /login', async () => {
+test('crypto:off record (no ks): naked R is cleared and routes to /login without HTTP', async () => {
   const core = await import('../src/protocol/core.js');
   const rid = globalThis.crypto.getRandomValues(new Uint8Array(32));
   const rBlob = makeRBlob(core, rid);
@@ -551,18 +495,14 @@ test('crypto:off record (no ks): a legacy refresh 401 clears the record and rout
     r: rBlob,
   });
   const calls = [];
-  context.fetch = async (input) => {
-    calls.push(String(input));
-    if (String(input).includes('/remote/refresh')) return new Response('{"ok":false,"error":"rotated"}', { status: 401 });
-    return new Response(null, { status: 204 });
-  };
+  context.fetch = async (input) => { calls.push(String(input)); return new Response(null, { status: 204 }); };
   const replaced = [];
   context.location.replace = (url) => { replaced.push(url); };
 
   transport.installDataPlaneWrapper();
   await new Promise((resolve) => setTimeout(resolve, 50));
 
-  assert.ok(calls.includes('/remote/refresh'), 'a crypto:off R record refreshes via the legacy path');
+  assert.equal(calls.length, 0, 'a crypto:off naked R record must not reach HTTP');
   assert.ok(replaced.includes('/login'), 'a rejected refresh must route to /login (fail closed)');
   assert.equal(getStore(), null, 'the record — R included — must be cleared after a rejected refresh');
   assert.ok(idbOps.delete >= 1, 'idbClear must run');

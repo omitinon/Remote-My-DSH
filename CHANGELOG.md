@@ -2,6 +2,27 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### HTTP 被动中间人加固 P0/P1 收口（2026-08-21）｜✅ 已同步
+
+#### Changed
+
+- **`src/auth/login.ts` / `src/auth/device-registry.ts`**：完成恢复凭据安全边界收口。普通裸 `{r}` refresh 永久拒绝，不再单凭 HTTP 明文 R 铸造 session；DeviceRegistry 的旧 rid 消费、轮换和 tombstone 状态采用原子事务语义，旧 R 永久失效，新 R 明确为未消费/未撤销并持久化。
+- **登录与 device-proof response envelope**：remember 登录和 device-proof refresh 的 R 不再作为普通 JSON 字段返回，统一仅放入加密 `refreshEnvelope` 密文；`crypto:off + remember` 明确拒绝，不创建 pending 设备/R 记录。未引入 token、proof、私钥、完整 R 或测试凭据到文档。
+- **`src/client/session-state.ts` / 客户端恢复链**：恢复逻辑改为仅依赖 resume challenge/proof 或 device-proof；删除/拒绝旧的裸 `{r}`、匿名 AEAD refresh 和 crypto:off R-only 恢复语义，保持失败时 fail-closed，不静默清除仍可能有效的材料。
+- **`src/auth/resume-challenge.ts`**：resume challenge 按 challenge 独立保存，保留 session/tab 绑定、一次性消费、TTL 和容量约束；同一 main session 的多 tab 可并发各自完成 resume，重放、错误 tabNonce 和过期 challenge 仍拒绝。
+- **`src/server/listener.ts` / `src/config.ts`（listener/config transaction）**：`host` 与 `allowInsecureRemote` 热更新纳入候选 listener 绑定、安全 guard、状态提交和失败 rollback 事务；实际绑定地址用于明文门控，失败时恢复旧 listener/config，显式明文降级仍由 `allowInsecureRemote` 控制。
+- **`tests/integration/` 及相关回归测试**：补齐 R 不出普通 HTTP、旧/新 R 重放、device-proof response envelope、并发 refresh、crypto:off remember、allow 热修改、host 重绑、guard rollback、多 tab resume，以及真实非回环 HTTP login + 应用层 AEAD `/api/rpc`、显式明文降级和回归覆盖。HTTP 整体访问目标不变：HTTP 入口仍可用，非 loopback `crypto:auto/on` 走应用层 AEAD，loopback `crypto:off` 保留，非 loopback `crypto:off` 默认拒绝，显式 `allowInsecureRemote` 才允许降级。
+
+#### Verification
+
+- `npm test`：**294/295**（19 suites, 1 skipped, 0 failed）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过，打包内容 **94 files**。
+- 真实集成目标 **22/22**、完整 integration **53/53** 通过。真实浏览器、实际部署拓扑和抓包验证未在本批次执行，依赖用户后续现场验证；这是未执行事项，不构成本批次失败。
+
+（来源：HTTP 被动中间人加固 P0/P1 收口，源码与自动化验收已由主 Agent 完成；本批次仅更新 `REMOTE_PASSIVE_MITM_PLAN.md` 与本记录。）
+
 ### 本批次：并发安全 + 条件终止总审查（P0/P1 修复）｜✅ 已同步
 
 #### Changed

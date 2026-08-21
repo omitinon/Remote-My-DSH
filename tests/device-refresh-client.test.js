@@ -103,7 +103,7 @@ describe('client device-proof refresh vs real gateway', () => {
       const raw = core.unb64(blob);
       const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
       const fpHex = await store.verifyFileFingerprint();
-      const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+      const deviceId = core.b64(core.randomBytes(32));
       devices.registerDevice({ deviceId, devicePubB64: '', ridHex, fpHex, expiresAt: parseRefreshExp(cfg.refresh, Date.now()) });
       const devicePubB64 = core.b64(devPair.publicKey);
       // The register-device control frame requires a rid-possession proof
@@ -136,7 +136,7 @@ describe('client device-proof refresh vs real gateway', () => {
         v: 3,
         sessionId: null,
         remember: true,
-        r: blob,
+        ridHex,
         deviceId,
         devicePriv: core.b64(devPair.privateKey),
         devicePub: devicePubB64,
@@ -156,9 +156,9 @@ describe('client device-proof refresh vs real gateway', () => {
 
       // Assertions.
       assert.ok(state.sessionIdB64 && state.ksKey, 'a fresh session + Ks are derived');
-      assert.ok(state.newR && state.newR !== blob, 'the server rotated the R');
+      assert.ok(state.newRidHex && state.newRidHex !== ridHex, 'the server rotated the R');
       // The rotated R is bound to the SAME device (registry points at it).
-      const newRidHex = Buffer.from(core.unb64(state.newR).subarray(0, 32)).toString('hex');
+      const newRidHex = state.newRidHex;
       const dev = devices.lookupDevice(deviceId);
       assert.ok(dev && dev.ridHex === newRidHex, 'registry rotated to the new rid');
       // The R blob (or its bare rid share of the request) never appeared on the wire.

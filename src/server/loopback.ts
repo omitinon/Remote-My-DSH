@@ -18,11 +18,16 @@
  */
 export function isLoopbackHost(host: string): boolean {
   if (typeof host !== 'string' || host.length === 0) return false;
+  const isLoopbackIpv4 = (value: string): boolean => {
+    const octets = value.split('.');
+    if (octets.length !== 4 || octets[0] !== '127') return false;
+    return octets.every((octet) => /^\d{1,3}$/.test(octet) && Number(octet) >= 0 && Number(octet) <= 255);
+  };
   // IPv4-mapped IPv6 loopback, e.g. ::ffff:127.0.0.1 (lower-case like
   // node's address() output for a 127.0.0.1-bound dual-stack socket).
   const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
-  if (mapped) return isLoopbackHost(mapped[1]);
-  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+  if (mapped) return isLoopbackIpv4(mapped[1]);
+  if (isLoopbackIpv4(host)) return true;
   if (host === '::1') return true;
   if (host.toLowerCase() === 'localhost') return true;
   return false;

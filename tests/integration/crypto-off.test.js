@@ -6,7 +6,9 @@
 // BUILT plugin (../../lib/index.js) exactly as a DSH host would load it.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { httpRequest, bootEnv, login, sessionFromLogin } from './helpers.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { httpRequest, httpJson, bootEnv, login, sessionFromLogin } from './helpers.js';
 
 // ===========================================================================
 // §9 组5: crypto:'off' 会话
@@ -24,6 +26,23 @@ describe('crypto:off 会话 (PLAN §9 组5)', () => {
 
   after(async () => {
     await env.close();
+  });
+
+  test('crypto:off remember=true returns remember-requires-crypto without pending slot/R', async () => {
+    const before = fs.existsSync(path.join(env.home, 'profiles', 'web', 'remote-refresh-registry.json'))
+      ? fs.readFileSync(path.join(env.home, 'profiles', 'web', 'remote-refresh-registry.json'), 'utf8')
+      : null;
+    const lg = await login(gw, env.token, true);
+    assert.equal(lg.res.status, 400);
+    assert.equal(lg.res.json.ok, false);
+    assert.equal(lg.res.json.error, 'remember-requires-crypto');
+    assert.equal(Object.hasOwn(lg.res.json, 'r'), false);
+    assert.equal(Object.hasOwn(lg.res.json, 'refreshEnvelope'), false);
+    const registry = path.join(env.home, 'profiles', 'web', 'remote-refresh-registry.json');
+    assert.equal(fs.existsSync(registry), before !== null, 'remember rejection does not create a registry file');
+    if (before !== null) assert.equal(fs.readFileSync(registry, 'utf8'), before);
+    const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+    assert.equal(state.json.activeSessions, 0, 'remember rejection creates no session');
   });
 
   test('crypto:off login issues an HttpOnly session cookie (no conf frame)', async () => {

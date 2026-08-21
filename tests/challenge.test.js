@@ -206,35 +206,65 @@ test('resume challenge: binds sessionId + tabNonce and is one-shot', () => {
   assert.equal(t.verifyResumeChallenge(sid, tn, core.b64(challenge)), null);
 });
 
-test('resume challenge: wrong tabNonce, wrong challenge string, unknown session all fail and consume', () => {
+test('resume challenge: wrong tabNonce does not consume another tab entry', () => {
   const t = new ResumeChallengeTable(8);
   const sid = core.b64(core.randomSessionId());
   const tn = tabNonce();
   const { challenge } = t.createResumeChallenge(sid, tn);
-  // different tabNonce -> binding mismatch (still consumed).
+  // A different tabNonce addresses a different slot and cannot consume this one.
   assert.equal(t.verifyResumeChallenge(sid, tabNonce(), core.b64(challenge)), null);
-  assert.equal(t.size, 0, 'binding mismatch consumes the entry');
-  // unknown sessionId.
+  assert.equal(t.size, 1, 'another tab cannot consume this entry');
+  assert.ok(t.verifyResumeChallenge(sid, tn, core.b64(challenge)) !== null);
+  assert.equal(t.size, 0, 'the matching tab consumes its entry');
+  // Unknown sessionId.
   assert.equal(t.verifyResumeChallenge(core.b64(core.randomSessionId()), tn, core.b64(challenge)), null);
-  // wrong challenge base64 string (length-mismatched).
+  // Wrong challenge string still consumes the matching tab entry.
   const t2 = new ResumeChallengeTable(8);
   const sid2 = core.b64(core.randomSessionId());
   t2.createResumeChallenge(sid2, tn);
   assert.equal(t2.verifyResumeChallenge(sid2, tn, 'AAAA'), null);
+  assert.equal(t2.size, 0, 'a failed verification consumes its matching entry');
 });
 
-test('resume challenge: a new challenge for the same session replaces the old one', () => {
+test('resume challenge: a new challenge for the same session and tab replaces the old one', () => {
   const t = new ResumeChallengeTable(8);
   const sid = core.b64(core.randomSessionId());
   const tn = tabNonce();
   const first = t.createResumeChallenge(sid, tn);
   const second = t.createResumeChallenge(sid, tn);
-  assert.equal(t.size, 1, 'one outstanding challenge per session');
+  assert.equal(t.size, 1, 'one outstanding challenge per session and tab');
   // The old challenge is gone — verifying the NEW challenge succeeds, and the
   // old challenge string is simply unknown (already replaced).
   assert.ok(t.verifyResumeChallenge(sid, tn, core.b64(second.challenge)) !== null, 'newest challenge verifies');
   assert.equal(t.size, 0, 'verify consumes the entry');
   assert.equal(t.verifyResumeChallenge(sid, tn, core.b64(first.challenge)), null, 'old challenge is dead after replacement');
+});
+
+test('resume challenge: two tabs can hold challenges for one session concurrently', () => {
+  const t = new ResumeChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tabA = tabNonce();
+  const tabB = tabNonce();
+  const a = t.createResumeChallenge(sid, tabA);
+  const b = t.createResumeChallenge(sid, tabB);
+  assert.equal(t.size, 2, 'different tabs have independent entries');
+  assert.ok(t.verifyResumeChallenge(sid, tabA, core.b64(a.challenge)) !== null);
+  assert.equal(t.size, 1, 'consuming tab A leaves tab B pending');
+  assert.ok(t.verifyResumeChallenge(sid, tabB, core.b64(b.challenge)) !== null);
+  assert.equal(t.size, 0);
+});
+
+test('resume challenge: a failed tab verification does not consume another tab', () => {
+  const t = new ResumeChallengeTable(8);
+  const sid = core.b64(core.randomSessionId());
+  const tabA = tabNonce();
+  const tabB = tabNonce();
+  const a = t.createResumeChallenge(sid, tabA);
+  const b = t.createResumeChallenge(sid, tabB);
+  assert.equal(t.verifyResumeChallenge(sid, tabA, 'AAAA'), null, 'tab A challenge is consumed on failure');
+  assert.equal(t.size, 1);
+  assert.ok(t.verifyResumeChallenge(sid, tabB, core.b64(b.challenge)) !== null, 'tab B remains usable');
+  assert.equal(t.verifyResumeChallenge(sid, tabA, core.b64(a.challenge)), null, 'tab A cannot replay');
 });
 
 test('resume challenge: independent of the login ChallengeTable (no cross-consumption)', async () => {

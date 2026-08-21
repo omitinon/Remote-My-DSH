@@ -8,10 +8,10 @@
 // with the dsh_remote_session cookie.
 import type { IncomingMessage } from 'node:http';
 import * as core from '../protocol/core.js';
-import { DIR_S2C, NONCE_LEN, CONTROL_PATH_REGISTER_DEVICE } from '../protocol/core.js';
+import { DIR_S2C, NONCE_LEN } from '../protocol/core.js';
 import type { GatewayConfig } from '../config.js';
 import type { VerifierStore } from './verifier.js';
-import { recoverK, issueRefresh, verifyRefresh, refreshExpMs } from './verifier.js';
+import { recoverK, issueRefresh, refreshExpMs } from './verifier.js';
 import type { ChallengeTable } from './challenge.js';
 import type { ResumeChallengeTable } from './resume-challenge.js';
 import type { DeviceChallengeTable } from './device-challenge.js';
@@ -29,11 +29,6 @@ const DEVICE_ID_LEN = 32;
  * 2h so a closed-and-reopened browser skips re-login without carrying the
  * data-plane identity past the R TTL. Applied uniformly to login/resume/refresh. */
 const COOKIE_PERSIST_S = 2 * 60 * 60;
-/** Cap for the 'once' consumed-rid set; the oldest entries are evicted first
- * so a refresh flood can never grow the in-memory set unboundedly. The
- * on-disk registry (device-registry.ts) is the durable single-use authority;
- * this bounded set only mirrors it for the config's 'once' policy. */
-const CONSUMED_ONCE_MAX = 4096;
 /** Resume proof op-domain constant (REMOTE_PASSIVE_MITM_PLAN §6.2): the
  * plaintext must carry the exact string 'resume' so a recorded login-proof or
  * a future device/refresh proof can never be replayed as a resume proof. */
@@ -48,6 +43,9 @@ const REFRESH_OP = 'refresh';
  * separated from every other proof op so a recorded login/resume/device proof
  * can never open the register-device slot. */
 const RID_PROOF_OP = 'rid-proof';
+const REFRESH_ENVELOPE_OP = 'refresh-envelope';
+const DEVICE_PROOF_RESPONSE_OP = 'device-proof-response';
+const DEVICE_PROOF_REQUIRED = 'device-proof-required';
 
 export interface LoginResponse {
   status: number;
@@ -81,12 +79,8 @@ export class LoginHandler {
   private cfg: GatewayConfig;
   private crypto: boolean;
   private inFlight = 0;
-  /** Consumed single-use refresh rids (ridHex -> ts), only consulted when
-   * cfg.refresh === 'once'. Bounded; the oldest entries are dropped at the cap
-   * (a restart clears it — the on-disk DeviceRegistry is the durable single-
-   * use authority; this set is a fast-path mirror for the config's 'once'
-   * policy that also survives the registry's prune window). */
-  private consumedOnce = new Map<string, number>();
+  /** Same device/rid refresh requests share one rotation promise. */
+  private refreshFlights = new Map<string, Promise<LoginResponse>>();
 
   constructor(opts: LoginHandlerOptions) {
     this.verifier = opts.verifier;
@@ -99,21 +93,6 @@ export class LoginHandler {
     this.audit = opts.audit;
     this.cfg = opts.cfg;
     this.crypto = opts.crypto;
-  }
-
-  /** Mark a rid consumed (refresh 'once') with a bounded, oldest-first eviction.
-   * The durable single-use record is written to the on-disk DeviceRegistry
-   * (survives a gateway restart); the in-memory set is a fast-path mirror. */
-  private markConsumed(ridHex: string): void {
-    this.consumedOnce.set(ridHex, Date.now());
-    this.devices.consumeRid(ridHex);
-    if (this.consumedOnce.size > CONSUMED_ONCE_MAX) {
-      // Map iteration order is insertion order — evict the oldest entries first.
-      for (const key of this.consumedOnce.keys()) {
-        this.consumedOnce.delete(key);
-        if (this.consumedOnce.size <= CONSUMED_ONCE_MAX) break;
-      }
-    }
   }
 
   /** GET /remote/login-params — salt + one-time challenge + server ECDH pub. */
@@ -227,6 +206,14 @@ export class LoginHandler {
       }
       const clientPub = plain.subarray(challenge.length);
 
+      // crypto:off has no authenticated carrier for a remembered R. Refuse
+      // before creating a session, issuing R, or creating a pending registry
+      // slot; never fall back to a bare HTTP refresh credential.
+      if (!this.crypto && remember) {
+        this.audit.audit('warn', 'login-fail', { reason: 'remember-requires-crypto', ip });
+        return { status: 400, json: { ok: false, error: 'remember-requires-crypto' } };
+      }
+
       // Success: ECDHE shared secret -> Ks, fresh session, fresh sessionId.
       const ss = await core.ecdhSecret(entry.privateKey, clientPub);
       const sessionSalt = core.randomBytes(SESSION_SALT_LEN);
@@ -239,42 +226,46 @@ export class LoginHandler {
       this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
       const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
 
-      // remember=true: mint a refresh credential R, returned in the login body
-      // for the client to persist. R works across a gateway restart / session
-      // expiry (it is minted from the verifier fingerprint + pepper, not the
-      // in-memory session), so it is independent of the crypto mode.
-      //
-      // Device binding (REMOTE_PASSIVE_MITM_PLAN §5.1): a remember login mints
-      // a deviceId and registers the device against the fresh R. The device
-      // PUBLIC key is NOT supplied on this anonymous exchange — it is registered
-      // afterwards through the already-authenticated AEAD control layer (the
-      // client sends a /remote/register-device control frame under its Ks), so
-      // an anonymous HTTP caller can never bind an arbitrary device key. Until
-      // the public key arrives the registry slot holds an empty pub, which
-      // means "this R is not yet device-bound": a refresh with such an R
-      // returns R_NO_DEVICE (the client upgrades through the AEAD control layer
-      // or re-registers). The login response carries deviceId so the client can
-      // persist it (IndexedDB) and send the registration control frame.
+      // remember=true mints a device-bound R, but ordinary HTTP JSON never
+      // carries the R. The client decrypts `refreshEnvelope` after deriving the
+      // login ECDH secret, then continues the authenticated register-device
+      // control flow. crypto:off + remember was rejected above because it has no
+      // authenticated carrier for this envelope.
       const r = remember ? await issueRefresh(this.verifier, this.cfg.refresh) : null;
-      let deviceId = null;
-      let devicePub = null;
+      let deviceId: string | null = null;
+      let refreshEnvelope: string | null = null;
+      let ridHex: string | null = null;
       if (remember && r) {
         deviceId = core.b64(core.randomBytes(DEVICE_ID_LEN));
-        const ridHex = Buffer.from(core.unb64(r).subarray(0, 32)).toString('hex');
+        ridHex = Buffer.from(core.unb64(r).subarray(0, 32)).toString('hex');
         const expMs = refreshExpMs(this.cfg.refresh, Date.now());
         const fpHex = await this.verifier.verifyFileFingerprint();
         this.devices.registerDevice({ deviceId, devicePubB64: '', ridHex, fpHex, expiresAt: expMs });
+        // The envelope is bound to this login's freshly derived Ks, not merely
+        // to the raw ECDH secret. A party that can replay login ECDH material
+        // still cannot open the remembered credential without the complete
+        // login key derivation (k + ss + sessionSalt).
+        const envelopeKey = await core.aeadKeyFromBytes(await core.deriveRefreshEnvelopeKey(ks, sessionSalt));
+        const envelopeNonce = core.randomBytes(NONCE_LEN);
+        const envelopePlain = core.encodeRefreshEnvelopePlain({
+          op: REFRESH_ENVELOPE_OP,
+          version: core.PROTOCOL_VERSION,
+          deviceId,
+          sessionId: core.b64(sessionId),
+          challenge: core.b64(challenge),
+          ridHex,
+          refresh: r,
+        });
+        const envelopeCiphertext = await core.aeadEncrypt(envelopeKey, envelopeNonce, envelopePlain);
+        const envelope = new Uint8Array(envelopeNonce.length + envelopeCiphertext.length);
+        envelope.set(envelopeNonce, 0);
+        envelope.set(envelopeCiphertext, envelopeNonce.length);
+        refreshEnvelope = core.b64(envelope);
         this.audit.audit('info', 'device-register', { deviceId, ridHex, phase: 'login-pending-pub' });
       }
 
       if (!this.crypto) {
-        // crypto:off — the cookie is the data-plane identity; R still enables
-        // cross-cookie-expiry auto-login.
-        return {
-          status: 200,
-          json: { ok: true, cryptoOff: true, ...(r ? { r, devicePub: '', ...(deviceId ? { deviceId } : {}) } : {}) },
-          setCookie,
-        };
+        return { status: 200, json: { ok: true, cryptoOff: true }, setCookie };
       }
 
       // v7 key confirmation: the first Ks_s2c frame (seq=0) travels in this
@@ -293,7 +284,7 @@ export class LoginHandler {
           salt: core.b64(sessionSalt),
           ttlMs: session.expiresAt - Date.now(),
           frame: core.b64(frame),
-          ...(r ? { r, devicePub: '', ...(deviceId ? { deviceId } : {}) } : {}),
+          ...(refreshEnvelope && deviceId ? { refreshEnvelope, deviceId } : {}),
         },
         setCookie,
       };
@@ -482,153 +473,59 @@ export class LoginHandler {
     };
   }
 
-  /** POST /remote/refresh (anonymous, device-proof only) — REMOTE_PASSIVE_MITM_PLAN
-   * §2.2/§5.
+  /** POST /remote/refresh — device-proof only (REMOTE_PASSIVE_MITM_PLAN §2.2/§5).
    *
-   * Two entry shapes, one refresh path:
+   * Any request containing `r` is rejected immediately with
+   * `device-proof-required`, before verifier, registry, or session access. The
+   * only accepted shapes are phase one `{ deviceId }` and phase two
+   * `{ deviceId, challenge, nonce, proof }`. Phase one returns a one-shot
+   * challenge plus server ephemeral ECDH public key; phase two proves possession
+   * of the stored device private key under Kp_device and binds the proof to the
+   * registry's current ridHex. The complete R never appears in HTTP JSON.
    *
-   *  ① Anonymous `{ r }` (LEGACY COMPAT ONLY): the bare R blob in a plaintext
-   *     HTTP body. After this batch every freshly-issued R is device-bound, so
-   *     this path only ever succeeds for R issued BEFORE the upgrade whose
-   *     registry slot already holds a device public key (an upgrade-over
-   *     old-session scenario). An R with no device binding (old format, or a
-   *     freshly minted R whose device pub hasn't been registered yet) returns
-   *     401 `R_NO_DEVICE` so the client upgrades through the device-proof
-   *     flow or re-logs in — never silently accepting a replayable bare R.
+   * Success atomically rotates the old rid into a durable consumed tombstone,
+   * installs a fresh unconsumed rid, and returns the new R only inside the
+   * response envelope. Concurrent submissions for the same device/current rid
+   * share one in-flight result, so one challenge cannot mint multiple sessions.
+   * The former AEAD control-layer refresh is intentionally not accepted.
    *
-   *  ③ Device-proof refresh (无 Ks 时, deviceId + challenge + nonce + proof):
-   *     phase one POSTs { deviceId } and gets a one-shot challenge + a one-shot
-   *     server ephemeral ECDH public key; phase two submits
-   *     { deviceId, challenge, nonce, proof } where proof is AEAD under
-   *     Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
-   *     over the canonical device-proof plaintext. The device's stored PUBLIC
-   *     key verifies the proof; the full R is never sent over HTTP.
-   *
-   * The AEAD control-layer refresh (②, Kp_refresh over a bare recorded R) has
-   * been REMOVED: its rid rode in the R prefix in plaintext, so a recorded
-   * anonymous { deviceId, r, nonce, refreshProof } could mint a session with no
-   * device private key. The control-layer refresh is superseded by ③, which
-   * proves device possession (REMOTE_PASSIVE_MITM_PLAN §5.4 审查修复). The
-   * /remote/register-device control path (CONTROL_PATH_REGISTER_DEVICE) remains.
-   *
-   * Success always rotates the old R: consumeRid(旧rid) persisted → mint a
-   * fresh rid/R → re-register the same deviceId/pub against the new rid → the
-   * new R is returned (③ ALSO mints a fresh R returned in the response body so
-   * a bare-old-R session upgrades to a device-bound R without another round-trip).
-   *
-   * Error semantics (REMOTE_PASSIVE_MITM_PLAN §6.3 + §5.4):
-   *   - no device binding / old format R        -> 401 R_NO_DEVICE
-   *   - verifier absent                          -> 401 no-verifier
-   *   - R tampered / bad length                 -> 401 bad-refresh
-   *   - R expired                                -> 401 expired
-   *   - R fingerprint mismatch (token rotated)  -> 401 rotated
-   *   - R already consumed / revoked            -> 401 consumed
-   *   - unknown / revoked deviceId               -> 401 no-device
-   *   - challenge missing / expired / replayed  -> 401 no-challenge
-   *   - proof MAC / canonical mismatch          -> 401 bad-proof
-   *   - rate limited                            -> 429 rate-limited
-   *   - bad request shape                       -> 400 bad-request
-   *
-   * Rate-limited like before, keyed on the rid hex (or deviceId for the
-   * device-proof path): a refresh flood is bound to one credential. Failures
-   * back off (exp. doubling); a success resets the key. cfg.refresh === 'once'
-   * enforces single-use via the persisted registry + the in-memory mirror. */
+   * Errors: no device / missing binding -> 401; consumed or stale challenge ->
+   * 401; bad proof -> 401; rate limited -> 429; malformed shape -> 400. */
   async handleRefresh(req: IncomingMessage, body: string): Promise<LoginResponse> {
     let parsed: Record<string, unknown>;
     try {
-      parsed = JSON.parse(body) as Record<string, unknown>;
+      const value: unknown = JSON.parse(body);
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return { status: 400, json: { ok: false, error: 'bad-request' } };
+      }
+      parsed = value as Record<string, unknown>;
     } catch {
       return { status: 400, json: { ok: false, error: 'bad-request' } };
+    }
+    // A refresh credential is never accepted in an ordinary HTTP body. This
+    // check deliberately precedes verifier.load(), registry lookup and all
+    // session minting so a recorded `{ r }` cannot even enter the old path.
+    if (Object.prototype.hasOwnProperty.call(parsed, 'r')) {
+      this.audit.audit('warn', 'refresh', { reason: DEVICE_PROOF_REQUIRED, ip: clientIp(req) });
+      return { status: 401, json: { ok: false, error: DEVICE_PROOF_REQUIRED } };
+    }
+    if (!this.crypto) {
+      return { status: 401, json: { ok: false, error: 'remember-requires-crypto' } };
     }
     if (!(await this.verifier.load())) {
       return { status: 401, json: { ok: false, error: 'no-verifier' } };
     }
 
-    // Dispatch on the request shape:
-    //   - { deviceId, proof, nonce, challenge }  -> device-proof refresh (③)
-    //   - { r }                                  -> legacy anonymous R (①)
-    //   - { deviceId } only                      -> device-proof phase one
-    if (typeof parsed.deviceId === 'string' && parsed.deviceId) {
-      if (typeof parsed.proof === 'string' && parsed.proof) {
-        return this.handleDeviceProofRefresh(req, parsed);
-      }
-      // Phase one of the device-proof flow (challenge request).
-      return this.handleDeviceChallenge(req, parsed);
-    }
-
-    const r = typeof parsed.r === 'string' ? parsed.r : '';
-    if (!r) {
+    // Dispatch only on the device-proof flow:
+    //   - { deviceId, proof, nonce, challenge } -> proof submission
+    //   - { deviceId }                           -> challenge request
+    if (typeof parsed.deviceId !== 'string' || !parsed.deviceId) {
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
-    return this.handleLegacyRRefresh(req, r);
-  }
-
-  /** ① Legacy anonymous `{ r }` refresh — kept ONLY so R issued before the
-   * upgrade but already device-bound can still refresh. Any R without a device
-   * binding returns 401 R_NO_DEVICE. */
-  private async handleLegacyRRefresh(req: IncomingMessage, r: string): Promise<LoginResponse> {
-    // The verifier (and its pepper) is the R authority; a missing verifier
-    // means the token was disabled/rotated away — refuse rather than mint.
-    if (!(await this.verifier.load())) {
-      return { status: 401, json: { ok: false, error: 'no-verifier' } };
+    if (typeof parsed.proof === 'string' && parsed.proof) {
+      return this.handleDeviceProofRefresh(req, parsed);
     }
-    // Rate-limit key = refresh:<ridHex>, bound to one credential. The rid
-    // prefix is extracted from the blob up front so a structurally
-    // valid-but-forged R still backs off; an unparseable blob carries no rid
-    // and is dropped with 401 only.
-    let key: string | null = null;
-    let ridHex = '';
-    try {
-      const raw = core.unb64(r);
-      if (raw.length >= 32) {
-        ridHex = Buffer.from(raw.slice(0, 32)).toString('hex');
-        key = `refresh:${ridHex}`;
-      }
-    } catch {
-      // unparseable base64 -> 401 below, no backoff key
-    }
-    const verified = await verifyRefresh(this.verifier, r);
-    if (!verified.ok) {
-      if (key) this.limiter.recordFailure(key);
-      this.audit.audit('warn', 'refresh', { reason: verified.reason, ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: verified.reason } };
-    }
-    const rid = verified.rid;
-    if (!ridHex) ridHex = Buffer.from(rid).toString('hex');
-    const rateKey = key ?? `refresh:${ridHex}`;
-    const backoff = this.limiter.check(rateKey);
-    if (backoff > 0) {
-      this.audit.audit('warn', 'ratelimit', { reason: 'refresh', ip: clientIp(req), retryAfterMs: backoff });
-      return { status: 429, json: { ok: false, error: 'rate-limited', retryAfterMs: backoff } };
-    }
-    // Single-use mode: a consumed rid is refused (and marked again — a replay
-    // of a consumed rid stays consumed, never rolls the backoff backwards).
-    if (this.cfg.refresh === 'once' && this.consumedOnce.has(ridHex)) {
-      this.limiter.recordFailure(rateKey);
-      this.audit.audit('warn', 'refresh', { reason: 'consumed', ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: 'consumed' } };
-    }
-    // Device binding gate (REMOTE_PASSIVE_MITM_PLAN §5.4 + 审查修复 F1): an R
-    // that is not device-bound must not refresh through the anonymous plaintext
-    // path — the whole point of this batch is that a bare recorded R cannot
-    // mint a session. `!rec.devicePubB64` covers the freshly-minted pending
-    // slot (empty pub) whose device pub was never registered: a bare `{ r }`
-    // replay of such an R would otherwise bypass the device-binding gate and
-    // mint a session (REMOTE_PASSIVE_MITM_PLAN §5.1 — login registers an empty
-    // pub pending slot before the authenticated control layer binds the key).
-    // The client upgrades through the device-proof flow (无 Ks) instead.
-    const rec = this.devices.lookupByRid(ridHex);
-    if (!rec || rec.revoked || !rec.devicePubB64) {
-      this.limiter.recordFailure(rateKey);
-      this.audit.audit('warn', 'refresh', { reason: 'R_NO_DEVICE', ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: 'R_NO_DEVICE' } };
-    }
-    if (rec.consumedAt !== null) {
-      this.limiter.recordFailure(rateKey);
-      this.audit.audit('warn', 'refresh', { reason: 'consumed', ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: 'consumed' } };
-    }
-    return this.mintRefreshSession(req, rateKey, rid, rec.deviceId, rec);
+    return this.handleDeviceChallenge(req, parsed);
   }
 
   /** Phase one of the device-proof refresh: mint a one-shot challenge + a
@@ -658,7 +555,7 @@ export class LoginHandler {
       this.audit.audit('warn', 'ratelimit', { reason: 'refresh', deviceId, ip: clientIp(req), retryAfterMs: backoff });
       return { status: 429, json: { ok: false, error: 'rate-limited', retryAfterMs: backoff } };
     }
-    const { challenge, serverEphemeralPub } = await this.deviceChallenges.createDeviceChallenge(deviceId);
+    const { challenge, serverEphemeralPub } = await this.deviceChallenges.createDeviceChallenge(deviceId, rec.ridHex);
     this.audit.audit('info', 'refresh', { deviceId, phase: 'device-challenge', ip: clientIp(req) });
     return {
       status: 200,
@@ -678,6 +575,32 @@ export class LoginHandler {
    * client upgrades to a device-bound credential. */
   private async handleDeviceProofRefresh(req: IncomingMessage, parsed: Record<string, unknown>): Promise<LoginResponse> {
     const deviceId = String(parsed.deviceId);
+    const current = this.devices.lookupDevice(deviceId);
+    if (current) {
+      // Install the flight before any await/challenge consumption. Identical
+      // concurrent submissions for one device/current rid receive the same
+      // eventual result and can never mint two sessions.
+      const flightKey = `${deviceId}:${current.ridHex}`;
+      const existing = this.refreshFlights.get(flightKey);
+      if (existing) return existing;
+      const flight = this.handleDeviceProofRefreshCore(req, parsed, current, flightKey);
+      this.refreshFlights.set(flightKey, flight);
+      try {
+        return await flight;
+      } finally {
+        if (this.refreshFlights.get(flightKey) === flight) this.refreshFlights.delete(flightKey);
+      }
+    }
+    return this.handleDeviceProofRefreshCore(req, parsed, null, null);
+  }
+
+  private async handleDeviceProofRefreshCore(
+    req: IncomingMessage,
+    parsed: Record<string, unknown>,
+    current: NonNullable<ReturnType<DeviceRegistry['lookupDevice']>> | null,
+    _flightKey: string | null,
+  ): Promise<LoginResponse> {
+    const deviceId = String(parsed.deviceId);
     const challenge = typeof parsed.challenge === 'string' ? parsed.challenge : '';
     const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : '';
     const proof = typeof parsed.proof === 'string' ? parsed.proof : '';
@@ -694,9 +617,12 @@ export class LoginHandler {
       return { status: 400, json: { ok: false, error: 'bad-request' } };
     }
     const rec = this.devices.lookupDevice(deviceId);
-    if (!rec) {
-      this.audit.audit('warn', 'refresh', { reason: 'no-device', ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: 'no-device' } };
+    // The outer flight is keyed by the device's rid at lookup time. Re-read and
+    // compare the object/rid before consuming the one-shot challenge so a
+    // concurrent rotation or replacement cannot verify against another record.
+    if (!rec || (current !== null && (rec !== current || rec.ridHex !== current.ridHex))) {
+      this.audit.audit('warn', 'refresh', { reason: 'consumed', deviceId, ip: clientIp(req) });
+      return { status: 401, json: { ok: false, error: 'consumed' } };
     }
     if (!rec.devicePubB64) {
       // Defensive (phase one already gates this): an empty pub means the device
@@ -755,10 +681,16 @@ export class LoginHandler {
       this.audit.audit('warn', 'refresh', { reason: 'bad-proof', ip: clientIp(req) });
       return { status: 401, json: { ok: false, error: 'bad-proof' } };
     }
+    if (entry.ridHex !== rec.ridHex) {
+      this.limiter.recordFailure(rateKey);
+      this.audit.audit('warn', 'refresh', { reason: 'stale-rid', deviceId, ip: clientIp(req) });
+      return { status: 401, json: { ok: false, error: 'consumed' } };
+    }
     const expected = core.encodeDeviceProofPlain({
       op: REFRESH_OP,
       version: core.PROTOCOL_VERSION,
       deviceId,
+      ridHex: rec.ridHex,
       challenge,
       serverEphemeralPublicKey: core.b64(entry.serverEphemeralPub),
       devicePublicKey: rec.devicePubB64,
@@ -768,80 +700,111 @@ export class LoginHandler {
       this.audit.audit('warn', 'refresh', { reason: 'bad-proof', ip: clientIp(req) });
       return { status: 401, json: { ok: false, error: 'bad-proof' } };
     }
-    // Rotate: consume the old rid, mint a fresh R bound to the SAME device,
-    // then mint the fresh session — the device-proof success returns the NEW R
-    // so the client upgrades to a device-bound credential.
-    this.audit.audit('info', 'refresh', { deviceId, sessionId: null, ip: clientIp(req), mode: 'device-proof' });
-    return this.completeRefresh(req, rateKey, rec, Buffer.from(rec.ridHex, 'hex'));
+    const responseKey = await core.deriveDeviceProofResponseKey(ss);
+    return this.completeRefresh(
+      req,
+      rateKey,
+      rec,
+      Buffer.from(rec.ridHex, 'hex'),
+      responseKey,
+      challenge,
+    );
   }
 
-  /** Shared tail of every refresh success (all three entry paths): consume the
-   * old rid (persisted), mint a fresh R bound to the SAME device, and mint a
-   * fresh main session exactly like a login (parentId=null): new sessionId
-   * (anti fixation), new cookie, Ks = HKDF(rid, 'refresh' ‖ random). Returns
-   * the login-shaped response carrying the NEW R + deviceId. */
+  /** Rotate and mint one device-proof refresh session. The registry rotation is
+   * atomic: the old rid is retained as a consumed tombstone and the new rid is
+   * installed with consumedAt=null before a response can expose it. */
   private async completeRefresh(
     req: IncomingMessage,
     rateKey: string,
     rec: NonNullable<ReturnType<DeviceRegistry['lookupDevice']>>,
     rid: Uint8Array,
+    responseKey: Uint8Array,
+    challenge: string,
   ): Promise<LoginResponse> {
-    // Rotate: consume the old rid, mint a fresh R bound to the SAME device.
-    this.devices.consumeRid(rec.ridHex);
-    if (this.cfg.refresh === 'once') this.consumedOnce.set(rec.ridHex, Date.now());
-    this.limiter.reset(rateKey);
-    this.audit.audit('info', 'refresh', { deviceId: rec.deviceId, sessionId: null, ip: clientIp(req) });
+    if (!this.crypto) return { status: 401, json: { ok: false, error: 'remember-requires-crypto' } };
     const newR = await issueRefresh(this.verifier, this.cfg.refresh);
     const newRidHex = Buffer.from(core.unb64(newR).subarray(0, 32)).toString('hex');
     const newFpHex = await this.verifier.verifyFileFingerprint();
     const expMs = refreshExpMs(this.cfg.refresh, Date.now());
-    this.devices.registerDevice({
-      deviceId: rec.deviceId,
-      devicePubB64: rec.devicePubB64,
-      ridHex: newRidHex,
-      fpHex: newFpHex,
-      expiresAt: expMs,
-    });
-
-    // Mint a fresh main session (the `rid` argument is the verified OLD rid,
-    // whose Ks derivation the client already performed — the new R is the
-    // rotation; the session is minted under the old rid's refresh key, matching
-    // the client's refreshHandshake derivation).
+    // Prepare the new session and its encrypted response before touching the
+    // registry. If session/frame/envelope construction fails, the old rid stays
+    // usable and there is no durable credential rotation without a response.
     const sessionId = core.randomSessionId();
     const cookieValue = core.b64(core.randomBytes(32));
     const serverRandom = core.randomBytes(32);
     const ks = await core.deriveRefreshKey(rid, serverRandom);
-    const session = await this.sessions.create(sessionId, this.crypto ? ks : null, { cookieValue });
-    this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
-    const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
-
-    if (!this.crypto) {
-      // crypto:off — the cookie is the data-plane identity.
-      return { status: 200, json: { ok: true, cryptoOff: true, r: newR }, setCookie };
-    }
-
-    // v7 key confirmation under the fresh Ks, same shape as login so the client
-    // reuses the identical conf-verification path.
-    const frame = await this.sessions.sendFrame(session, DIR_S2C, {
-      t: 'conf',
-      v: 1,
-      sessionId: core.b64(sessionId),
-    });
-    return {
-      status: 200,
-      json: {
-        ok: true,
-        cryptoOff: false,
+    let session;
+    try {
+      session = await this.sessions.create(sessionId, ks, { cookieValue });
+      const frame = await this.sessions.sendFrame(session, DIR_S2C, {
+        t: 'conf',
+        v: 1,
         sessionId: core.b64(sessionId),
-        salt: core.b64(serverRandom),
-        ttlMs: session.expiresAt - Date.now(),
-        frame: core.b64(frame),
-        r: newR,
+      });
+      const envelopePlain = core.encodeDeviceProofResponsePlain({
+        op: DEVICE_PROOF_RESPONSE_OP,
+        version: core.PROTOCOL_VERSION,
         deviceId: rec.deviceId,
-      },
-      setCookie,
-    };
+        challenge,
+        sessionId: core.b64(sessionId),
+        ridHex: newRidHex,
+        refresh: newR,
+      });
+      const envelopeNonce = core.randomBytes(NONCE_LEN);
+      const envelopeCiphertext = await core.aeadEncrypt(
+        await core.aeadKeyFromBytes(responseKey),
+        envelopeNonce,
+        envelopePlain,
+      );
+      const envelope = new Uint8Array(envelopeNonce.length + envelopeCiphertext.length);
+      envelope.set(envelopeNonce, 0);
+      envelope.set(envelopeCiphertext, envelopeNonce.length);
+
+      // rotateRid() durably consumes the old rid and installs a fresh
+      // unconsumed current record. There is no second in-memory consumption
+      // authority: the registry is the single source of truth for all policies.
+      // If the atomic registry operation loses a race or persistence fails,
+      // discard the prepared but undisclosed session and do not expose a new R.
+      if (!this.devices.rotateRid({
+        deviceId: rec.deviceId,
+        devicePubB64: rec.devicePubB64,
+        oldRidHex: rec.ridHex,
+        ridHex: newRidHex,
+        fpHex: newFpHex,
+        expiresAt: expMs,
+      })) {
+        this.sessions.kill(session.idB64);
+        return { status: 401, json: { ok: false, error: 'consumed' } };
+      }
+      this.limiter.reset(rateKey);
+      this.audit.audit('info', 'refresh', { deviceId: rec.deviceId, sessionId: null, ip: clientIp(req), mode: 'device-proof' });
+      this.audit.audit('info', 'session-create', { sessionId: core.b64(sessionId) });
+      const setCookie = this.cookieHeader(cookieValue, this.cookieSecure(req));
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          cryptoOff: false,
+          sessionId: core.b64(sessionId),
+          salt: core.b64(serverRandom),
+          ttlMs: session.expiresAt - Date.now(),
+          frame: core.b64(frame),
+          refreshEnvelope: core.b64(envelope),
+          deviceId: rec.deviceId,
+        },
+        setCookie,
+      };
+    } catch (err) {
+      // SessionManager may have installed the session before a later frame or
+      // envelope operation failed. It has not been disclosed, so remove it;
+      // the registry is untouched unless rotateRid already completed (which is
+      // the only operation below that can throw after persistence).
+      if (session) this.sessions.kill(session.idB64);
+      throw err;
+    }
   }
+
 
   /** AEAD control-layer device registration (REMOTE_PASSIVE_MITM_PLAN §5.1 +
    * 审查修复 F4): the device public key may ONLY be bound through an
@@ -950,31 +913,6 @@ export class LoginHandler {
     });
     this.audit.audit('info', 'device-register', { deviceId, ridHex: rec.ridHex, phase: 'pub-bound' });
     return { status: 200, json: { ok: true, deviceId } };
-  }
-
-  /** Mint the common refresh session for the legacy anonymous R path (①).
-   * The R is verified + device-bound; this delegates to completeRefresh for the
-   * rotation + session mint. */
-  private async mintRefreshSession(
-    req: IncomingMessage,
-    rateKey: string,
-    _rid: Uint8Array,
-    _deviceId: string,
-    rec: NonNullable<ReturnType<DeviceRegistry['lookupByRid']>>,
-  ): Promise<LoginResponse> {
-    const device = this.devices.lookupDevice(rec.deviceId);
-    // Double-check the device is still bound to a public key (审查修复 F1): the
-    // caller already gated `!rec.devicePubB64`, but the registry record may
-    // have been re-registered with an empty pub between the gate and here (e.g.
-    // a fresh pending slot under the same rid). Never mint from an unbounded R.
-    if (!device || !device.devicePubB64) {
-      this.limiter.recordFailure(rateKey);
-      this.audit.audit('warn', 'refresh', { reason: 'R_NO_DEVICE', ip: clientIp(req) });
-      return { status: 401, json: { ok: false, error: 'R_NO_DEVICE' } };
-    }
-    const rid = Buffer.from(device.ridHex, 'hex');
-    this.audit.audit('info', 'refresh', { deviceId: device.deviceId, ip: clientIp(req), mode: 'legacy' });
-    return this.completeRefresh(req, rateKey, device, rid);
   }
 
   /** POST /remote/logout — only the authenticated current session may log out. */

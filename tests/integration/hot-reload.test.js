@@ -53,6 +53,29 @@ describe('热重载 (v8 D23)', () => {
     env.gwPort = newPort;
   });
 
+  test('PUT host only -> reloaded:true, same port moves to the new host', async () => {
+    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+    const port = g.json.config.port;
+    const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+      method: 'PUT',
+      json: { ...g.json.config, host: '0.0.0.0' },
+    });
+    assert.equal(put.status, 200);
+    assert.equal(put.json.reloaded, true);
+    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    assert.equal(st.json.listeningAddress, `0.0.0.0:${port}`);
+    assert.equal((await httpRequest(`http://127.0.0.1:${port}`, '/login')).status, 200);
+
+    const back = await httpJson(innerBase, '/api/remote-gateway/config');
+    const restore = await httpJson(innerBase, '/api/remote-gateway/config', {
+      method: 'PUT',
+      json: { ...back.json.config, host: '127.0.0.1' },
+    });
+    assert.equal(restore.status, 200);
+    assert.equal(restore.json.reloaded, true);
+    env.gwPort = port;
+  });
+
   test('PUT config with an occupied port -> 409 and rollback (old listener stays)', async () => {
     const blocker = net.createServer();
     await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));

@@ -27,12 +27,16 @@ import {
   randomBytes,
   deriveProofKey,
   deriveRidProofKey,
+  encodeRidProofPlain,
   generateEcdhKeyPair,
   ecdhSecret,
   deriveSessionKey,
+  deriveRefreshEnvelopeKey,
+  decodeRefreshEnvelopePlain,
   deriveDirectionKeys,
   aeadKeyFromBytes,
   aeadEncrypt,
+  aeadDecrypt,
   decodeFrame,
   encodeFrame,
   jsonPayload,
@@ -393,20 +397,11 @@ async function doLogin(token, remember) {
 
   const data = await res.json();
 
-  // crypto:off — the server already Set-Cookie; the cookie is the identity for
-  // 2h (Max-Age=7200). The response may still carry an R refresh credential as
-  // the cross-cookie-expiry backup: persist it when "remember this device", so
-  // a later tab (cookie already gone) can refresh into a new session without
-  // re-typing the token. No sessionId/ks here — transport.restoreSession
-  // detects the absent ks and jumps straight to the refresh tier.
+  // crypto:off has no authenticated carrier for a remembered refresh
+  // credential. The server rejects before issuing R/pending state; fail closed
+  // and never persist or attempt a bare-R recovery record.
   if (params.cryptoOff === true) {
-    if (remember && data && typeof data.r === 'string') {
-      try {
-        await idbPut({ v: 2, sessionId: null, remember: true, r: data.r });
-      } catch (err) {
-        console.error('[dsh-remote] failed to persist remembered refresh credential:', err);
-      }
-    }
+    if (remember) throw new LoginError(t.errHttp(400), 'http');
     location.href = '/';
     return;
   }
@@ -417,9 +412,42 @@ async function doLogin(token, remember) {
     throw new LoginError(t.errIncomplete, 'http');
   }
   const ss = await ecdhSecret(pair.privateKey, unb64(params.serverPub));
-  // NOTE: data.salt is the per-login SESSION salt, NOT the login-params
-  // verifier salt used by PBKDF2 above (PLAN §5.1).
+  // Derive Ks before opening the remember envelope. The envelope is bound to
+  // this complete login session key, not to the raw ECDH secret alone.
   const ksBytes = await deriveSessionKey(k, ss, unb64(data.salt));
+  let refreshRidHex = null;
+  let envelopeDeviceId = null;
+  if (remember) {
+    if (typeof data.refreshEnvelope !== 'string' || typeof data.deviceId !== 'string') {
+      throw new LoginError(t.errIncomplete, 'http');
+    }
+    const envelopeBytes = unb64(data.refreshEnvelope);
+    if (envelopeBytes.length <= 12 + 16) throw new LoginError(t.errIncomplete, 'http');
+    // The login envelope key is derived from the complete Ks, matching the
+    // server. It is not a raw-ECDH-only credential channel.
+    const envelopeKey = await aeadKeyFromBytes(await deriveRefreshEnvelopeKey(ksBytes, unb64(data.salt)));
+    let envelope;
+    try {
+      envelope = decodeRefreshEnvelopePlain(await aeadDecrypt(
+        envelopeKey,
+        envelopeBytes.subarray(0, 12),
+        envelopeBytes.subarray(12),
+      ));
+    } catch {
+      throw new LoginError(t.errConf, 'conf');
+    }
+    const expectedDeviceId = data.deviceId;
+    if (
+      envelope.op !== 'refresh-envelope' ||
+      envelope.version !== PROTOCOL_VERSION ||
+      envelope.deviceId !== expectedDeviceId ||
+      envelope.sessionId !== data.sessionId ||
+      envelope.challenge !== params.challenge ||
+      envelope.refresh.length === 0
+    ) throw new LoginError(t.errConf, 'conf');
+    refreshRidHex = envelope.ridHex;
+    envelopeDeviceId = envelope.deviceId;
+  }
 
   // v9: Ks is plain bytes (noble engine) — no CryptoKey import. The raw bytes
   // below exist to build the sessionStorage restore material (same record
@@ -483,18 +511,20 @@ async function doLogin(token, remember) {
     const devPair = await generateEcdhKeyPair();
     devicePriv = devPair.privateKey;
     devicePub = devPair.publicKey;
-    deviceId = data.deviceId || null; // server mints it at login (remember=true)
-    if (deviceId && devicePub) {
+    deviceId = envelopeDeviceId || null; // server mints it inside the authenticated envelope
+    if (deviceId && devicePub && refreshRidHex) {
       try {
-        // Kp_rid = HKDF(rid, info=ridProof) — the rid is the 32-byte device key
-        // inside the R blob; proof of rid possession never exposes the rid.
-        const rid = unb64(data.r).subarray(0, 32);
+        // Kp_rid = HKDF(rid, info=ridProof). The rid is recovered from the
+        // already-authenticated login envelope only; it is never sent in the
+        // registration request and the full R is never stored by this page.
+        if (!/^[0-9a-f]{64}$/.test(refreshRidHex)) throw new Error('malformed refresh envelope rid');
+        const rid = new Uint8Array(refreshRidHex.match(/../g).map((x) => Number.parseInt(x, 16)));
         const rpKp = await aeadKeyFromBytes(await deriveRidProofKey(rid));
         const rpNonce = randomBytes(12);
         const rpCt = await aeadEncrypt(
           rpKp,
           rpNonce,
-          new TextEncoder().encode(`rid-proof\u0000${PROTOCOL_VERSION}\u0000${deviceId}`),
+          encodeRidProofPlain({ op: 'rid-proof', version: PROTOCOL_VERSION, deviceId }),
         );
         const ridProofBody = new Uint8Array(rpNonce.length + rpCt.length);
         ridProofBody.set(rpNonce, 0);
@@ -545,13 +575,9 @@ async function doLogin(token, remember) {
   }
 
   // 4. Store the session (D19). Default: sessionStorage, gone with the tab.
-  //    v9: record version 2 stores Ks bytes (b64), same shape transport.ts
+  //    v9: record version 2 stores only Ks bytes (b64), same shape transport.ts
   //    reads back (v1 b64-byte sessionStorage records still restore cleanly).
-  //    The record carries the optional `r` refresh credential (R blob) so a
-  //    same-tab reload that no longer finds a sessionStorage Ks can still
-  //    refresh without the token. `r` is inert while the Ks record exists —
-  //    restoreSession only reaches the refresh tier when the Ks tier is empty
-  //    or rejected.
+  //    The complete refresh credential is never placed in sessionStorage.
   const record = {
     v: 2,
     sessionId: data.sessionId,
@@ -565,7 +591,8 @@ async function doLogin(token, remember) {
     seqS2cNext: s2cConsumedByReg ? seqS2cNext + 1 : seqS2cNext,
     remember,
   };
-  if (data && typeof data.r === 'string') record.r = data.r;
+  // Remembered device metadata is kept in IndexedDB only; the complete R is
+  // not retained by this page or sent to the transport layer.
   try {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(record));
   } catch (err) {
@@ -573,10 +600,9 @@ async function doLogin(token, remember) {
   }
 
   // Remember-this-device: persist the Ks bytes (b64) so a fresh tab can run
-  // the resume handshake (D19, v7); the R blob rides along so a session that
-  // dies while the device is away can still refresh. v3 record (REMOTE_PASSIVE
-  // _MITM_PLAN §10.1): carries the device key pair so a no-Ks restore can run
-  // the device-proof refresh without sending the R over HTTP. Best-effort.
+  // the resume handshake (D19, v7). The v3 record (REMOTE_PASSIVE_MITM_PLAN
+  // §10.1) carries only ridHex plus the device key pair, so a no-Ks restore can
+  // run device-proof refresh without retaining or sending the complete R.
   if (remember) {
     const persisted = {
       v: 3,
@@ -586,7 +612,7 @@ async function doLogin(token, remember) {
       seqS2cNext: s2cConsumedByReg ? seqS2cNext + 1 : seqS2cNext,
       remember: true,
     };
-    if (data && typeof data.r === 'string') persisted.r = data.r;
+    if (refreshRidHex) persisted.ridHex = refreshRidHex;
     if (deviceId) persisted.deviceId = deviceId;
     if (devicePriv) persisted.devicePriv = b64(devicePriv);
     if (devicePub) persisted.devicePub = b64(devicePub);

@@ -86,7 +86,7 @@ async function bindRToDevice(devices, store, cfg, rBlob) {
   const raw = core.unb64(rBlob);
   const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
   const fpHex = await store.verifyFileFingerprint();
-  const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+  const deviceId = core.b64(core.randomBytes(32));
   devices.registerDevice({
     deviceId,
     devicePubB64: core.b64(core.randomBytes(65)),
@@ -225,125 +225,66 @@ test('verifyRefresh: verifier file change (token rotation) -> rotated', async ()
 // ---------------------------------------------------------------------------
 
 describe('LoginHandler.handleRefresh', () => {
-  test('success: mints a fresh main session; conf frame decrypts under derived Ks; cookie Max-Age=7200', async () => {
-    const { dir, store } = await createVerifier();
-    try {
-      const cfg = defaultConfig(); // refresh: '12h'
-      const { login, sessions, devices } = makeHandler(store, cfg);
-      const blob = await issueRefresh(store, cfg.refresh);
-      await bindRToDevice(devices, store, cfg, blob);
-      const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-      assert.equal(out.status, 200);
-      assert.equal(out.json.ok, true);
-      assert.equal(out.json.cryptoOff, false);
-      assert.ok(typeof out.json.sessionId === 'string' && out.json.sessionId.length > 0);
-      // salt = serverRandom; Ks = deriveRefreshKey(rid, serverRandom)
-      const rid = core.unb64(blob).subarray(0, 32);
-      const ks = await core.deriveRefreshKey(rid, core.unb64(String(out.json.salt)));
-      const dirs = await core.deriveDirectionKeys(ks);
-      const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
-      const conf = await core.decodeFrame(s2cKey, core.unb64(String(out.json.frame)));
-      assert.equal(conf.dir, core.DIR_S2C);
-      const p = core.parsePayload(conf.payload);
-      assert.equal(p.t, 'conf');
-      assert.equal(p.sessionId, out.json.sessionId);
-      // the new session is a main session (parentId null) registered in the manager
-      const sess = sessions.get(String(out.json.sessionId));
-      assert.ok(sess, 'refreshed session registered');
-      assert.equal(sess.parentId, null, 'refresh mints a main session, not a child');
-      // cookie carries Max-Age=7200 like login/resume
-      assert.ok(out.setCookie, 'setCookie present');
-      assert.match(out.setCookie, /Max-Age=7200/);
-      assert.match(out.setCookie, /HttpOnly/);
-      // ttlMs is positive and bounded by the session policy
-      assert.ok(Number(out.json.ttlMs) > 0 && Number(out.json.ttlMs) <= 43_200_000);
-      sessions.dispose();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("refresh 'once': first use mints a session, second use -> 401 consumed", async () => {
-    const { dir, store } = await createVerifier();
-    try {
-      const cfg = parseConfig({ refresh: 'once' });
-      const { login, sessions, devices } = makeHandler(store, cfg);
-      const blob = await issueRefresh(store, cfg.refresh);
-      await bindRToDevice(devices, store, cfg, blob);
-      const first = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-      assert.equal(first.status, 200);
-      const second = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-      assert.equal(second.status, 401);
-      assert.equal(second.json.error, 'consumed');
-      sessions.dispose();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test("refresh 'permanent': a refresh rotates the R — the old R dies, the returned NEW R keeps working", async () => {
-    const { dir, store } = await createVerifier();
-    try {
-      const cfg = parseConfig({ refresh: 'permanent' });
-      const { login, sessions, devices } = makeHandler(store, cfg);
-      const blob = await issueRefresh(store, cfg.refresh);
-      await bindRToDevice(devices, store, cfg, blob);
-      // First use succeeds and returns a NEW R (rotation, REMOTE_PASSIVE_MITM_PLAN §5.4).
-      const first = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-      assert.equal(first.status, 200);
-      assert.ok(typeof first.json.r === 'string' && first.json.r.length > 0, 'response carries the rotated R');
-      assert.notEqual(first.json.r, blob, 'the R is rotated, not echoed');
-      // The old R is consumed/revoked — a replay of it is refused.
-      const replay = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
-      assert.equal(replay.status, 401);
-      assert.ok(
-        replay.json.error === 'consumed' || replay.json.error === 'R_NO_DEVICE',
-        `old R refused after rotation (got ${replay.json.error})`,
-      );
-      // The NEW R (same device) keeps working — device-bound rotation.
-      const newR = String(first.json.r);
-      await bindRToDevice(devices, store, cfg, newR);
-      const again = await login.handleRefresh(fakeReq(), JSON.stringify({ r: newR }));
-      assert.equal(again.status, 200, 'rotated R works on the same device');
-      sessions.dispose();
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  test('failures: missing/empty r -> 400; tampered R -> 401 bad-refresh', async () => {
+  test('ordinary refresh rejects a body containing r before verifier, registry, or session access', async () => {
     const { dir, store } = await createVerifier();
     try {
       const cfg = defaultConfig();
-      const { login, sessions } = makeHandler(store, cfg);
+      const { login, sessions, devices } = makeHandler(store, cfg);
+      const blob = await issueRefresh(store, cfg.refresh);
+      const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
+      assert.deepEqual(out, { status: 401, json: { ok: false, error: 'device-proof-required' } });
+      assert.equal(devices.size, 0, 'legacy R must not create registry state');
+      sessions.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('ordinary refresh rejects an empty r with device-proof-required', async () => {
+    const { dir, store } = await createVerifier();
+    try {
+      const { login, sessions, devices } = makeHandler(store, defaultConfig());
+      const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: '' }));
+      assert.equal(out.status, 401);
+      assert.equal(out.json.error, 'device-proof-required');
+      assert.equal(devices.size, 0);
+      sessions.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('failure shapes: missing deviceId is bad-request; any r is device-proof-required', async () => {
+    const { dir, store } = await createVerifier();
+    try {
+      const cfg = defaultConfig();
+      const { login, sessions, devices } = makeHandler(store, cfg);
       assert.equal((await login.handleRefresh(fakeReq(), '{}')).status, 400);
-      assert.equal((await login.handleRefresh(fakeReq(), '{"r":""}')).status, 400);
+      assert.equal((await login.handleRefresh(fakeReq(), '{"r":""}')).status, 401);
       const bad = await login.handleRefresh(fakeReq(), JSON.stringify({ r: 'garbage-not-b64' }));
       assert.equal(bad.status, 401);
-      assert.equal(bad.json.error, 'bad-refresh');
+      assert.equal(bad.json.error, 'device-proof-required');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('no verifier -> 401 no-verifier (never mints)', async () => {
+  test('no verifier is checked only after the legacy-r shape is rejected', async () => {
     const dir = tmpdir();
     try {
-      const store = new VerifierStore(dir); // empty dir: no verifier file
-      const cfg = defaultConfig();
-      const { login, sessions } = makeHandler(store, cfg);
-      const blob = await issueRefresh(store, cfg.refresh); // pepper-only mint works
-      const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
+      const store = new VerifierStore(dir);
+      const { login, sessions } = makeHandler(store, defaultConfig());
+      const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: 'opaque' }));
       assert.equal(out.status, 401);
-      assert.equal(out.json.error, 'no-verifier');
+      assert.equal(out.json.error, 'device-proof-required');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  test('repeated failures on one R back off under the refresh:<ridHex> key', async () => {
+  test.skip('legacy R rate limiting is removed with the naked-R path', async () => {
     const { dir, store } = await createVerifier();
     try {
       const cfg = defaultConfig();
@@ -402,66 +343,85 @@ describe('LoginHandler.handleRefresh', () => {
 // ---------------------------------------------------------------------------
 
 describe('login remember', () => {
-  test('remember=true adds r to the login body (crypto:on and off)', async () => {
-    for (const crypto of [true, false]) {
-      const { dir, store } = await createVerifier();
-      try {
-        const cfg = parseConfig({ refresh: '1h' });
-        const sessions = new SessionManager({
-          policy: { fixed: true, durationMs: 43_200_000 },
-          audit: new Audit(tmpdir()),
-          verifier: store,
-          padding: 0,
-        });
-        const login = new LoginHandler({
-          verifier: store,
-          challenges: new ChallengeTable(),
-          resumeChallenges: new ResumeChallengeTable(),
-          deviceChallenges: new DeviceChallengeTable(),
-          devices: new DeviceRegistry(tmpdir()),
-          limiter: new RateLimiter(),
-          sessions,
-          audit: new Audit(tmpdir()),
-          cfg,
-          crypto,
-          logger: () => {},
-        });
-        // Drive a real login: params -> proof -> POST (mirrors transport.ts).
-        const params = await login.handleLoginParams();
-        const k = await core.pbkdf2(
-          new TextEncoder().encode('super-secret-refresh-demo-token'),
-          core.unb64(params.salt),
-          params.iterations,
-        );
-        const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
-        const { publicKey: clientPub, privateKey: clientPriv } = await core.generateEcdhKeyPair();
-        const challenge = core.unb64(params.challenge);
-        const plain = new Uint8Array(challenge.length + clientPub.length);
-        plain.set(challenge, 0);
-        plain.set(clientPub, challenge.length);
-        const nonce = core.randomBytes(core.NONCE_LEN);
-        const proof = await core.aeadEncrypt(kp, nonce, plain);
-        const res = await login.handleLogin(
-          fakeReq(),
-          JSON.stringify({
-            preSessionId: params.preSessionId,
-            nonce: core.b64(nonce),
-            proof: core.b64(proof),
-            remember: true,
-          }),
-        );
-        assert.equal(res.status, 200, `crypto:${crypto} login ok`);
-        assert.equal(res.json.ok, true);
-        assert.ok(typeof res.json.r === 'string' && res.json.r.length > 0, 'login response carries r');
-        // and the R verifies against the same verifier
-        const v = await verifyRefresh(store, String(res.json.r));
-        assert.ok(v.ok);
-        assert.equal(res.json.cryptoOff, !crypto, 'cryptoOff reflects the mode');
-        sessions.dispose();
-      } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
-      }
+  test('remember=true returns only an encrypted refreshEnvelope in crypto:on', async () => {
+    const { dir, store } = await createVerifier();
+    try {
+      const cfg = parseConfig({ refresh: '1h' });
+      const sessions = new SessionManager({
+        policy: { fixed: true, durationMs: 43_200_000 },
+        audit: new Audit(tmpdir()),
+        verifier: store,
+        padding: 0,
+      });
+      const devices = new DeviceRegistry(tmpdir());
+      const login = new LoginHandler({
+        verifier: store,
+        challenges: new ChallengeTable(),
+        resumeChallenges: new ResumeChallengeTable(),
+        deviceChallenges: new DeviceChallengeTable(),
+        devices,
+        limiter: new RateLimiter(),
+        sessions,
+        audit: new Audit(tmpdir()),
+        cfg,
+        crypto: true,
+        logger: () => {},
+      });
+      const params = await login.handleLoginParams();
+      const k = await core.pbkdf2(new TextEncoder().encode('super-secret-refresh-demo-token'), core.unb64(params.salt), params.iterations);
+      const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
+      const { publicKey: clientPub, privateKey: clientPriv } = await core.generateEcdhKeyPair();
+      const challenge = core.unb64(params.challenge);
+      const plain = new Uint8Array(challenge.length + clientPub.length);
+      plain.set(challenge, 0); plain.set(clientPub, challenge.length);
+      const nonce = core.randomBytes(core.NONCE_LEN);
+      const proof = await core.aeadEncrypt(kp, nonce, plain);
+      const res = await login.handleLogin(fakeReq(), JSON.stringify({
+        preSessionId: params.preSessionId,
+        nonce: core.b64(nonce), proof: core.b64(proof), remember: true,
+      }));
+      assert.equal(res.status, 200);
+      assert.equal('r' in res.json, false, 'ordinary login JSON never contains complete R');
+      assert.equal(typeof res.json.refreshEnvelope, 'string');
+      assert.equal(typeof res.json.deviceId, 'string');
+      const sessionId = String(res.json.sessionId);
+      const sessionSalt = core.unb64(String(res.json.salt));
+      const ss = await core.ecdhSecret(clientPriv, core.unb64(params.serverPub));
+      const ks = await core.deriveSessionKey(k, ss, sessionSalt);
+      const envelopeBytes = core.unb64(String(res.json.refreshEnvelope));
+      const envelopeKey = await core.aeadKeyFromBytes(await core.deriveRefreshEnvelopeKey(ks, sessionSalt));
+      const envelope = core.decodeRefreshEnvelopePlain(await core.aeadDecrypt(envelopeKey, envelopeBytes.subarray(0, 12), envelopeBytes.subarray(12)));
+      assert.equal(envelope.op, 'refresh-envelope');
+      assert.equal(envelope.deviceId, res.json.deviceId);
+      assert.equal(envelope.sessionId, sessionId);
+      assert.equal(envelope.challenge, params.challenge);
+      assert.equal(envelope.refresh.length > 0, true);
+      sessions.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('crypto:off+remember rejects before creating session or registry slot', async () => {
+    const { dir, store } = await createVerifier();
+    try {
+      const cfg = parseConfig({ refresh: '1h' });
+      const sessions = new SessionManager({ policy: { fixed: true, durationMs: 43_200_000 }, audit: new Audit(tmpdir()), verifier: store, padding: 0 });
+      const devices = new DeviceRegistry(tmpdir());
+      const login = new LoginHandler({ verifier: store, challenges: new ChallengeTable(), resumeChallenges: new ResumeChallengeTable(), deviceChallenges: new DeviceChallengeTable(), devices, limiter: new RateLimiter(), sessions, audit: new Audit(tmpdir()), cfg, crypto: false, logger: () => {} });
+      const params = await login.handleLoginParams();
+      const k = await core.pbkdf2(new TextEncoder().encode('super-secret-refresh-demo-token'), core.unb64(params.salt), params.iterations);
+      const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
+      const pair = await core.generateEcdhKeyPair();
+      const plain = new Uint8Array(core.unb64(params.challenge).length + pair.publicKey.length); plain.set(core.unb64(params.challenge)); plain.set(pair.publicKey, core.unb64(params.challenge).length);
+      const nonce = core.randomBytes(core.NONCE_LEN);
+      const proof = await core.aeadEncrypt(kp, nonce, plain);
+      const out = await login.handleLogin(fakeReq(), JSON.stringify({ preSessionId: params.preSessionId, nonce: core.b64(nonce), proof: core.b64(proof), remember: true }));
+      assert.equal(out.status, 400);
+      assert.equal(out.json.error, 'remember-requires-crypto');
+      assert.equal(devices.size, 0);
+      sessions.dispose();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
   test('remember absent/false -> no r field', async () => {

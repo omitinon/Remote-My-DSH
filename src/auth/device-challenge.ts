@@ -27,6 +27,8 @@ const SWEEP_INTERVAL_MS = 30_000;
 
 export interface DeviceChallengeEntry {
   challenge: Uint8Array;
+  /** Current registry rid bound when the challenge was created. */
+  ridHex: string;
   /** One-shot server ECDH ephemeral public key (raw 65B). The client derives
    * Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
    * with it; the matching private key is discarded with the consumed entry
@@ -46,7 +48,7 @@ export class DeviceChallengeTable {
 
   /** Create a fresh one-time challenge + ephemeral server ECDH pair for a
    * device (device-proof refresh). */
-  async createDeviceChallenge(deviceId: string): Promise<{
+  async createDeviceChallenge(deviceId: string, ridHex: string): Promise<{
     challenge: Uint8Array;
     serverEphemeralPub: Uint8Array;
   }> {
@@ -67,6 +69,7 @@ export class DeviceChallengeTable {
     const pair = await core.generateEcdhKeyPair();
     this.map.set(deviceId, {
       challenge,
+      ridHex,
       serverEphemeralPub: pair.publicKey,
       serverEphemeralPriv: pair.privateKey,
       createdAt: Date.now(),

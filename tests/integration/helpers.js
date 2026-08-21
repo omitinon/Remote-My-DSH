@@ -537,13 +537,20 @@ export async function sessionFromLogin(lg) {
       seq: { next: 0, take() { return this.next++; } },
     };
   }
+  const derived = await deriveLoginSession(lg);
+  return { ...derived, cookie, cookieValue: cookie.split(';')[0].trim() };
+}
+
+/** Derive a crypto:on login session and verify its s2c conf frame. */
+export async function deriveLoginSession(lg) {
+  const res = lg.res;
   assert.equal(res.status, 200, 'crypto:on login accepted');
+  assert.equal(res.json.cryptoOff, false, 'login selected the encrypted data plane');
   const ss = await core.ecdhSecret(lg.clientPriv, core.unb64(lg.params.serverPub));
   const ks = await core.deriveSessionKey(lg.k, ss, core.unb64(res.json.salt));
   const dirs = await core.deriveDirectionKeys(ks);
   const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
   const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
-  // The first s2c frame is encrypted under the fresh Ks — verify it.
   const conf = await core.decodeFrame(s2cKey, core.unb64(res.json.frame));
   assert.equal(conf.dir, core.DIR_S2C, 'conf frame is s2c');
   const p = core.parsePayload(conf.payload);
@@ -552,13 +559,221 @@ export async function sessionFromLogin(lg) {
   assert.equal(p.sessionId, res.json.sessionId, 'conf frame carries the sessionId');
   return {
     cryptoOff: false,
+    ks,
+    sessionId: core.unb64(res.json.sessionId),
+    sessionIdB64: res.json.sessionId,
+    c2sKey,
+    s2cKey,
+    conf,
+    seq: { next: 0, take() { return this.next++; } },
+  };
+}
+
+/** Open the R-bearing login envelope. The HTTP JSON carries only ciphertext. */
+export async function decryptLoginRefreshEnvelope(lg, sess = null) {
+  const session = sess ?? await deriveLoginSession(lg);
+  const encoded = lg.res.json.refreshEnvelope;
+  assert.equal(typeof encoded, 'string', 'remember login returns refreshEnvelope ciphertext');
+  const envelope = core.unb64(encoded);
+  assert.ok(envelope.length > core.NONCE_LEN + 16, 'refreshEnvelope is nonce plus AEAD ciphertext');
+  const key = await core.aeadKeyFromBytes(
+    await core.deriveRefreshEnvelopeKey(session.ks, core.unb64(lg.res.json.salt)),
+  );
+  const plain = await core.aeadDecrypt(key, envelope.subarray(0, core.NONCE_LEN), envelope.subarray(core.NONCE_LEN));
+  const decoded = core.decodeRefreshEnvelopePlain(plain);
+  assert.equal(decoded.op, 'refresh-envelope');
+  assert.equal(decoded.version, core.PROTOCOL_VERSION);
+  assert.equal(decoded.deviceId, lg.res.json.deviceId);
+  assert.equal(decoded.sessionId, lg.res.json.sessionId);
+  assert.equal(decoded.challenge, lg.params.challenge);
+  assert.equal(core.unb64(decoded.refresh).length, 88, 'decrypted R has the protocol length');
+  return { ...decoded, encoded, session };
+}
+
+function ridBytes(ridHex) {
+  assert.match(ridHex, /^[0-9a-f]{64}$/, 'ridHex is a 32-byte lowercase hex key');
+  return new Uint8Array(ridHex.match(/../g).map((part) => Number.parseInt(part, 16)));
+}
+
+/** Build the rid-possession proof used by the register-device control frame. */
+export async function buildRidProof(ridHex, deviceId) {
+  const key = await core.aeadKeyFromBytes(await core.deriveRidProofKey(ridBytes(ridHex)));
+  const nonce = core.randomBytes(core.NONCE_LEN);
+  const ciphertext = await core.aeadEncrypt(
+    key,
+    nonce,
+    core.encodeRidProofPlain({ op: 'rid-proof', version: core.PROTOCOL_VERSION, deviceId }),
+  );
+  const out = new Uint8Array(nonce.length + ciphertext.length);
+  out.set(nonce, 0);
+  out.set(ciphertext, nonce.length);
+  return out;
+}
+
+/** Send the authenticated register-device control frame (c2s seq 0). */
+export async function registerDevice(gwBase, lg, sess, envelope, devicePair = null) {
+  const pair = devicePair ?? await core.generateEcdhKeyPair();
+  const devicePub = core.b64(pair.publicKey);
+  const ridProof = await buildRidProof(envelope.ridHex, envelope.deviceId);
+  const body = {
+    deviceId: envelope.deviceId,
+    devicePub,
+    ridProof: core.b64(ridProof),
+  };
+  const frame = await core.encodeFrame(
+    sess.c2sKey,
+    sess.sessionId,
+    core.DIR_C2S,
+    0,
+    core.jsonPayload({
+      t: 'req',
+      v: 1,
+      rpcId: 'reg-device',
+      method: 'POST',
+      path: core.CONTROL_PATH_REGISTER_DEVICE,
+      headers: { 'content-type': 'application/json' },
+      body: core.b64(te.encode(JSON.stringify(body))),
+    }),
+    0,
+  );
+  const response = await httpRequest(gwBase, '/api/rpc', {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: frame,
+  });
+  return { pair, body, frame, response };
+}
+
+/** Execute one real device-proof refresh, including phase one and proof phase. */
+export async function deviceProofRefresh(gwBase, { deviceId, devicePriv, devicePubB64 }, ridHex) {
+  const phaseOne = await httpJson(gwBase, '/remote/refresh', {
+    method: 'POST',
+    json: { deviceId },
+  });
+  if (phaseOne.status !== 200) return { phaseOne, response: phaseOne, envelope: null };
+  assert.equal(phaseOne.json.deviceId, deviceId);
+  const challenge = phaseOne.json.challenge;
+  const serverEphemeralPublicKey = phaseOne.json.serverEphemeralPublicKey;
+  const ss = await core.ecdhSecret(devicePriv, core.unb64(serverEphemeralPublicKey));
+  const proofKey = await core.aeadKeyFromBytes(await core.deriveDeviceProofKey(ss));
+  const nonce = core.randomBytes(core.NONCE_LEN);
+  const proof = await core.aeadEncrypt(
+    proofKey,
+    nonce,
+    core.encodeDeviceProofPlain({
+      op: 'refresh',
+      version: core.PROTOCOL_VERSION,
+      deviceId,
+      ridHex,
+      challenge,
+      serverEphemeralPublicKey,
+      devicePublicKey: devicePubB64,
+    }),
+  );
+  const response = await httpJson(gwBase, '/remote/refresh', {
+    method: 'POST',
+    json: { deviceId, challenge, nonce: core.b64(nonce), proof: core.b64(proof) },
+  });
+  if (response.status !== 200) return { phaseOne, response, envelope: null };
+
+  const envelopeBytes = core.unb64(response.json.refreshEnvelope);
+  const responseKey = await core.aeadKeyFromBytes(await core.deriveDeviceProofResponseKey(ss));
+  const plain = await core.aeadDecrypt(
+    responseKey,
+    envelopeBytes.subarray(0, core.NONCE_LEN),
+    envelopeBytes.subarray(core.NONCE_LEN),
+  );
+  const envelope = core.decodeRefreshEnvelopePlain(plain);
+  assert.equal(envelope.op, 'device-proof-response');
+  assert.equal(envelope.version, core.PROTOCOL_VERSION);
+  assert.equal(envelope.deviceId, deviceId);
+  assert.equal(envelope.challenge, challenge);
+  assert.equal(envelope.sessionId, response.json.sessionId);
+  assert.notEqual(envelope.ridHex, ridHex, 'successful refresh rotates rid');
+  assert.equal(core.unb64(envelope.refresh).length, 88);
+  return { phaseOne, response, envelope, ss, nonce, proof, serverEphemeralPublicKey };
+}
+
+/** Derive the newly minted refresh session and verify its conf frame. */
+export async function sessionFromDeviceRefresh(result, oldRidHex) {
+  const res = result.response;
+  assert.equal(res.status, 200);
+  const ks = await core.deriveRefreshKey(ridBytes(oldRidHex), core.unb64(res.json.salt));
+  const dirs = await core.deriveDirectionKeys(ks);
+  const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
+  const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
+  const conf = await core.decodeFrame(s2cKey, core.unb64(res.json.frame));
+  const payload = core.parsePayload(conf.payload);
+  assert.equal(conf.dir, core.DIR_S2C);
+  assert.equal(conf.seq, 0);
+  assert.equal(payload.t, 'conf');
+  assert.equal(payload.sessionId, res.json.sessionId);
+  return {
+    cryptoOff: false,
+    ks,
     sessionId: core.unb64(res.json.sessionId),
     sessionIdB64: res.json.sessionId,
     c2sKey,
     s2cKey,
     seq: { next: 0, take() { return this.next++; } },
-    cookie,
-    cookieValue: cookie.split(';')[0].trim(),
+  };
+}
+
+/** Perform the two-phase resume proof for one independent tabNonce. */
+export async function resumeHandshake(gwBase, mainSession, tabNonce = core.randomBytes(32)) {
+  const sessionId = mainSession.sessionIdB64;
+  const tabNonceB64 = core.b64(tabNonce);
+  const phaseOne = await httpJson(gwBase, '/remote/resume', {
+    method: 'POST',
+    json: { sessionId, tabNonce: tabNonceB64 },
+  });
+  assert.equal(phaseOne.status, 200, 'resume phase one accepted');
+  const proofKey = await core.aeadKeyFromBytes(await core.deriveResumeProofKey(mainSession.ks));
+  const nonce = core.randomBytes(core.NONCE_LEN);
+  const proof = await core.aeadEncrypt(
+    proofKey,
+    nonce,
+    core.encodeResumeProofPlain({
+      op: 'resume',
+      version: core.PROTOCOL_VERSION,
+      sessionId,
+      tabNonce: tabNonceB64,
+      challenge: phaseOne.json.challenge,
+      serverRandom: phaseOne.json.serverRandom,
+    }),
+  );
+  const phaseTwo = await httpJson(gwBase, '/remote/resume', {
+    method: 'POST',
+    json: {
+      sessionId,
+      tabNonce: tabNonceB64,
+      challenge: phaseOne.json.challenge,
+      serverRandom: phaseOne.json.serverRandom,
+      nonce: core.b64(nonce),
+      proof: core.b64(proof),
+    },
+  });
+  assert.equal(phaseTwo.status, 200, 'resume phase two accepted');
+  assert.equal(phaseTwo.json.serverRandom, phaseOne.json.serverRandom);
+  const ksTab = await core.deriveTabKey(mainSession.ks, tabNonce, core.unb64(phaseTwo.json.serverRandom));
+  const dirs = await core.deriveDirectionKeys(ksTab);
+  const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
+  const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
+  const conf = await core.decodeFrame(s2cKey, core.unb64(phaseTwo.json.frame));
+  const payload = core.parsePayload(conf.payload);
+  assert.equal(conf.dir, core.DIR_S2C);
+  assert.equal(payload.t, 'conf');
+  assert.equal(payload.sessionId, phaseTwo.json.tabSessionId);
+  return {
+    phaseOne,
+    phaseTwo,
+    tabNonce,
+    ks: ksTab,
+    sessionId: core.unb64(phaseTwo.json.tabSessionId),
+    sessionIdB64: phaseTwo.json.tabSessionId,
+    c2sKey,
+    s2cKey,
+    seq: { next: 0, take() { return this.next++; } },
   };
 }
 

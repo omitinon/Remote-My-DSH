@@ -16,7 +16,18 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import yaml from 'js-yaml';
-import { httpJson, freePort, startInnerServer, makeFakeCtx } from './helpers.js';
+import {
+  httpRequest,
+  httpJson,
+  freePort,
+  startInnerServer,
+  makeFakeCtx,
+  connectRejected,
+  login,
+  sessionFromLogin,
+  rpcStatus,
+  pingReq,
+} from './helpers.js';
 
 // ---------------------------------------------------------------------------
 // helper: boot the built plugin directly (bypassing bootEnv) so we can assert
@@ -102,7 +113,7 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     }
   });
 
-  test('crypto:off + 0.0.0.0 + allowInsecureRemote:true -> starts (explicit opt-in)', async () => {
+  test('crypto:off + 0.0.0.0 + allowInsecureRemote:true -> cookie data plane stays available', async () => {
     const env = await applyPluginRaw({ crypto: 'off', host: '0.0.0.0', allowInsecureRemote: true });
     try {
       await env.plugin.apply(env.ctx);
@@ -110,6 +121,58 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
       assert.equal(state.status, 200);
       assert.equal(state.json.enabled, true);
       assert.match(String(state.json.listeningAddress ?? ''), new RegExp(`:${env.gwPort}$`));
+      const gw = `http://127.0.0.1:${env.gwPort}`;
+      const lg = await login(gw, state.json.token, false);
+      assert.equal(lg.res.status, 200);
+      const sess = await sessionFromLogin(lg);
+      const ping = await httpRequest(gw, '/api/ping', { headers: { cookie: sess.cookieValue } });
+      assert.equal(ping.status, 200);
+      const pingJson = JSON.parse(ping.body.toString('utf8'));
+      assert.equal(pingJson.ok, true);
+      const sse = await httpRequest(gw, '/api/events.mux', { headers: { cookie: sess.cookieValue } });
+      assert.equal(sse.status, 200);
+      assert.match(sse.body.toString('utf8'), /data: hello from inner/);
+    } finally {
+      await env.close();
+    }
+  });
+
+  test('allowInsecureRemote false on a live non-loopback plaintext listener -> 409 and full rollback', async () => {
+    const env = await applyPluginRaw({ crypto: 'off', host: '0.0.0.0', allowInsecureRemote: true });
+    try {
+      await env.plugin.apply(env.ctx);
+      const base = `http://127.0.0.1:${env.inner.port}`;
+      const before = await httpJson(base, '/api/remote-gateway/config');
+      const put = await httpJson(base, '/api/remote-gateway/config', {
+        method: 'PUT',
+        json: { ...before.json.config, allowInsecureRemote: false },
+      });
+      assert.equal(put.status, 409);
+      assert.equal(put.json.ok, false);
+      const after = await httpJson(base, '/api/remote-gateway/config');
+      assert.equal(after.json.config.allowInsecureRemote, true);
+      const state = await httpJson(base, '/api/remote-gateway/state');
+      assert.equal(state.json.enabled, true);
+      assert.match(String(state.json.listeningAddress), new RegExp(`:${env.gwPort}$`));
+      assert.equal(await connectRejected(env.gwPort), false, 'old listener remains available after rollback');
+    } finally {
+      await env.close();
+    }
+  });
+
+  test('crypto:on + 0.0.0.0 -> real login and AEAD RPC work through the non-loopback listener', async () => {
+    const env = await applyPluginRaw({ crypto: 'on', host: '0.0.0.0' });
+    try {
+      await env.plugin.apply(env.ctx);
+      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+      assert.equal(state.status, 200);
+      assert.equal(state.json.cryptoEnabled, true);
+      const gw = `http://127.0.0.1:${env.gwPort}`;
+      const lg = await login(gw, state.json.token, false);
+      assert.equal(lg.res.status, 200);
+      const sess = await sessionFromLogin(lg);
+      const rpc = await rpcStatus(gw, sess, pingReq('non-loopback-rpc'));
+      assert.equal(rpc.status, 200);
     } finally {
       await env.close();
     }

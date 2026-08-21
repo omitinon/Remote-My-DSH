@@ -117,17 +117,14 @@ export async function apply(ctx: Context): Promise<void> {
   const audit = new Audit(dir, cfg.audit);
   const managerOpts = {
     policy: parseSessionPolicy(cfg.session),
+    audit,
+    verifier,
     padding: paddingBytes(cfg),
   };
   // SessionManager keeps the opts object reference, so mutating managerOpts
   // applies session-policy / padding changes to future sessions without
   // rebuilding the manager (i.e. without killing any session).
-  const sessions = new SessionManager({
-    policy: managerOpts.policy,
-    audit,
-    verifier,
-    padding: managerOpts.padding,
-  });
+  const sessions = new SessionManager(managerOpts);
   const challenges = new ChallengeTable();
   const stopChallengeSweeper = challenges.startSweeper();
   // Resume challenges are a separate table from the login challenges
@@ -246,6 +243,7 @@ export async function apply(ctx: Context): Promise<void> {
     saveGatewayConfigFile(next);
     syncManagerOpts(next);
     state = { cfg: next, enabled: prev.enabled, login: makeLogin(next) };
+    listener.setActiveConfig(next);
     audit.audit('info', 'token-rotate', {});
     return next;
   }
@@ -309,7 +307,10 @@ export async function apply(ctx: Context): Promise<void> {
   // rollback); SettingsApi owns /api/remote-gateway/* plus the shared http
   // helpers. Both receive their closures as explicit constructor deps.
 
-  const listener = new GatewayListener({ resolveTlsOptions, logger });
+  const listener = new GatewayListener(
+    { resolveTlsOptions, logger },
+    { validateBound: (c, bound) => assertCryptoAllowedForHost(c, bound) },
+  );
   listener.setHandlers({
     request: (req, res) => {
       void handleRequest(req, res);
@@ -317,26 +318,29 @@ export async function apply(ctx: Context): Promise<void> {
     upgrade: (req, socket, head) => handleUpgrade(req, socket, head),
   });
 
-  /** Same-port hot reload: close old listener -> bind new -> rollback on
-   *  failure. Server mechanics live in GatewayListener; the state/session-opts
-   *  commits are injected via the sync hooks (see applyConfig). */
+  /** Hot reload listener-affecting fields. GatewayListener commits only after
+   * the candidate has bound and passed the actual-address safety check. */
   function rebuildListener(
     nextCfg: GatewayConfig,
     nextEnabled: boolean,
+    previousCfg: GatewayConfig = state.cfg,
   ): Promise<{ host: string; port: number }> {
     return listener.rebuild(nextCfg, nextEnabled, {
-      onSwap: (bound) => {
+      onSwap: () => {
         state = { cfg: nextCfg, enabled: nextEnabled, login: makeLogin(nextCfg) };
         syncManagerOpts(nextCfg);
+        limiter.setMaxBackoffMs(nextCfg.maxBackoffMs);
       },
-      onRollback: (prevCfg) => {
-        state = { cfg: prevCfg, enabled: state.enabled, login: makeLogin(prevCfg) };
+      onRollback: (prevCfg, _bound) => {
+        state = { cfg: prevCfg, enabled: prevCfg.enabled, login: makeLogin(prevCfg) };
+        syncManagerOpts(prevCfg);
+        limiter.setMaxBackoffMs(prevCfg.maxBackoffMs);
       },
-    });
+    }, previousCfg);
   }
 
-  function stopGateway(): void {
-    listener.stop();
+  function stopGateway(): Promise<void> {
+    return listener.stop();
   }
 
   const settingsApi = new SettingsApi({
@@ -361,6 +365,7 @@ export async function apply(ctx: Context): Promise<void> {
     applyConfig,
     makeLogin,
     stopGateway,
+    syncListenerConfig: (c) => listener.setActiveConfig(c),
     logger,
     auditDir: dir,
   });
@@ -560,113 +565,181 @@ export async function apply(ctx: Context): Promise<void> {
    * crypto:auto/on never triggers; validateConfig deliberately stays host-blind.
    */
   function assertCryptoAllowedForHost(c: GatewayConfig, bound: { host: string; port: number }): void {
-    if (c.crypto === 'off' && c.tls === 'off' && !c.allowInsecureRemote && !isLoopbackHost(bound.host)) {
+    if (c.crypto !== 'off' || c.tls !== 'off' || isLoopbackHost(bound.host)) return;
+    if (!c.allowInsecureRemote) {
       throw new Error(
         `remote-gateway: refusing to run a plaintext (crypto:off) data plane on non-loopback host ` +
           `"${bound.host}" (${bound.host}:${bound.port}); set crypto: auto/on, bind a loopback host, ` +
           `or explicitly allow it with allowInsecureRemote: true`,
       );
     }
+    logger.warn(
+      'remote-gateway: plaintext remote data plane explicitly allowed on %s:%d (allowInsecureRemote=true)',
+      bound.host,
+      bound.port,
+    );
   }
 
   /**
-   * Apply a full gateway config: persist, then hot-reload the listener for
-   * port/tls/crypto/padding changes, kill all sessions on crypto/tls mode
-   * switches, and apply everything else immediately without rebuilding.
-   * Throws on listener rebuild failure (caller rolls back the config file).
+   * Apply a full gateway config transaction: validate and apply reversible
+   * runtime changes first, persist atomically, then commit control/session
+   * side effects. Listener changes cover host/port/tls/crypto; everything else
+   * applies without rebuilding. Any failure restores runtime and disk state.
    */
   async function applyConfig(next: GatewayConfig): Promise<{ reloaded: boolean }> {
     const prev = state;
     const modeSwitch = next.crypto !== prev.cfg.crypto || next.tls !== prev.cfg.tls;
     const listenerChange =
+      next.host !== prev.cfg.host ||
       next.port !== prev.cfg.port ||
       next.tls !== prev.cfg.tls ||
       next.crypto !== prev.cfg.crypto;
-    // Fail-loud: reject invalid allowIps/CIDR entries before persisting.
+    // Fail-loud: reject invalid allowIps/CIDR entries before changing runtime or disk.
     compileAllowIps(next.allowIps);
-    saveGatewayConfigFile(next);
-
-    if (!next.enabled) {
-      stopGateway();
-      syncManagerOpts(next);
-      state = { cfg: next, enabled: false, login: makeLogin(next) };
-      scheduleTokenRotation(state.cfg);
-      refreshControl(next);
-      return { reloaded: prev.enabled };
-    }
-    if (!prev.enabled) {
-      // Re-enabling: (re)start the listener.
-      await rebuildListener(next, true);
-      // Fail-loud runtime guard on the ACTUAL bound address; on failure the
-      // caller (settings-api) rolls the config back. Stop the freshly bound
-      // listener so no half-open/plaintext listener survives.
-      try {
-        assertCryptoAllowedForHost(next, listener.currentBound!);
-      } catch (err) {
-        stopGateway();
-        throw err;
-      }
-      logAccess(next, listener.currentBound!);
-      scheduleTokenRotation(state.cfg);
-      refreshControl(next);
-      return { reloaded: true };
-    }
-    if (!listenerChange) {
-      // Immediate apply, no rebuild (allowIps/knownProxy/iterations/session/
-      // audit/maxBackoffMs).
-      syncManagerOpts(next);
-      limiter.setMaxBackoffMs(next.maxBackoffMs);
-      state = { cfg: next, enabled: true, login: makeLogin(next) };
-      scheduleTokenRotation(state.cfg);
-      refreshControl(next);
-      return { reloaded: false };
-    }
-    // Hot reload of listener-affecting fields.
-    await rebuildListener(next, true);
-    // Fail-loud runtime guard on the ACTUAL bound address; on failure the
-    // caller (settings-api) rolls the config back. The previous listener was
-    // already released by the same-port rebuild path, so stop the fresh one to
-    // avoid leaving a plaintext listener bound on the new address.
+    let listenerChanged = false;
     try {
-      assertCryptoAllowedForHost(next, listener.currentBound!);
+      if (!next.enabled) {
+        await stopGateway();
+        listenerChanged = prev.enabled;
+        syncManagerOpts(next);
+        limiter.setMaxBackoffMs(next.maxBackoffMs);
+        state = { cfg: next, enabled: false, login: makeLogin(next) };
+      } else if (!prev.enabled) {
+        // Re-enabling: bind and validate the candidate before state is committed.
+        await rebuildListener(next, true);
+        listenerChanged = true;
+        syncManagerOpts(next);
+        limiter.setMaxBackoffMs(next.maxBackoffMs);
+      } else if (!listenerChange) {
+        // Immediate apply. The current actual bound address must be checked when
+        // allowInsecureRemote changes even though no socket rebuild is needed.
+        const bound = listener.currentBound;
+        if (!bound) throw new Error('remote-gateway: enabled gateway has no bound listener');
+        assertCryptoAllowedForHost(next, bound);
+        syncManagerOpts(next);
+        limiter.setMaxBackoffMs(next.maxBackoffMs);
+        state = { cfg: next, enabled: true, login: makeLogin(next) };
+        listener.setActiveConfig(next);
+      } else {
+        // Hot reload of host/port/tls/crypto. Listener validates the actual
+        // bound address before swapping and keeps rollback responsibility local.
+        await rebuildListener(next, true);
+        listenerChanged = true;
+        syncManagerOpts(next);
+        limiter.setMaxBackoffMs(next.maxBackoffMs);
+      }
+
+      // Persist only after all reversible runtime changes have succeeded. This
+      // prevents a rejected candidate from ever becoming the durable config.
+      saveGatewayConfigFile(next);
+      scheduleTokenRotation(next);
+      await refreshControl(next);
+      // Session invalidation is deliberately last: if persistence or the
+      // control endpoint fails, rollback can still preserve established sessions.
+      if (modeSwitch) sessions.killAll('mode-switch');
+      if (next.enabled && listener.currentBound) logAccess(next, listener.currentBound);
+      return { reloaded: listenerChanged };
     } catch (err) {
-      stopGateway();
+      // Restore the complete runtime view, including listener, policy, limiter,
+      // control endpoint and durable config. No caller-side YAML-only rollback.
+      try {
+        const needsListenerRestore = prev.enabled
+          ? listenerChanged || !listener.currentBound
+          : listener.currentBound !== null;
+        if (needsListenerRestore) {
+          if (prev.enabled) await rebuildListener(prev.cfg, true, prev.cfg);
+          else await stopGateway();
+        }
+      } catch (restoreErr) {
+        logger.error('gateway: config rollback listener failed: %s', (restoreErr as Error).message);
+      }
+      state = prev;
+      listener.setActiveConfig(prev.cfg);
+      syncManagerOpts(prev.cfg);
+      limiter.setMaxBackoffMs(prev.cfg.maxBackoffMs);
+      scheduleTokenRotation(prev.cfg);
+      try {
+        await refreshControl(prev.cfg);
+      } catch (restoreErr) {
+        logger.error('gateway: config rollback control endpoint failed: %s', (restoreErr as Error).message);
+      }
+      try {
+        saveGatewayConfigFile(prev.cfg);
+      } catch (restoreErr) {
+        logger.error('gateway: config rollback persistence failed: %s', (restoreErr as Error).message);
+      }
       throw err;
     }
-    if (modeSwitch) sessions.killAll('mode-switch');
-    scheduleTokenRotation(state.cfg);
-    refreshControl(next);
-    return { reloaded: true };
   }
 
-  function refreshControl(c: GatewayConfig): void {
+  async function refreshControl(c: GatewayConfig): Promise<void> {
     // null or 0 => control endpoint off (0 is a well-known "disabled" value).
     const port = c.controlPort != null && c.controlPort > 0 ? c.controlPort : null;
-    if (port === lastControlPort) return; // no change
-    // Change (incl. 0/null -> off): close the old listener first, then bind
-    // the new value. Control port edits now take effect at runtime.
-    if (controlServer) {
-      void listener.closeServer(controlServer);
+    if (port === lastControlPort && (!port || controlServer !== null)) return;
+    const old = controlServer;
+    const oldPort = lastControlPort;
+    if (old && port !== null && oldPort === port) {
+      // A same-port control refresh must release the old socket first; a
+      // candidate-first bind would deterministically fail with EADDRINUSE.
       controlServer = null;
+      lastControlPort = null;
+      await listener.closeServer(old);
+      try {
+        const candidate = await startControl(port);
+        controlServer = candidate;
+        lastControlPort = port;
+      } catch (err) {
+        // The old endpoint was already released. Leave the pointers clear and
+        // let applyConfig's outer rollback report the bind failure.
+        throw err;
+      }
+      return;
     }
+    // Bind a replacement on a different port before closing the old endpoint.
+    // A failed bind therefore leaves the old CLI status channel intact.
+    const candidate = port == null ? null : await startControl(port);
+    try {
+      if (old) await listener.closeServer(old);
+    } catch (err) {
+      if (candidate) await listener.closeServer(candidate);
+      controlServer = old;
+      lastControlPort = oldPort;
+      throw err;
+    }
+    controlServer = candidate;
     lastControlPort = port;
-    if (port != null) startControl(port);
   }
 
-  function startControl(port: number): void {
-    lastControlPort = port;
-    const ctl = http.createServer((req, res) => {
-      const pathname = (req.url ?? '/').split('?')[0];
-      if (req.method === 'GET' && pathname === '/status') {
-        settingsApi.writeJson(res, 200, controlStatus());
-      } else {
-        settingsApi.writeJson(res, 404, { ok: false });
-      }
+  function startControl(port: number): Promise<http.Server> {
+    return new Promise((resolve, reject) => {
+      const ctl = http.createServer((req, res) => {
+        const pathname = (req.url ?? '/').split('?')[0];
+        if (req.method === 'GET' && pathname === '/status') {
+          settingsApi.writeJson(res, 200, controlStatus());
+        } else {
+          settingsApi.writeJson(res, 404, { ok: false });
+        }
+      });
+      let settled = false;
+      const fail = (err: Error): void => {
+        if (settled) return;
+        settled = true;
+        void listener.closeServer(ctl).finally(() => reject(err));
+      };
+      ctl.once('error', fail);
+      ctl.once('listening', () => {
+        if (settled) return;
+        settled = true;
+        ctl.off('error', fail);
+        resolve(ctl);
+      });
+      ctl.on('error', (e: Error) => {
+        if (settled) logger.warn('control endpoint error: %s', e.message);
+      });
+      ctl.listen(port, '127.0.0.1');
     });
-    ctl.on('error', (e: Error) => logger.warn('control endpoint error: %s', e.message));
-    ctl.listen(port, '127.0.0.1');
-    controlServer = ctl;
   }
+
 
   function controlStatus(): Record<string, unknown> {
     const st = state;
@@ -706,14 +779,19 @@ export async function apply(ctx: Context): Promise<void> {
   });
 
   ctx.effect(() => {
-    return () => {
+    return async () => {
       if (tokenTimer) {
         clearTimeout(tokenTimer);
         tokenTimer = null;
       }
       unregisterApi();
-      listener.stop();
-      if (controlServer) void listener.closeServer(controlServer);
+      await listener.stop();
+      if (controlServer) {
+        const ctl = controlServer;
+        controlServer = null;
+        lastControlPort = null;
+        await listener.closeServer(ctl);
+      }
       sessions.dispose();
       stopChallengeSweeper();
       stopResumeChallengeSweeper();
@@ -746,20 +824,10 @@ export async function apply(ctx: Context): Promise<void> {
       }
     }
     await listener.start(state.cfg);
-    // Fail-loud runtime guard on the ACTUAL bound address (the host string may
-    // be '::' which falls back to '0.0.0.0' on hosts without IPv6). On failure
-    // the whole plugin start aborts; stop the just-bound listener so no
-    // plaintext listener survives the rejection.
-    try {
-      assertCryptoAllowedForHost(state.cfg, listener.currentBound!);
-    } catch (err) {
-      stopGateway();
-      throw err;
-    }
-    if (firstEnable) logAccess(cfg, listener.currentBound!);
+    if (firstEnable && listener.currentBound) logAccess(cfg, listener.currentBound);
   }
   scheduleTokenRotation(state.cfg);
-  refreshControl(state.cfg); // starts control endpoint when a valid port is set
+  await refreshControl(state.cfg); // starts control endpoint when a valid port is set
 }
 
 export default { name, inject, apply };

@@ -39,6 +39,10 @@ import {
   encodeRidProofPlain,
   deriveRefreshProofKey,
   encodeRefreshProofPlain,
+  deriveDeviceProofResponseKey,
+  deriveRefreshEnvelopeKey,
+  encodeRefreshEnvelopePlain,
+  decodeRefreshEnvelopePlain,
   b64,
   deriveSessionKey,
   deriveDirectionKeys,
@@ -568,15 +572,31 @@ test('encodeRidProofPlain: canonical and round-trips through AEAD; op is bound',
 
 test('refresh-proof primitives are CLIENT-COMPAT only (F2): present but the server no longer verifies them', async () => {
   const rid = randomBytes(32);
-  const deviceId = b64(randomBytes(16));
+  const deviceId = b64(randomBytes(32));
   const kp = await aeadKeyFromBytes(await deriveRefreshProofKey(rid));
   assert.equal(kp.length, KEY_LEN);
   const plain = encodeRefreshProofPlain({ op: 'refresh', version: PROTOCOL_VERSION, deviceId, ridHex: Buffer.from(rid).toString('hex') });
   const nonce = randomBytes(NONCE_LEN);
   const ct = await aeadEncrypt(kp, nonce, plain);
   assert.deepEqual(await aeadDecrypt(kp, nonce, ct), plain);
-  // Domain-separated from the rid proof.
   assert.ok(!bytesEqual(await deriveRefreshProofKey(rid), await deriveRidProofKey(rid)));
+});
+
+test('refresh envelope and device response use strict bound fields and separate keys', async () => {
+  const ikm = randomBytes(KEY_LEN);
+  const rid = randomBytes(32);
+  const deviceId = b64(randomBytes(32));
+  const sessionId = b64(randomSessionId());
+  const challenge = b64(randomBytes(32));
+  const refresh = b64(new Uint8Array(88));
+  const ridHex = Buffer.from(rid).toString('hex');
+  const plain = encodeRefreshEnvelopePlain({ op: 'refresh-envelope', version: PROTOCOL_VERSION, deviceId, sessionId, challenge, ridHex, refresh });
+  const decoded = decodeRefreshEnvelopePlain(plain);
+  assert.deepEqual(decoded, { op: 'refresh-envelope', version: PROTOCOL_VERSION, deviceId, sessionId, challenge, ridHex, refresh });
+  const loginKey = await deriveRefreshEnvelopeKey(ikm, randomBytes(32));
+  const responseKey = await deriveDeviceProofResponseKey(ikm);
+  assert.ok(!bytesEqual(loginKey, responseKey));
+  assert.throws(() => decodeRefreshEnvelopePlain(new TextEncoder().encode(`${decoded.op}\u0000${decoded.version}\u0000${deviceId}\u0000${sessionId}\u0000${challenge}\u0000${ridHex}\u0000${refresh}!`)));
 });
 
 // ---------------------------------------------------------------------------

@@ -70,6 +70,8 @@ export const INFO = {
   rotate: 'dsh-remote-rotate', // Ks' = HKDF(Ks, salt=server_random) chained, never back to k
   resumeProof: 'dsh-remote-resume-proof-v1', // Kp_resume = HKDF(Ks, info=resumeProof)
   deviceProof: 'dsh-remote-device-proof-v1', // Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
+  deviceProofResponse: 'dsh-remote-device-proof-response-v1', // refreshEnvelope response key; separate from the request proof key
+  refreshEnvelope: 'dsh-remote-refresh-envelope-v1', // login refreshEnvelope key; separate from Ks/data-plane keys
   refreshProof: 'dsh-remote-refresh-proof-v1', // (client-compat only, F2) Kp_refresh = HKDF(rid, info=refreshProof) — the AEAD control-layer refresh was REMOVED from the server; the in-repo client migrated to the device-proof flow (session-state.ts no longer references it), the export survives only for already-shipped browser bundles. Don't revive the control-layer refresh.
   ridProof: 'dsh-remote-rid-proof-v1', // Kp_rid = HKDF(rid, info=ridProof) (register-device possession proof, 审查修复 F4)
 };
@@ -223,12 +225,11 @@ export function encodeResumeProofPlain({ op, version, sessionId, tabNonce, chall
 
 /** Canonical device-proof plaintext (REMOTE_PASSIVE_MITM_PLAN §5.3). A
  * NUL-joined UTF-8 string binding the operation, protocol version, deviceId,
- * challenge, the server's ephemeral public key and the device public key. All
- * dynamic fields are fixed-length base64, so the NUL separator cannot collide
- * with the payload. Used verbatim by the node gateway (verification), the
- * browser client (encryption) and the tests. */
-export function encodeDeviceProofPlain({ op, version, deviceId, challenge, serverEphemeralPublicKey, devicePublicKey }) {
-  const s = `${op}\u0000${version}\u0000${deviceId}\u0000${challenge}\u0000${serverEphemeralPublicKey}\u0000${devicePublicKey}`;
+ * CURRENT rid, challenge, the server's ephemeral public key and the device
+ * public key. The rid is encrypted inside the proof and never appears in the
+ * HTTP body. */
+export function encodeDeviceProofPlain({ op, version, deviceId, ridHex, challenge, serverEphemeralPublicKey, devicePublicKey }) {
+  const s = `${op}\u0000${version}\u0000${deviceId}\u0000${ridHex}\u0000${challenge}\u0000${serverEphemeralPublicKey}\u0000${devicePublicKey}`;
   return te.encode(s);
 }
 
@@ -276,6 +277,75 @@ export function deriveSessionKey(k, ss, salt) {
  * its ephemeral private key when the challenge is consumed. */
 export function deriveDeviceProofKey(ikm) {
   return hkdf(ikm, te.encode(INFO.deviceProof));
+}
+
+/** Key used only to encrypt the device-proof refresh response envelope. It is
+ * deliberately distinct from the request proof key so a request ciphertext
+ * cannot be repurposed as a response, even when both use the same ECDH secret. */
+export function deriveDeviceProofResponseKey(ikm) {
+  return hkdf(ikm, te.encode(INFO.deviceProofResponse));
+}
+
+/** Key used only for the login refreshEnvelope. The complete login Ks is
+ * fed as IKM and the session salt is bound as HKDF salt, so the envelope is
+ * coupled to the authenticated login session and domain-separated from all
+ * data-plane/proof keys. */
+export function deriveRefreshEnvelopeKey(ikm, salt) {
+  return hkdf(ikm, te.encode(INFO.refreshEnvelope), salt);
+}
+
+/** Canonical refreshEnvelope plaintext. The field order and NUL separators are
+ * part of the wire contract; all values are fixed-format base64/ASCII strings.
+ * `r` is encrypted inside this envelope and never appears in ordinary JSON. */
+export function encodeRefreshEnvelopePlain({ op, version, deviceId, sessionId = '', challenge = '', ridHex, refresh }) {
+  const s = `${op}\u0000${version}\u0000${deviceId}\u0000${sessionId}\u0000${challenge}\u0000${ridHex}\u0000${refresh}`;
+  return te.encode(s);
+}
+
+/** Device-proof response envelope key/plaintext helpers use the same canonical
+ * field binding but a distinct HKDF domain and response nonce. */
+export function encodeDeviceProofResponsePlain({ op, version, deviceId, challenge, sessionId = '', ridHex, refresh }) {
+  return encodeRefreshEnvelopePlain({ op, version, deviceId, sessionId, challenge, ridHex, refresh });
+}
+
+/** Strictly parse the canonical refresh envelope plaintext. Callers must still
+ * compare the returned fields to their request/response context and re-encode
+ * them before accepting the envelope. */
+export function decodeRefreshEnvelopePlain(bytes) {
+  let s;
+  try {
+    s = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw new ProtocolError('refresh envelope is not UTF-8', 'envelope');
+  }
+  const fields = s.split('\u0000');
+  if (fields.length !== 7) throw new ProtocolError('malformed refresh envelope', 'envelope');
+  const [op, versionText, deviceId, sessionId, challenge, ridHex, refresh] = fields;
+  if (!op || !/^\d+$/.test(versionText) || String(Number(versionText)) !== versionText || !deviceId || !sessionId || !challenge) {
+    throw new ProtocolError('malformed refresh envelope fields', 'envelope');
+  }
+  if (!/^[0-9a-f]{64}$/.test(ridHex) || !/^[A-Za-z0-9+/]+={0,2}$/.test(refresh)) {
+    throw new ProtocolError('malformed refresh envelope fields', 'envelope');
+  }
+  // Every dynamic field is canonical base64. Buffer.atob implementations can
+  // otherwise accept ignored characters or non-zero trailing bits, allowing a
+  // field to compare differently from the bytes it is meant to represent.
+  const decodedValues = [];
+  for (const value of [deviceId, sessionId, challenge, refresh]) {
+    let bytesValue;
+    try {
+      bytesValue = unb64(value);
+    } catch {
+      throw new ProtocolError('malformed refresh envelope base64', 'envelope');
+    }
+    if (b64(bytesValue) !== value) throw new ProtocolError('non-canonical refresh envelope base64', 'envelope');
+    decodedValues.push(bytesValue);
+  }
+  if (decodedValues[0].length !== 32 || decodedValues[1].length !== SESSION_ID_LEN ||
+      decodedValues[2].length !== 32 || decodedValues[3].length !== 88) {
+    throw new ProtocolError('malformed refresh envelope lengths', 'envelope');
+  }
+  return { op, version: Number(versionText), deviceId, sessionId, challenge, ridHex, refresh };
 }
 
 /** Rid-proof key for the register-device possession proof (审查修复 F4):

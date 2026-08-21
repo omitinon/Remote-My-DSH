@@ -1,19 +1,26 @@
-// DSH remote gateway — integration tests: 远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3) — 服务端端到端
-//
-// Split from tests/integration.test.js (A4) — assertions unchanged.
-// Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
-// helpers, WS framing) live in ./helpers.js; this file runs against the
-// BUILT plugin (../../lib/index.js) exactly as a DSH host would load it.
+// DSH remote gateway — real device-proof refresh integration coverage.
+// The current contract deliberately has no anonymous `{ r }` refresh path:
+// complete R values stay inside encrypted login/refresh envelopes.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import * as core from '../../lib/protocol/core.js';
-import { te, httpRequest, httpJson, bootEnv, login, setCookieValue, rpcStatus, pingReq, rpcJson, apiReq } from './helpers.js';
+import {
+  httpJson,
+  bootEnv,
+  login,
+  deriveLoginSession,
+  decryptLoginRefreshEnvelope,
+  registerDevice,
+  deviceProofRefresh,
+  sessionFromDeviceRefresh,
+  resumeHandshake,
+  rpcStatus,
+  pingReq,
+  apiReq,
+  rpcJson,
+} from './helpers.js';
 
-// ===========================================================================
-// 远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3.2/§3.3) — 服务端端到端
-// ===========================================================================
-
-describe('远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3)', () => {
+describe('remote refresh device-proof integration', () => {
   let env;
   let gw;
   let innerBase;
@@ -28,149 +35,178 @@ describe('远程访问凭据刷新 (REMOTE_AUTH_REFRESH_PLAN §3)', () => {
     await env.close();
   });
 
-  test('login(remember=true) carries r; cookie Max-Age=7200; /remote/refresh mints a working session', async () => {
-    // 1) login with remember=true -> r + Max-Age cookie.
-    const paramsRes = await httpJson(gw, '/remote/login-params');
-    const params = paramsRes.json;
-    const k = await core.pbkdf2(te.encode(env.token), core.unb64(params.salt), params.iterations);
-    const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
-    const { publicKey: clientPub, privateKey: clientPriv } = await core.generateEcdhKeyPair();
-    const challenge = core.unb64(params.challenge);
-    const plain = new Uint8Array(challenge.length + clientPub.length);
-    plain.set(challenge, 0);
-    plain.set(clientPub, challenge.length);
-    const nonce = core.randomBytes(core.NONCE_LEN);
-    const proof = await core.aeadEncrypt(kp, nonce, plain);
-    const lg = await httpJson(gw, '/login', {
-      method: 'POST',
-      json: {
-        preSessionId: params.preSessionId,
-        nonce: core.b64(nonce),
-        proof: core.b64(proof),
-        remember: true,
+  async function rememberedDevice() {
+    const lg = await login(gw, env.token, true);
+    assert.equal(lg.res.status, 200);
+    const sess = await deriveLoginSession(lg);
+    const envelope = await decryptLoginRefreshEnvelope(lg, sess);
+    const registration = await registerDevice(gw, lg, sess, envelope);
+    assert.equal(registration.response.status, 200);
+    return {
+      lg,
+      sess,
+      envelope,
+      device: {
+        deviceId: envelope.deviceId,
+        devicePriv: registration.pair.privateKey,
+        devicePubB64: registration.body.devicePub,
       },
+    };
+  }
+
+  test('ordinary login and refresh JSON never expose complete R; naked R is rejected', async () => {
+    const plain = await login(gw, env.token, false);
+    assert.equal(plain.res.status, 200);
+    assert.equal(Object.hasOwn(plain.res.json, 'r'), false);
+
+    const remembered = await login(gw, env.token, true);
+    const envelope = await decryptLoginRefreshEnvelope(remembered);
+    const r = envelope.refresh;
+    assert.equal(Object.hasOwn(remembered.res.json, 'r'), false);
+    assert.equal(JSON.stringify(remembered.res.json).includes(r), false);
+
+    const naked = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { r },
     });
-    assert.equal(lg.status, 200);
-    assert.equal(lg.json.ok, true);
-    assert.ok(typeof lg.json.r === 'string' && lg.json.r.length > 0, 'remember login carries r');
-    assert.equal(lg.json.devicePub, '', 'login response carries an empty devicePub pending marker');
-    const cookie = setCookieValue(lg.headers);
-    assert.match(cookie, /Max-Age=7200/, 'cookie persists 2h');
-    assert.match(cookie, /HttpOnly/);
+    assert.equal(naked.status, 401);
+    assert.equal(naked.json.error, 'device-proof-required');
+    assert.equal(JSON.stringify(naked.json).includes(r), false);
 
-    // 2) Bind the device public key through the authenticated control layer.
-    //    The login session drives an /api/rpc register-device frame carrying a
-    //    rid-possession proof (审查修复 F4) — mirroring src/web/login.js.
-    const ss = await core.ecdhSecret(clientPriv, core.unb64(params.serverPub));
-    const ks = await core.deriveSessionKey(k, ss, core.unb64(lg.json.salt));
-    const dirs = await core.deriveDirectionKeys(ks);
-    const c2sKey = await core.aeadKeyFromBytes(dirs.c2s);
-    const s2cKey = await core.aeadKeyFromBytes(dirs.s2c);
-    const conf = await core.decodeFrame(s2cKey, core.unb64(lg.json.frame));
-    const sess = {
-      sessionId: core.unb64(lg.json.sessionId),
-      c2sKey,
-      s2cKey,
-      seq: { next: conf.seq + 1, take() { return this.next++; } },
-    };
-    const devPair = await core.generateEcdhKeyPair();
-    const devicePubB64 = core.b64(devPair.publicKey);
-    const rawR = core.unb64(lg.json.r);
-    const rid = rawR.subarray(0, 32);
-    const rpKp = await core.aeadKeyFromBytes(await core.deriveRidProofKey(rid));
-    const rpNonce = core.randomBytes(core.NONCE_LEN);
-    const rpCt = await core.aeadEncrypt(
-      rpKp,
-      rpNonce,
-      core.encodeRidProofPlain({ op: 'rid-proof', version: core.PROTOCOL_VERSION, deviceId: lg.json.deviceId }),
-    );
-    const rpBody = new Uint8Array(rpNonce.length + rpCt.length);
-    rpBody.set(rpNonce, 0);
-    rpBody.set(rpCt, rpNonce.length);
-    const reg = await rpcJson(gw, sess, apiReq(
-      'reg-device',
-      '/remote/register-device',
-      { deviceId: lg.json.deviceId, devicePub: devicePubB64, ridProof: core.b64(rpBody) },
-    ));
-    assert.equal(reg.status, 200, 'register-device control frame accepted');
-    assert.equal(reg.body.ok, true, 'registered ok');
-
-    // 3) Kill every in-memory session (simulate gateway restart / expiry).
-    const logoutAll = await httpJson(innerBase, '/api/remote-gateway/logout-all', { method: 'POST' });
-    assert.equal(logoutAll.status, 200);
-
-    // 4) POST /remote/refresh with the remembered r -> a brand-new main session
-    // whose conf frame decrypts under Ks = deriveRefreshKey(rid, serverRandom).
-    assert.equal(rawR.length, 88, 'R blob is 88 bytes');
-    const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r: lg.json.r } });
-    assert.equal(rf.status, 200);
-    assert.equal(rf.json.ok, true);
-    assert.equal(rf.json.cryptoOff, false);
-    assert.ok(rf.json.sessionId && rf.json.salt && rf.json.frame, 'refresh response mirrors login shape');
-    const ksRefresh = await core.deriveRefreshKey(rid, core.unb64(rf.json.salt));
-    const rfDirs = await core.deriveDirectionKeys(ksRefresh);
-    const rfS2cKey = await core.aeadKeyFromBytes(rfDirs.s2c);
-    const rfC2sKey = await core.aeadKeyFromBytes(rfDirs.c2s);
-    const rfConf = await core.decodeFrame(rfS2cKey, core.unb64(rf.json.frame));
-    assert.equal(rfConf.dir, core.DIR_S2C);
-    const rfp = core.parsePayload(rfConf.payload);
-    assert.equal(rfp.t, 'conf');
-    assert.equal(rfp.sessionId, rf.json.sessionId, 'conf frame carries the new sessionId');
-    const refreshCookie = setCookieValue(rf.headers);
-    assert.match(refreshCookie, /Max-Age=7200/);
-
-    // 5) The refreshed session drives the data plane.
-    const rfsess = {
-      sessionId: core.unb64(rf.json.sessionId),
-      c2sKey: rfC2sKey,
-      s2cKey: rfS2cKey,
-      seq: { next: 0, take() { return this.next++; } },
-    };
-    const res = await rpcStatus(gw, rfsess, pingReq('refresh-rpc-1'));
-    assert.equal(res.status, 200, 'refreshed session proxies business data');
+    const extra = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { deviceId: remembered.res.json.deviceId, r, nonce: 'x', proof: 'y', challenge: 'z' },
+    });
+    assert.equal(extra.status, 401);
+    assert.equal(extra.json.error, 'device-proof-required');
+    assert.equal(JSON.stringify(extra.json).includes(r), false);
   });
 
-  test('remote gateway refuses settings-API mutations; read-only GET stays open', async () => {
-    // The panel hides itself when remote, but the gateway must hard-refuse any
-    // non-GET /api/remote-gateway/* from the remote path (double-guard).
-    const put = await httpJson(gw, '/api/remote-gateway/config', {
-      method: 'PUT',
+  test('device-proof phase one/two decrypts response envelope, rotates rid, and mints AEAD session', async () => {
+    const { device, envelope: loginEnvelope } = await rememberedDevice();
+    const oldRidHex = loginEnvelope.ridHex;
+    const refreshed = await deviceProofRefresh(gw, device, oldRidHex);
+    assert.equal(refreshed.phaseOne.status, 200);
+    assert.equal(refreshed.response.status, 200);
+    assert.equal(Object.hasOwn(refreshed.response.json, 'r'), false);
+    assert.equal(JSON.stringify(refreshed.response.json).includes(refreshed.envelope.refresh), false);
+    assert.equal(refreshed.envelope.ridHex.length, 64);
+    assert.notEqual(refreshed.envelope.ridHex, oldRidHex);
+
+    const session = await sessionFromDeviceRefresh(refreshed, oldRidHex);
+    const rpc = await rpcStatus(gw, session, pingReq('device-refresh-rpc'));
+    assert.equal(rpc.status, 200);
+    const business = await rpcJson(gw, session, apiReq('device-refresh-api', '/api/ping', {}));
+    assert.equal(business.status, 200);
+    assert.equal(business.body.ok, true);
+  });
+
+  test('old rid proof cannot refresh after rotation; current rid can rotate again', async () => {
+    const { device, envelope: loginEnvelope } = await rememberedDevice();
+    const first = await deviceProofRefresh(gw, device, loginEnvelope.ridHex);
+    assert.equal(first.response.status, 200);
+    const firstRidHex = first.envelope.ridHex;
+
+    const replayedR = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { r: loginEnvelope.refresh },
+    });
+    assert.equal(replayedR.status, 401);
+    assert.equal(replayedR.json.error, 'device-proof-required', 'replayed complete R never enters refresh verification');
+    assert.equal(Object.hasOwn(replayedR.json, 'refreshEnvelope'), false);
+
+    // Rotate once more before trying the stale proof. This avoids the deliberate
+    // per-device failure backoff affecting the valid current-rid rotation below.
+    const second = await deviceProofRefresh(gw, device, firstRidHex);
+    assert.equal(second.response.status, 200);
+    assert.notEqual(second.envelope.ridHex, firstRidHex);
+    assert.notEqual(second.envelope.ridHex, loginEnvelope.ridHex);
+
+    // A fresh phase-one challenge is valid, but proof plaintext binds the old
+    // rid. The server must reject it without exposing a new session/envelope.
+    const stale = await deviceProofRefresh(gw, device, loginEnvelope.ridHex);
+    assert.equal(stale.phaseOne.status, 200);
+    assert.equal(stale.response.status, 401);
+    assert.equal(stale.response.json.error, 'bad-proof', 'proof bound to an old rid is rejected');
+    assert.equal(Object.hasOwn(stale.response.json, 'refreshEnvelope'), false);
+
+    const session = await sessionFromDeviceRefresh(second, firstRidHex);
+    const result = await rpcStatus(gw, session, pingReq('second-rotation-rpc'));
+    assert.equal(result.status, 200);
+  });
+
+  test('two independent tabNonce resume challenges can coexist and mint separate tab sessions', async () => {
+    const lg = await login(gw, env.token, true);
+    const main = await deriveLoginSession(lg);
+    const [tabA, tabB] = await Promise.all([
+      resumeHandshake(gw, main),
+      resumeHandshake(gw, main),
+    ]);
+    assert.notEqual(tabA.phaseOne.json.challenge, tabB.phaseOne.json.challenge);
+    assert.notEqual(tabA.phaseOne.json.serverRandom, tabB.phaseOne.json.serverRandom);
+    assert.notEqual(tabA.phaseTwo.json.tabSessionId, tabB.phaseTwo.json.tabSessionId);
+    assert.equal((await rpcStatus(gw, tabA, pingReq('resume-tab-a'))).status, 200);
+    assert.equal((await rpcStatus(gw, tabB, pingReq('resume-tab-b'))).status, 200);
+  });
+
+  test('concurrent identical device proofs share one rotation result', async () => {
+    const { device, envelope: loginEnvelope } = await rememberedDevice();
+    const phaseOne = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { deviceId: device.deviceId },
+    });
+    assert.equal(phaseOne.status, 200);
+    const challenge = phaseOne.json.challenge;
+    const serverEphemeralPublicKey = phaseOne.json.serverEphemeralPublicKey;
+    const ss = await core.ecdhSecret(device.devicePriv, core.unb64(serverEphemeralPublicKey));
+    const proofKey = await core.aeadKeyFromBytes(await core.deriveDeviceProofKey(ss));
+    const nonce = core.randomBytes(core.NONCE_LEN);
+    const proof = await core.aeadEncrypt(
+      proofKey,
+      nonce,
+      core.encodeDeviceProofPlain({
+        op: 'refresh',
+        version: core.PROTOCOL_VERSION,
+        deviceId: device.deviceId,
+        ridHex: loginEnvelope.ridHex,
+        challenge,
+        serverEphemeralPublicKey,
+        devicePublicKey: device.devicePubB64,
+      }),
+    );
+    const body = {
+      deviceId: device.deviceId,
+      challenge,
+      nonce: core.b64(nonce),
+      proof: core.b64(proof),
+    };
+    const [one, two] = await Promise.all([
+      httpJson(gw, '/remote/refresh', { method: 'POST', json: body }),
+      httpJson(gw, '/remote/refresh', { method: 'POST', json: body }),
+    ]);
+    assert.equal(one.status, 200);
+    assert.equal(two.status, 200);
+    assert.equal(one.json.sessionId, two.json.sessionId, 'concurrent requests share one minted session');
+    assert.equal(one.json.refreshEnvelope, two.json.refreshEnvelope, 'concurrent requests share one rotated envelope');
+  });
+
+  test('unknown device, malformed requests and crypto-on settings remain fail-closed', async () => {
+    const unknown = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
+      json: { deviceId: 'not-a-real-device' },
+    });
+    assert.equal(unknown.status, 401);
+    assert.equal(unknown.json.error, 'no-device');
+
+    const missing = await httpJson(gw, '/remote/refresh', {
+      method: 'POST',
       json: {},
     });
-    assert.equal(put.status, 403);
-    assert.equal(put.json.error, 'remote-mutations-disabled');
-
-    const rot = await httpJson(gw, '/api/remote-gateway/token/rotate', { method: 'POST' });
-    assert.equal(rot.status, 403);
-
-    const disable = await httpJson(gw, '/api/remote-gateway/token/disable', { method: 'POST' });
-    assert.equal(disable.status, 403);
-
-    const logoutAll = await httpJson(gw, '/api/remote-gateway/logout-all', { method: 'POST' });
-    assert.equal(logoutAll.status, 403);
-
-    // read-only GETs still route through decideAuth (double-guard lets them
-    // through; an unauthenticated remote client gets the normal 401, not 403).
-    const st = await httpJson(gw, '/api/remote-gateway/state');
-    assert.equal(st.status, 401, 'unauthenticated remote GET /state is denied by auth, not 403');
-    const cfg = await httpJson(gw, '/api/remote-gateway/config');
-    assert.equal(cfg.status, 401);
-  });
-
-  test('refresh failures: bad r -> 401; unknown verifier -> 401; POST-only route rejects GET', async () => {
-    const bad = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r: 'garbage' } });
-    assert.equal(bad.status, 401);
-    assert.equal(bad.json.error, 'bad-refresh');
-    const missing = await httpJson(gw, '/remote/refresh', { method: 'POST', json: {} });
     assert.equal(missing.status, 400);
-    const get = await httpRequest(gw, '/remote/refresh');
-    assert.equal(get.status, 404, 'GET /remote/refresh is not routed (asset 404)');
-    // The AEAD control-layer refresh shape (②) is removed — a bare anonymous
-    // { deviceId, r, nonce, refreshProof } must NOT mint a session (审查修复 F2).
-    const removed = await httpJson(gw, '/remote/refresh', {
-      method: 'POST',
-      json: { deviceId: 'any-device', r: 'AAAA', nonce: 'x'.repeat(16), refreshProof: 'y'.repeat(40) },
-    });
-    assert.notEqual(removed.status, 200, 'the ② shape never mints a session');
+    assert.equal(missing.json.error, 'bad-request');
+
+    const state = await httpJson(innerBase, '/api/remote-gateway/state');
+    assert.equal(state.status, 200);
+    assert.equal(state.json.cryptoEnabled, true);
   });
 });

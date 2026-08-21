@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { httpJson, bootEnv, login, sessionFromLogin, rpcStatus, pingReq } from './helpers.js';
+import { httpJson, bootEnv, login, sessionFromLogin, decryptLoginRefreshEnvelope, rpcStatus, pingReq } from './helpers.js';
 
 // §1.2: tokenLifetime 'once' — the first successful login rotates the token
 // (gateway.yml + verifier rewritten) without killing the session it created.
@@ -51,8 +51,10 @@ describe("tokenLifetime: 'once' — first login rotates the token; session survi
     const lg = await login(gw, bootToken, true);
     assert.equal(lg.res.status, 200, 'current token login accepted');
     const s = await sessionFromLogin(lg);
-    const r = lg.res.json.r;
-    assert.ok(typeof r === 'string' && r.length > 0, 'remember login minted an R');
+    const envelope = await decryptLoginRefreshEnvelope(lg, s);
+    const r = envelope.refresh;
+    assert.equal(Object.hasOwn(lg.res.json, 'r'), false, 'remember login JSON omits complete R');
+    assert.ok(typeof r === 'string' && r.length > 0, 'remember envelope decrypted an R');
 
     // The token was rotated BEFORE the login response arrived (§3.5).
     const rotatedToken = gatewayFileToken();
@@ -75,6 +77,6 @@ describe("tokenLifetime: 'once' — first login rotates the token; session survi
     // observable on status alone (§2.5).
     const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r } });
     assert.equal(rf.status, 401, 'R minted under the consumed token is immediately void');
-    assert.equal(rf.json.error, 'rotated', 'R dies via verifier fingerprint mismatch');
+    assert.equal(rf.json.error, 'device-proof-required', 'complete R is rejected before any anonymous refresh lookup');
   });
 });

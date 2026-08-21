@@ -9,7 +9,19 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
-import { httpJson, waitFor, connectRejected, bootEnv, login, sessionFromLogin, rpcStatus, pingReq } from './helpers.js';
+import {
+  httpJson,
+  waitFor,
+  connectRejected,
+  bootEnv,
+  login,
+  sessionFromLogin,
+  decryptLoginRefreshEnvelope,
+  registerDevice,
+  deviceProofRefresh,
+  rpcStatus,
+  pingReq,
+} from './helpers.js';
 import { SettingsApi } from '../../lib/server/settings-api.js';
 
 // §9 组6 / §4.6: 设置面板 API
@@ -81,6 +93,20 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(g2.json.config.session, 'fixed:4h');
   });
 
+  test('concurrent PUT config requests are applied serially', async () => {
+    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+    const first = { ...g.json.config, session: '60s' };
+    const second = { ...g.json.config, session: '30m' };
+    const [a, b] = await Promise.all([
+      httpJson(innerBase, '/api/remote-gateway/config', { method: 'PUT', json: first }),
+      httpJson(innerBase, '/api/remote-gateway/config', { method: 'PUT', json: second }),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+    const final = await httpJson(innerBase, '/api/remote-gateway/config');
+    assert.equal(final.json.config.session, '30m', 'the queued second mutation wins deterministically');
+  });
+
   test('PUT weak PBKDF2 iterations in custom-passphrase mode -> 400, config untouched on disk', async () => {
     // v9 D25/M2: the iteration floor applies to genuine custom passphrases
     // only — random-token mode (incl. a materialised b64 token, which is what
@@ -111,8 +137,19 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     // verifier fingerprint; rotation must revoke it via fp mismatch.
     const lg = await login(gw, env.token, true);
     const s = await sessionFromLogin(lg);
-    const preRotateR = lg.res.json.r;
-    assert.ok(typeof preRotateR === 'string' && preRotateR.length > 0, 'remember login minted an R');
+    // The remembered credential is carried only inside the authenticated
+    // refreshEnvelope; ordinary login JSON must never expose a bare R.
+    assert.equal(Object.hasOwn(lg.res.json, 'r'), false, 'remember login JSON has no bare R');
+    const loginEnvelope = await decryptLoginRefreshEnvelope(lg, s);
+    const registration = await registerDevice(gw, lg, s, loginEnvelope);
+    assert.equal(registration.response.status, 200, 'remembered device is bound before rotation');
+    const device = {
+      deviceId: loginEnvelope.deviceId,
+      devicePriv: registration.pair.privateKey,
+      devicePubB64: registration.body.devicePub,
+    };
+    // registerDevice consumes c2s sequence 0; the next business frame starts at 1.
+    s.seq.next = 1;
     const beforeRes = await rpcStatus(gw, s, pingReq('pre-rotate'));
     assert.equal(beforeRes.status, 200);
 
@@ -136,10 +173,15 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
 
     const oldLogin = await login(gw, oldToken);
     assert.equal(oldLogin.res.status, 401, 'old token login rejected after rotation');
+    assert.equal(oldLogin.res.json.error, 'bad-token', 'old token receives an explicit failure response');
 
-    const rf = await httpJson(gw, '/remote/refresh', { method: 'POST', json: { r: preRotateR } });
-    assert.equal(rf.status, 401, 'pre-rotation R rejected after rotation');
-    assert.equal(rf.json.error, 'rotated', 'R dies via verifier fingerprint mismatch');
+    // The current refresh contract never accepts a bare R. Use the device-proof
+    // flow so the pre-rotation credential is actually checked after rotation.
+    const staleRefresh = await deviceProofRefresh(gw, device, loginEnvelope.ridHex);
+    assert.equal(staleRefresh.phaseOne.status, 200, 'device challenge remains reachable');
+    assert.equal(staleRefresh.response.status, 401, 'pre-rotation R rejected after rotation');
+    assert.equal(staleRefresh.response.json.error, 'rotated', 'R dies via verifier fingerprint mismatch');
+    assert.equal(Object.hasOwn(staleRefresh.response.json, 'refreshEnvelope'), false);
 
     env.token = rot.json.token; // subsequent logins use the new token
   });

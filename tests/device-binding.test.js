@@ -109,7 +109,7 @@ async function registerDevice(login, devices, store, cfg, blob, devicePub) {
   const raw = core.unb64(blob);
   const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
   const fpHex = await store.verifyFileFingerprint();
-  const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+  const deviceId = core.b64(core.randomBytes(32));
   const devicePubB64 = core.b64(devicePub);
   devices.registerDevice({
     deviceId,
@@ -139,7 +139,7 @@ describe('device binding', () => {
       // No device registered for this rid — the anonymous legacy path refuses.
       const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
       assert.equal(out.status, 401);
-      assert.equal(out.json.error, 'R_NO_DEVICE');
+      assert.equal(out.json.error, 'device-proof-required');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -155,7 +155,7 @@ describe('device binding', () => {
       const raw = core.unb64(blob);
       const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
       const fpHex = await store.verifyFileFingerprint();
-      const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+      const deviceId = core.b64(core.randomBytes(32));
       devices.registerDevice({ deviceId, devicePubB64: '', ridHex, fpHex, expiresAt: parseRefreshExp(cfg.refresh, Date.now()) });
       // Unknown device -> 401 no-device
       const unknown = await login.handleRegisterDeviceControl(fakeReq(), JSON.stringify({ deviceId: 'nope', devicePub: core.b64(core.randomBytes(65)), ridProof: core.b64(core.randomBytes(40)) }));
@@ -203,6 +203,8 @@ describe('device binding', () => {
       const { login, sessions, devices } = makeHandler(store, cfg);
       const blob = await issueRefresh(store, cfg.refresh);
       const devPair = await core.generateEcdhKeyPair();
+      const raw = core.unb64(blob);
+      const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
       const { deviceId, devicePubB64 } = await registerDevice(login, devices, store, cfg, blob, devPair.publicKey);
 
       // Phase one: { deviceId } -> challenge + server ephemeral pub.
@@ -225,18 +227,40 @@ describe('device binding', () => {
           op: 'refresh',
           version: core.PROTOCOL_VERSION,
           deviceId,
+          ridHex,
           challenge: p1.json.challenge,
           serverEphemeralPublicKey: p1.json.serverEphemeralPublicKey,
           devicePublicKey: devicePubB64,
         }),
       );
-      const p2 = await login.handleRefresh(
-        fakeReq(),
-        JSON.stringify({ deviceId, challenge: p1.json.challenge, nonce: core.b64(nonce), proof: core.b64(proof) }),
-      );
+      const phaseTwoBody = JSON.stringify({
+        deviceId,
+        challenge: p1.json.challenge,
+        nonce: core.b64(nonce),
+        proof: core.b64(proof),
+      });
+      // Same device/current-rid submissions share one promise. Both callers
+      // receive the one response/session; the one-shot challenge and registry
+      // rotation are not processed twice.
+      const [p2, concurrent] = await Promise.all([
+        login.handleRefresh(fakeReq(), phaseTwoBody),
+        login.handleRefresh(fakeReq(), phaseTwoBody),
+      ]);
       assert.equal(p2.status, 200, JSON.stringify(p2.json));
-      assert.ok(typeof p2.json.r === 'string' && p2.json.r.length > 0, 'response carries the rotated R');
-      assert.notEqual(p2.json.r, blob, 'R is rotated');
+      assert.equal(concurrent.status, 200, JSON.stringify(concurrent.json));
+      assert.equal(concurrent.json.sessionId, p2.json.sessionId, 'single-flight shares the minted session');
+      assert.equal(sessions.activeCount, 1, 'concurrent proof creates one session');
+      assert.equal('r' in p2.json, false, 'response JSON never carries the complete R');
+      assert.equal(typeof p2.json.refreshEnvelope, 'string');
+      const responseBytes = core.unb64(String(p2.json.refreshEnvelope));
+      const responseKey = await core.aeadKeyFromBytes(await core.deriveDeviceProofResponseKey(ss));
+      const responsePlain = await core.aeadDecrypt(responseKey, responseBytes.subarray(0, core.NONCE_LEN), responseBytes.subarray(core.NONCE_LEN));
+      const responseEnvelope = core.decodeRefreshEnvelopePlain(responsePlain);
+      assert.equal(responseEnvelope.op, 'device-proof-response');
+      assert.equal(responseEnvelope.deviceId, deviceId);
+      assert.equal(responseEnvelope.challenge, p1.json.challenge);
+      assert.notEqual(responseEnvelope.ridHex, ridHex, 'R is rotated');
+      assert.ok(responseEnvelope.refresh.length > 0);
       // The old R is consumed — a replay of the device proof is refused.
       const replay = await login.handleRefresh(
         fakeReq(),
@@ -247,8 +271,7 @@ describe('device binding', () => {
       // The NEW R is now bound to the same deviceId (registry rotated).
       const dev = devices.lookupDevice(deviceId);
       assert.ok(dev, 'device still registered');
-      const newRidHex = Buffer.from(core.unb64(String(p2.json.r)).subarray(0, 32)).toString('hex');
-      assert.equal(dev.ridHex, newRidHex, 'registry points at the rotated rid');
+      assert.equal(dev.ridHex, responseEnvelope.ridHex, 'registry points at the rotated rid');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
@@ -264,20 +287,15 @@ describe('device binding', () => {
       const devPair = await core.generateEcdhKeyPair();
       const { deviceId } = await registerDevice(login, devices, store, cfg, blob, devPair.publicKey);
 
-      // The ② shape used to be handled by handleAeadRefresh; that handler is
-      // GONE (审查修复 F2) — the dispatch now treats it as a device-proof
-      // phase-one request (no `proof` field), which NEVER mints a session: it
-      // only returns a challenge the client must answer with device-private-key
-      // proof. A recorded bare `{ deviceId, r, nonce, refreshProof }` can no
-      // longer mint a session.
+      // The ② shape contains a naked r and must be rejected before any
+      // challenge, registry lookup, or session creation.
       const out = await login.handleRefresh(
         fakeReq(),
         JSON.stringify({ deviceId, r: blob, nonce: core.b64(core.randomBytes(core.NONCE_LEN)), refreshProof: core.b64(core.randomBytes(40)) }),
       );
-      assert.equal(out.status, 200, 'the ② shape is downgraded to a phase-one challenge request');
-      assert.ok(!('sessionId' in out.json) && !('r' in out.json), 'the ② shape never mints a session (no sessionId, no rotated R)');
-      assert.ok(typeof out.json.challenge === 'string', 'phase one only returns a challenge');
-      // The R is untouched — no rotation happened.
+      assert.equal(out.status, 401);
+      assert.equal(out.json.error, 'device-proof-required');
+      assert.equal(sessions.get(String(out.json.sessionId || '')), undefined);
       const rec = devices.lookupDevice(deviceId);
       assert.ok(rec && rec.ridHex === Buffer.from(core.unb64(blob).subarray(0, 32)).toString('hex'), 'rid not rotated');
       sessions.dispose();
@@ -295,13 +313,13 @@ describe('device binding', () => {
       const raw = core.unb64(blob);
       const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
       const fpHex = await store.verifyFileFingerprint();
-      const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+      const deviceId = core.b64(core.randomBytes(32));
       // login remember=true registers an EMPTY-pub pending slot (no pub yet).
       devices.registerDevice({ deviceId, devicePubB64: '', ridHex, fpHex, expiresAt: parseRefreshExp(cfg.refresh, Date.now()) });
       // A structurally-valid, device-registered-but-unbound R must NOT mint.
       const out = await login.handleRefresh(fakeReq(), JSON.stringify({ r: blob }));
       assert.equal(out.status, 401);
-      assert.equal(out.json.error, 'R_NO_DEVICE', 'pending (empty-pub) R is refused via the legacy path');
+      assert.equal(out.json.error, 'device-proof-required', 'any pending-slot bare R is refused before registry lookup');
       // Same for the device-proof phase one (no pub to prove against).
       const p1 = await login.handleRefresh(fakeReq(), JSON.stringify({ deviceId }));
       assert.equal(p1.status, 401);
@@ -351,7 +369,7 @@ describe('device binding', () => {
       const raw = core.unb64(blob);
       const ridHex = Buffer.from(raw.subarray(0, 32)).toString('hex');
       const fpHex = await store.verifyFileFingerprint();
-      const deviceId = core.b64(core.randomBytes(16)).replace(/[^a-zA-Z0-9]/g, '').slice(0, 24);
+      const deviceId = core.b64(core.randomBytes(32));
       // First "process": register + consume, then dispose (persist).
       const reg1 = new DeviceRegistry(registryDir);
       reg1.registerDevice({

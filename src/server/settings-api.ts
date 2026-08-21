@@ -83,7 +83,7 @@ export interface SettingsApiDeps {
   /** Rotate the token now (fresh 32B -> verifier -> config -> state sync). */
   rotateTokenInternal: () => Promise<GatewayConfig>;
   /** Re-sync the 127.0.0.1:<controlPort> endpoint for a config. */
-  refreshControl: (c: GatewayConfig) => void;
+  refreshControl: (c: GatewayConfig) => Promise<void>;
   /** Persist gateway.yml. */
   saveGatewayConfigFile: (c: GatewayConfig) => void;
   /** Full config apply (persist + listener hot reload + session policy sync). */
@@ -91,7 +91,9 @@ export interface SettingsApiDeps {
   /** Rebuild a LoginHandler for a config (state writes). */
   makeLogin: (c: GatewayConfig) => LoginHandler;
   /** Stop the gateway listener (token-disable path). */
-  stopGateway: () => void;
+  stopGateway: () => Promise<void>;
+  /** Keep GatewayListener.activeCfg aligned after non-listener mutations. */
+  syncListenerConfig: (c: GatewayConfig) => void;
   logger: SettingsApiLogger;
   /** Profile dir (remote-audit.log tail for stateData). */
   auditDir: string;
@@ -142,8 +144,62 @@ export function accessAddresses(c: GatewayConfig): string[] {
 }
 
 /** Settings API + shared http helpers (see header). */
+interface CredentialFileSnapshot {
+  verifier: Buffer | null;
+  pepper: Buffer | null;
+}
+
 export class SettingsApi {
+  /** Serialize mutating API calls so concurrent PUT/enable/disable requests
+   * cannot derive from the same stale runtime snapshot. */
+  private mutationTail: Promise<void> = Promise.resolve();
+
   constructor(private deps: SettingsApiDeps) {}
+
+  private serializeMutation<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.mutationTail.then(fn, fn);
+    this.mutationTail = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  /** Snapshot the two credential files before a mutation which may rewrite or
+   * remove them. Keeping this here (rather than teaching the verifier store
+   * about API transactions) lets failed settings requests restore exact bytes,
+   * including the verifier's salt and pepper pairing. */
+  private snapshotCredentialFiles(): CredentialFileSnapshot {
+    const read = (name: string): Buffer | null => {
+      try {
+        const p = path.join(this.deps.auditDir, name);
+        return fs.existsSync(p) ? fs.readFileSync(p) : null;
+      } catch {
+        return null;
+      }
+    };
+    return { verifier: read('remote-verifier.json'), pepper: read('remote-pepper.key') };
+  }
+
+  private restoreCredentialFiles(snapshot: CredentialFileSnapshot): void {
+    const restore = (name: string, data: Buffer | null): void => {
+      const p = path.join(this.deps.auditDir, name);
+      if (data === null) {
+        try {
+          fs.rmSync(p, { force: true });
+        } catch {
+          // Preserve the original mutation error; rollback is best effort.
+        }
+        return;
+      }
+      fs.mkdirSync(this.deps.auditDir, { recursive: true });
+      fs.writeFileSync(p, data, { mode: 0o600 });
+      try {
+        fs.chmodSync(p, 0o600);
+      } catch {
+        // Windows ACL/mode hardening is best effort, as in config.ts.
+      }
+    };
+    restore('remote-verifier.json', snapshot.verifier);
+    restore('remote-pepper.key', snapshot.pepper);
+  }
 
   // --- shared http helpers (also used by the control plane) ------------------
 
@@ -252,19 +308,19 @@ export class SettingsApi {
           return;
         }
         if (pathname === '/api/remote-gateway/config' && req.method === 'PUT') {
-          await this.handlePutConfig(req, res);
+          await this.serializeMutation(() => this.handlePutConfig(req, res));
           return;
         }
         if (pathname === '/api/remote-gateway/enable' && req.method === 'POST') {
-          await this.handleEnable(req, res);
+          await this.serializeMutation(() => this.handleEnable(req, res));
           return;
         }
         if (pathname === '/api/remote-gateway/token/rotate' && req.method === 'POST') {
-          await this.handleTokenRotate(req, res);
+          await this.serializeMutation(() => this.handleTokenRotate(req, res));
           return;
         }
         if (pathname === '/api/remote-gateway/token/disable' && req.method === 'POST') {
-          await this.handleTokenDisable(req, res);
+          await this.serializeMutation(() => this.handleTokenDisable(req, res));
           return;
         }
         if (pathname === '/api/remote-gateway/logout-all' && req.method === 'POST') {
@@ -300,14 +356,12 @@ export class SettingsApi {
       });
       return;
     }
-    const prevCfg = state.cfg;
     try {
       const r = await this.deps.applyConfig(next);
       this.deps.audit.audit('info', 'config-write', { reloaded: r.reloaded });
       this.writeJson(res, 200, { ok: true, reloaded: r.reloaded, needsRestart: [] });
     } catch (err) {
-      // Rollback the persisted config; the old listener was never stopped.
-      this.deps.saveGatewayConfigFile(prevCfg);
+      // applyConfig owns the complete runtime + durable rollback transaction.
       this.deps.audit.audit('warn', 'config-write', {
         reason: 'reload-failed',
         error: (err as Error).message,
@@ -349,8 +403,8 @@ export class SettingsApi {
       }
     }
     const freshToken = token !== prev.cfg.token;
-    let wroteVerifier = false;
-    let prevRecord: VerifierRecord | null = null;
+    const credentialsBefore = this.snapshotCredentialFiles();
+    let applyCompleted = false;
     try {
       // Rewriting the verifier with a random salt changes the file fingerprint,
       // which revokes every outstanding R refresh credential (fp mismatch →
@@ -363,13 +417,12 @@ export class SettingsApi {
       // existing record (that mismatch used to defeat the guard on every
       // disable→enable cycle).
       const existing = await this.deps.verifier.load();
-      prevRecord = existing;
       if (freshToken || !existing || iterations !== existing.iterations) {
         await this.deps.writeVerifier(this.deps.verifier, token, iterations);
-        wroteVerifier = true;
       }
       next.enabled = true;
       const r = await this.deps.applyConfig(next);
+      applyCompleted = true;
       // Re-enabling over a running gateway with a fresh token no longer kills
       // sessions: the verifier rewrite revokes R and old-token logins, while
       // established sessions keep working (new rotation semantics §1.2).
@@ -383,38 +436,52 @@ export class SettingsApi {
         qrcodeData: token,
       });
     } catch (err) {
-      // Roll back the persisted config and restore the verifier to the previous
-      // state — but only when this attempt actually rewrote it (a skipped
-      // rewrite means the on-disk verifier already matches prev, and touching
-      // it would change the salt and kill sessions for no reason). Restoring
-      // uses the exact iteration tier the previous record was written with
-      // (prevRecord.iterations), never a fresh effectiveIterations(!) on the
-      // materialised random token, which would silently rewrite a 100k-TOKEN
-      // verifier at cfg.iterations (600k).
-      this.deps.saveGatewayConfigFile(prev.cfg);
-      if (wroteVerifier) {
-        if (prevRecord) {
-          try {
-            await this.deps.writeVerifier(this.deps.verifier, prev.cfg.token, prevRecord.iterations);
-          } catch {
-            // ignore restore failure; the config rollback is authoritative
-          }
-        } else {
-          this.deps.removeVerifierFiles();
+      // applyConfig performs the runtime/listener/control rollback for failures
+      // after it starts. Restore exact credential bytes as well: re-deriving a
+      // verifier would change its salt/fingerprint and could revoke sessions.
+      try {
+        this.restoreCredentialFiles(credentialsBefore);
+      } catch (restoreErr) {
+        this.deps.logger.warn('settings credential rollback failed: %s', (restoreErr as Error).message);
+      }
+      try {
+        this.deps.saveGatewayConfigFile(prev.cfg);
+      } catch (restoreErr) {
+        this.deps.logger.warn('settings config rollback failed: %s', (restoreErr as Error).message);
+      }
+      if (applyCompleted) {
+        try {
+          await this.deps.applyConfig(prev.cfg);
+        } catch (restoreErr) {
+          this.deps.logger.warn('settings enable runtime rollback failed: %s', (restoreErr as Error).message);
         }
       }
+      this.deps.stateRef.write(prev);
+      this.deps.syncManagerOpts(prev.cfg);
+      this.deps.syncListenerConfig(prev.cfg);
+      this.deps.scheduleTokenRotation(prev.cfg);
       this.writeJson(res, 409, { ok: false, error: (err as Error).message });
     }
   }
 
   private async handleTokenRotate(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const prev = this.deps.stateRef.read();
+    const credentialsBefore = this.snapshotCredentialFiles();
     try {
       const next = await this.deps.rotateTokenInternal();
       this.deps.scheduleTokenRotation(this.deps.stateRef.read().cfg);
       this.writeJson(res, 200, { ok: true, token: next.token });
     } catch (err) {
-      this.deps.saveGatewayConfigFile(prev.cfg);
+      try {
+        this.restoreCredentialFiles(credentialsBefore);
+        this.deps.stateRef.write(prev);
+        this.deps.syncManagerOpts(prev.cfg);
+        this.deps.syncListenerConfig(prev.cfg);
+        this.deps.scheduleTokenRotation(prev.cfg);
+        this.deps.saveGatewayConfigFile(prev.cfg);
+      } catch (restoreErr) {
+        this.deps.logger.warn('settings token rotation rollback failed: %s', (restoreErr as Error).message);
+      }
       this.writeJson(res, 500, { ok: false, error: (err as Error).message });
     }
   }
@@ -422,23 +489,32 @@ export class SettingsApi {
   private async handleTokenDisable(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const prev = this.deps.stateRef.read();
     const next = { ...prev.cfg, token: 'auto', enabled: false };
+    const credentialsBefore = this.snapshotCredentialFiles();
+    let applied = false;
     try {
+      // Use the same full transaction as PUT /config so listener, manager,
+      // control endpoint and gateway.yml move together before credentials are
+      // removed. The final killAll is deliberately last and cannot strand a
+      // partially disabled runtime on a control-bind failure.
+      await this.deps.applyConfig(next);
+      applied = true;
       this.deps.removeVerifierFiles();
-      this.deps.saveGatewayConfigFile(next);
-      this.deps.syncManagerOpts(next);
-      this.deps.stateRef.write({
-        cfg: next,
-        enabled: false,
-        login: this.deps.makeLogin(next),
-      });
-      this.deps.scheduleTokenRotation(this.deps.stateRef.read().cfg); // disable stops the auto-rotation timer
       this.deps.sessions.killAll('token-disabled');
-      this.deps.stopGateway();
-      this.deps.refreshControl(next);
       this.deps.audit.audit('info', 'token-disable', {});
       this.writeJson(res, 200, { ok: true });
     } catch (err) {
-      this.deps.saveGatewayConfigFile(prev.cfg);
+      try {
+        this.restoreCredentialFiles(credentialsBefore);
+        if (applied) await this.deps.applyConfig(prev.cfg);
+        else {
+          this.deps.stateRef.write(prev);
+          this.deps.syncManagerOpts(prev.cfg);
+          this.deps.scheduleTokenRotation(prev.cfg);
+          this.deps.saveGatewayConfigFile(prev.cfg);
+        }
+      } catch (restoreErr) {
+        this.deps.logger.warn('settings token disable rollback failed: %s', (restoreErr as Error).message);
+      }
       this.writeJson(res, 500, { ok: false, error: (err as Error).message });
     }
   }

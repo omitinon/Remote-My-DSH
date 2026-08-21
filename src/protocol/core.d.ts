@@ -24,6 +24,8 @@ export const INFO: {
   rotate: string;
   resumeProof: string;
   deviceProof: string;
+  deviceProofResponse: string;
+  refreshEnvelope: string;
   refreshProof: string;
   ridProof: string;
 };
@@ -73,10 +75,40 @@ export function encodeResumeProofPlain(args: {
   serverRandom: string;
 }): Uint8Array;
 export function deriveDeviceProofKey(ikm: Uint8Array): Promise<Uint8Array>;
+export function deriveDeviceProofResponseKey(ikm: Uint8Array): Promise<Uint8Array>;
+export function deriveRefreshEnvelopeKey(ikm: Uint8Array, salt: Uint8Array): Promise<Uint8Array>;
+export function encodeRefreshEnvelopePlain(args: {
+  op: string;
+  version: number;
+  deviceId: string;
+  sessionId?: string;
+  challenge: string;
+  ridHex: string;
+  refresh: string;
+}): Uint8Array;
+export function encodeDeviceProofResponsePlain(args: {
+  op: string;
+  version: number;
+  deviceId: string;
+  sessionId?: string;
+  challenge: string;
+  ridHex: string;
+  refresh: string;
+}): Uint8Array;
+export function decodeRefreshEnvelopePlain(bytes: Uint8Array): {
+  op: string;
+  version: number;
+  deviceId: string;
+  sessionId: string;
+  challenge: string;
+  ridHex: string;
+  refresh: string;
+};
 export function encodeDeviceProofPlain(args: {
   op: string;
   version: number;
   deviceId: string;
+  ridHex: string;
   challenge: string;
   serverEphemeralPublicKey: string;
   devicePublicKey: string;

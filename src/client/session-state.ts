@@ -22,10 +22,14 @@ import {
   deriveResumeProofKey,
   encodeResumeProofPlain,
   deriveDeviceProofKey,
+  deriveDeviceProofResponseKey,
   encodeDeviceProofPlain,
+  encodeDeviceProofResponsePlain,
+  decodeRefreshEnvelopePlain,
   PROTOCOL_VERSION,
   aeadKeyFromBytes,
   aeadEncrypt,
+  aeadDecrypt,
   ecdhSecret,
   decodeFrame,
   parsePayload,
@@ -154,7 +158,7 @@ async function decodeHandshakeConf(s2cKey, frame, sessionId, label) {
 // Session state (seq counters + storage back-write + rotation)
 // ---------------------------------------------------------------------------
 class SessionState {
-  constructor({ sessionId, sessionIdB64, ksKey, c2sKey, s2cKey, c2sNext, s2cNext, remember, deviceId, devicePriv, devicePub, newR }) {
+  constructor({ sessionId, sessionIdB64, ksKey, c2sKey, s2cKey, c2sNext, s2cNext, remember, deviceId, devicePriv, devicePub, newR, newRidHex }) {
     this.sessionId = sessionId; // Uint8Array(16)
     this.sessionIdB64 = sessionIdB64; // string — used for the storage record
     this.ksKey = ksKey; // Uint8Array(32) Ks bytes (v9: plain bytes, no CryptoKey)
@@ -169,8 +173,11 @@ class SessionState {
     this.deviceId = deviceId || null;
     this.devicePriv = devicePriv || null;
     this.devicePub = devicePub || null;
-    // Rotated R returned by a device-proof refresh (persist instead of the old R).
-    this.newR = newR || null;
+    // Rotated credential metadata. The full R is never persisted or sent over
+    // HTTP. Keep the historical property for already-built callers, but never
+    // retain a supplied R; only the rotated rid prefix binds the next proof.
+    this.newR = null;
+    this.newRidHex = newRidHex || null;
     this.remember = remember;
   }
 
@@ -343,6 +350,11 @@ async function resumeHandshake(origFetch, idb) {
 async function deviceRefreshHandshake(origFetch, idb) {
   const deviceId = idb.deviceId;
   const devicePriv = unb64(idb.devicePriv);
+  const oldRidHex = typeof idb.ridHex === 'string' ? idb.ridHex : '';
+  if (!/^[0-9a-f]{64}$/.test(oldRidHex)) {
+    throw new Error('device-refresh requires a device-bound ridHex');
+  }
+  const oldRid = new Uint8Array(oldRidHex.match(/../g).map((x) => Number.parseInt(x, 16)));
   // Phase one: request a one-shot challenge + server ephemeral public key.
   const ch = validateHandshakeResponse(
     await fetchHandshakeJson(
@@ -367,6 +379,7 @@ async function deviceRefreshHandshake(origFetch, idb) {
       op: 'refresh',
       version: PROTOCOL_VERSION,
       deviceId,
+      ridHex: oldRidHex,
       challenge: ch.challenge,
       serverEphemeralPublicKey: ch.serverEphemeralPublicKey,
       devicePublicKey: idb.devicePub,
@@ -380,14 +393,48 @@ async function deviceRefreshHandshake(origFetch, idb) {
       'remote device refresh',
       'remote device refresh response',
     ),
-    ['sessionId', 'salt', 'frame', 'r'],
+    ['sessionId', 'salt', 'frame', 'refreshEnvelope', 'deviceId'],
     'device-refresh',
   );
-  // The response carries the ROTATED R (bound to the same device). The session
-  // is minted under the OLD rid's refresh key (completeRefresh uses the verified
-  // old rid), so Ks = deriveRefreshKey(oldRid, serverRandom). We cannot read the
-  // old rid from the rotated R, so derive from the device's current R blob.
-  const rid = unb64(idb.r).subarray(0, 32);
+  if (data.deviceId !== deviceId) throw new Error('device-refresh response deviceId mismatch');
+  // The response R is encrypted under a response-only HKDF domain derived from
+  // the same ECDH secret. Validate every canonical field before accepting it;
+  // the HTTP JSON itself never carries the R.
+  const responseBytes = unb64(data.refreshEnvelope);
+  if (responseBytes.length <= 12 + 16) throw new Error('device-refresh response envelope is too short');
+  const responseNonce = responseBytes.subarray(0, 12);
+  const responseCiphertext = responseBytes.subarray(12);
+  const responseKey = await aeadKeyFromBytes(await deriveDeviceProofResponseKey(ss));
+  let envelope;
+  try {
+    envelope = decodeRefreshEnvelopePlain(await aeadDecrypt(responseKey, responseNonce, responseCiphertext));
+  } catch {
+    throw new Error('device-refresh response envelope MAC failure');
+  }
+  if (
+    envelope.op !== 'device-proof-response' ||
+    envelope.version !== PROTOCOL_VERSION ||
+    envelope.deviceId !== deviceId ||
+    envelope.challenge !== ch.challenge ||
+    envelope.sessionId !== data.sessionId ||
+    envelope.ridHex === oldRidHex ||
+    envelope.refresh.length === 0
+  ) throw new Error('device-refresh response envelope mismatch');
+  // The envelope carries the rotated R only as encrypted response material.
+  // Validate its fixed server format and retain only its rid prefix; the full R
+  // is never persisted or sent in a later request.
+  let returnedR;
+  try {
+    returnedR = unb64(envelope.refresh);
+  } catch {
+    throw new Error('device-refresh response envelope carries malformed refresh');
+  }
+  if (returnedR.length !== 88) throw new Error('device-refresh response envelope carries malformed refresh');
+  const returnedRidHex = Array.from(returnedR.subarray(0, 32), (v) => v.toString(16).padStart(2, '0')).join('');
+  if (returnedRidHex !== envelope.ridHex) throw new Error('device-refresh response envelope rid mismatch');
+  // The session is minted under the OLD rid's refresh key (completeRefresh uses
+  // the verified old rid), so Ks = deriveRefreshKey(oldRid, serverRandom).
+  const rid = oldRid;
   const ksRefresh = await deriveRefreshKey(rid, unb64(data.salt));
   const dirs = await deriveDirectionKeys(ksRefresh);
   const s2cKey = await aeadKeyFromBytes(dirs.s2c);
@@ -405,75 +452,25 @@ async function deviceRefreshHandshake(origFetch, idb) {
     deviceId,
     devicePriv: idb.devicePriv,
     devicePub: idb.devicePub,
-    newR: data.r,
+    newRidHex: returnedRidHex,
   });
 }
 
 /**
- * Refresh handshake (R credential, PLAN §3.2): the remembered main session is
- * gone (gateway restart / 12h expiry / token rotation) but the R blob — an
- * unforgeable, pepper-bound refresh credential minted at login — can still
- * mint a brand-new main session. Both sides derive Ks from the symmetric
- * device key rid embedded in R:
- *
- *   rid = unb64(rBlob)[0..32)   (client only reads the rid prefix)
- *   Ks  = deriveRefreshKey(rid, serverRandom)   (= HKDF(rid, 'refresh' ‖ serverRandom))
- *
- * The response shape mirrors /login (crypto:on): { ok, sessionId, salt,
- * ttlMs, frame, setCookie }. `salt` IS the serverRandom — the server names the
- * field salt to stay symmetric with login.
- *
- * The server ALWAYS rotates the R on a successful refresh (completeRefresh):
- * the OLD rid is consumed and the response carries the NEW R (`r` field)
- * bound to the same device. The new R is captured into SessionState.newR so
- * the caller can persist it instead of the (now consumed) old R — otherwise
- * the next restore would replay a dead credential (REMOTE_PASSIVE_MITM_PLAN
- * 审查修复 C3).
- *
- * The former third parameter (`refreshProofPayload`) — the AEAD control-layer
- * refresh proof that rode the R inside an /api/rpc frame (REMOTE_PASSIVE_MITM
- * _PLAN §5.2) — was REMOVED (审查修复 C2): the server deleted the AEAD control
- * refresh, and a bare recorded R must never mint a session without
- * device-private-key proof. The restore chain reaches this function ONLY with
- * the legacy anonymous `{ r }` body (crypto:off / upgrade-compat records whose
- * R is device-bound). Note: the C5 设备补绑 (v2→v3 upgrade registration) that
- * once followed a successful legacy refresh was converged away — 无设备字段的
- * 记录无法在无服务端配合下补绑 (见上方 C5 说明块), so this path is the end of
- * the line for legacy records; device-proof offline recovery requires a new
- * remember=true login.
+ * Deprecated naked-R refresh compatibility export. The gateway no longer
+ * accepts a complete R in an ordinary HTTP body, and the browser must not
+ * reconstruct or forward one. The function remains exported for already-built
+ * callers only; it fails closed before any network request. Device-bound
+ * recovery is implemented by deviceRefreshHandshake below.
  */
-async function refreshHandshake(origFetch, rBlob) {
-  const data = validateHandshakeResponse(
-    await fetchHandshakeJson(
-      origFetch,
-      '/remote/refresh',
-      { r: rBlob },
-      'remote refresh',
-      'remote refresh response',
-    ),
-    ['sessionId', 'salt', 'frame'],
-    'refresh',
-  );
-  // The rid prefix is all the client needs from the R blob — the tag and the
-  // rest of the envelope are for the server to verify.
-  const rid = unb64(rBlob).subarray(0, 32);
-  const ksRefresh = await deriveRefreshKey(rid, unb64(data.salt));
-  const dirs = await deriveDirectionKeys(ksRefresh);
-  const s2cKey = await aeadKeyFromBytes(dirs.s2c);
-  const confSeq = await decodeHandshakeConf(s2cKey, data.frame, data.sessionId, 'refresh');
-  const c2sKey = await aeadKeyFromBytes(dirs.c2s);
-  return new SessionState({
-    sessionId: unb64(data.sessionId),
-    sessionIdB64: data.sessionId,
-    ksKey: ksRefresh,
-    c2sKey,
-    s2cKey,
-    c2sNext: 0,
-    s2cNext: confSeq + 1,
-    remember: true,
-    // C3: capture the server-rotated R so the caller persists the NEW R.
-    newR: typeof data.r === 'string' ? data.r : null,
-  });
+async function refreshHandshake(_origFetch, _rBlob) {
+  // A complete R is never accepted by the browser recovery layer. Older
+  // callers may still invoke this exported compatibility function, but the
+  // only safe outcome is fail-closed before constructing an HTTP request.
+  const err = new Error('device-proof-required');
+  err.httpStatus = 401;
+  err.reason = 'device-proof-required';
+  throw err;
 }
 
 // C5 (v2→v3 设备补绑) —— 本批次客户端契约内**不提供** (REMOTE_PASSIVE_MITM_PLAN
@@ -525,15 +522,13 @@ async function restoreSession(origFetch) {
     // store. Falling through would downgrade a crypto-on tab to plaintext.
     throw err;
   }
-  // Three-tier recovery chain (REMOTE_AUTH_REFRESH_PLAN §3.3):
+  // Recovery chain (REMOTE_AUTH_REFRESH_PLAN §3.3):
   //   1. sessionStorage Ks record (handled above, zero network round-trips)
   //   2. IndexedDB Ks record → resume handshake (the in-memory main session
   //      may still be alive)
-  //   3. IndexedDB refresh credential R → refresh handshake (the main session
-  //      is gone but R can mint a brand-new one without the token)
-  // A resume 401 is no longer terminal: the remembered Ks is dead, but R is
-  // independent of the dead in-memory session, so we strip the Ks (keep R) and
-  // fall through to the refresh tier instead of routing straight to /login.
+  //   3. IndexedDB v3 device metadata → device-proof refresh
+  // A resume 401 with no-session may strip only the dead Ks fields from a
+  // device-bound v3 record. No complete R is retained or sent by this client.
   if (idb && (idb.v === 2 || idb.v === 3) && idb.remember === true && typeof idb.ks === 'string') {
     try {
       return await resumeHandshake(origFetch, idb);
@@ -544,11 +539,9 @@ async function restoreSession(origFetch) {
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       // Only a resume 401 whose reason is "no-session" means the gateway no
       // longer knows this remembered session (expired / rotated / restarted).
-      // Then the Ks part of the record is dead weight; the refresh credential
-      // `r` — when present — can still mint a new session without the token,
-      // so strip Ks, keep R and fall through to the refresh tier. Without R
-      // there is nothing left to restore: clear the record and fail closed to
-      // /login (never a plaintext passthrough).
+      // A v3 device-bound record may then strip only its dead Ks fields and
+      // fall through to device-proof refresh. A legacy record has no safe
+      // recovery path and must fail closed to /login.
       //
       // REMOTE_PASSIVE_MITM_PLAN §6.3: `no-challenge` (one-shot challenge
       // expired / already consumed / binding mismatch) and `bad-proof` (the
@@ -561,20 +554,18 @@ async function restoreSession(origFetch) {
       // closed — the tab is gated and sent to /login to retry.
       if (err && err.httpStatus === 401 && err.reason === 'no-session') {
         // The gateway no longer knows this remembered session (expired /
-        // rotated / gateway restarted). The Ks part of the record is dead
-        // weight; the refresh credential `r` — when present — can still mint a
-        // new session without the token, so strip Ks, keep R and fall through
-        // to the refresh tier. Without R there is nothing left to restore:
-        // clear the record and fail closed to /login (never a plaintext
-        // passthrough).
-        if (idb && typeof idb.r === 'string') {
+        // rotated / gateway restarted). Only a device-bound v3 record can
+        // continue: strip the dead Ks fields and use its device proof below.
+        // Without device metadata there is nothing safe to restore; clear the
+        // record and fail closed to /login.
+        if (idb && typeof idb.ridHex === 'string') {
           try {
             await idbRemoveKs();
           } catch {
             // best-effort
           }
-          // fall through to the refresh tier below (uses the in-memory `idb`
-          // snapshot we already hold)
+          // fall through to device-proof refresh below (uses the in-memory
+          // `idb` snapshot we already hold)
         } else {
           try {
             await idbClear();
@@ -591,85 +582,39 @@ async function restoreSession(origFetch) {
       }
     }
   }
-  // ③ Refresh tier: the record carries an R blob. Crypto-off records have no ks
-  // (so tier ② is skipped above) and land here directly with just
-  // { v:2, remember:true, r } — the cookie is the identity and R is the
-  // cross-cookie-expiry backup. The full R is sent as the legacy anonymous
-  // `{ r }` body ONLY when the record proves device binding (deviceId + priv +
-  // pub → device-proof path) or when it carries no Ks at all (crypto:off /
-  // upgrade records whose R is device-bound on the server). A bare R is
-  // refused by the gateway (R_NO_DEVICE) when it is not device-bound.
-  //
-  // C4 (REMOTE_PASSIVE_MITM_PLAN §2.2): a crypto:on v2 record whose Ks is dead
-  // (resume 401 stripped it above) but that has NO device fields must NOT send
-  // the full R over HTTP — the gateway would refuse it anyway (no binding →
-  // R_NO_DEVICE), and 无 Ks 不发送完整 R is a hard boundary. Such a record is
-  // routed to /login (fail-closed), never minted from a bare R.
-  if (idb && typeof idb.r === 'string') {
+  // ③ Device-proof refresh tier: only a v3 remembered record with ridHex and
+  // the device key pair can recover after the main Ks is gone. The complete R
+  // is never stored in this client record and is never sent in HTTP. Legacy
+  // v2/R-only records are deliberately rejected locally and routed to /login.
+  if (idb && idb.v === 3 && idb.remember === true && typeof idb.ridHex === 'string') {
     try {
-      let refreshed;
-      const hasDeviceFields = idb.deviceId && typeof idb.devicePriv === 'string' && typeof idb.devicePub === 'string';
-      if (hasDeviceFields) {
-        // Device-bound record (v3): prove the device key, never send the R over
-        // HTTP (REMOTE_PASSIVE_MITM_PLAN §5.3). The server rotates the R on
-        // success and returns the new one.
-        refreshed = await deviceRefreshHandshake(origFetch, idb);
-        // Persist the new session + the ROTATED R back to IndexedDB (same device).
-        try {
-          await idbPutRecord({
-            v: 3,
-            sessionId: refreshed.sessionIdB64,
-            ks: b64(refreshed.ksKey),
-            seqC2s: refreshed.c2sSeq.next,
-            seqS2cNext: refreshed.s2cSeq.next,
-            remember: true,
-            r: refreshed.newR,
-            deviceId: idb.deviceId,
-            devicePriv: idb.devicePriv,
-            devicePub: idb.devicePub,
-          });
-        } catch (writeErr) {
-          // Best-effort: a failed write only loses the next-restore convenience.
-          console.error('[dsh-remote] failed to persist device-refreshed session:', writeErr);
-        }
-      } else if (typeof idb.ks === 'string') {
-        // C4: a remembered crypto:on record (Ks present, no device fields) —
-        // the resume tier above already ran. If Ks is STILL alive, resume would
-        // have returned a session and we would not be here; reaching this branch
-        // means resume rejected it (no-session) and idbRemoveKs stripped the Ks.
-        // A Ks-carrying record that skipped resume cannot reach here. Fail
-        // closed: never send the full R from a no-device Ks record.
-        console.warn('[dsh-remote] remembered record has Ks but no device binding; refusing to send the bare R');
+      const hasDeviceFields = typeof idb.deviceId === 'string' &&
+        typeof idb.devicePriv === 'string' && typeof idb.devicePub === 'string';
+      if (!hasDeviceFields) {
         const failure = new Error('refresh credential is not device-bound');
         failure.httpStatus = 401;
         failure.reason = 'R_NO_DEVICE';
         throw failure;
-      } else {
-        // No Ks: crypto:off record (login.js writes { v:2, sessionId:null,
-        // remember:true, r } — no Ks by construction; a crypto:on record whose
-        // resume failed never reaches here, see the C4 branch above). The R is
-        // the only credential. Legacy anonymous `{ r }` is the documented path
-        // for a device-bound R on the server; a non-device-bound R is refused
-        // below with R_NO_DEVICE and handled by the error block.
-        refreshed = await refreshHandshake(origFetch, idb.r);
-        try {
-          await idbPutRecord({
-            // No device fields → the record stays v2 (not v3: v3 promises the
-            // device-proof path, which a non-device-bound record cannot use).
-            // C5 设备补绑 (v2→v3) 已在本批次收敛删除 — 见上方说明块.
-            v: 2,
-            sessionId: refreshed.sessionIdB64,
-            ks: b64(refreshed.ksKey),
-            seqC2s: refreshed.c2sSeq.next,
-            seqS2cNext: refreshed.s2cSeq.next,
-            remember: true,
-            // C3: persist the ROTATED R returned by the server, not the old
-            // (now consumed) one.
-            r: refreshed.newR || idb.r,
-          });
-        } catch (writeErr) {
-          console.error('[dsh-remote] failed to persist refreshed session:', writeErr);
-        }
+      }
+      const refreshed = await deviceRefreshHandshake(origFetch, idb);
+      // Persist only the new ridHex and the device key pair. The encrypted R
+      // response is consumed in memory and is never written to IndexedDB.
+      try {
+        await idbPutRecord({
+          v: 3,
+          sessionId: refreshed.sessionIdB64,
+          ks: b64(refreshed.ksKey),
+          seqC2s: refreshed.c2sSeq.next,
+          seqS2cNext: refreshed.s2cSeq.next,
+          remember: true,
+          ridHex: refreshed.newRidHex,
+          deviceId: idb.deviceId,
+          devicePriv: idb.devicePriv,
+          devicePub: idb.devicePub,
+        });
+      } catch (writeErr) {
+        // Best-effort: a failed write only loses the next-restore convenience.
+        console.error('[dsh-remote] failed to persist device-refreshed session:', writeErr);
       }
       return refreshed;
     } catch (err) {
@@ -677,14 +622,8 @@ async function restoreSession(origFetch) {
       // A wedged refresh is a boot failure, not an absent session.
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       if (err && err.httpStatus === 401 && err.reason === 'R_NO_DEVICE') {
-        // The R is not device-bound — either the gateway refused an unbound R
-        // (legacy crypto:off / upgrade record) or this is the C4 refusal of a
-        // crypto:on record whose Ks died. No safe recovery exists from such a
-        // record: clear it (R included) and fail closed to /login so the user
-        // re-logs-in and re-binds a device. When the Ks was still alive, tier
-        // ② (resume) would have returned a session — reaching the refresh tier
-        // with a dead Ks means nothing worth preserving (C6, converged: no
-        // partial R-only stripping).
+        // No safe recovery exists for a legacy or malformed record: clear it
+        // and fail closed to /login so the user re-logs in and re-binds a device.
         console.warn('[dsh-remote] refresh credential is not device-bound; re-login to bind the device');
         try {
           await idbClear();
@@ -694,9 +633,6 @@ async function restoreSession(origFetch) {
         throw err;
       }
       if (err && err.httpStatus === 401) {
-        // The R blob itself was rejected (expired / token-rotated / once-used):
-        // it can no longer mint a session. Clear the record — R included — and
-        // fail closed to the login page.
         try {
           await idbClear();
         } catch {
@@ -707,20 +643,23 @@ async function restoreSession(origFetch) {
       throw err;
     }
   }
-  // v1 IndexedDB records (CryptoKey-shaped) are unusable in the v9 engine
-  // model — clear them so a stale record never blocks a fresh login. v2/v3
-  // records with a usable Ks or an R are NEVER cleared here (REMOTE_PASSIVE
-  // _MITM_PLAN §10.1): a missing device field is not corruption, and a
-  // device-bound R is the recovery path that survives a gateway restart.
+  // Legacy v1/v2 records and R-only records are not safe recovery material.
+  // Keep a usable Ks-only record for resume; clear every other malformed or
+  // deprecated shape so a naked R can never be sent by this client.
   if (
     idb &&
-    !((idb.v === 2 || idb.v === 3) && (typeof idb.ks === 'string' || typeof idb.r === 'string'))
+    !((idb.v === 2 || idb.v === 3) && typeof idb.ks === 'string' &&
+      (idb.ridHex === undefined || typeof idb.ridHex === 'string'))
   ) {
     try {
       await idbClear();
     } catch {
       // ignore
     }
+    const failure = new Error('device-proof-required');
+    failure.httpStatus = 401;
+    failure.reason = 'device-proof-required';
+    throw failure;
   }
   return null;
 }

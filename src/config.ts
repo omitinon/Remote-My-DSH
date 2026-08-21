@@ -359,11 +359,23 @@ export function loadGatewayConfigFile(): GatewayConfig | null {
 
 /** Write `gateway.yml` with the gateway section (creates the profile dir).
  * The file holds the plaintext access token, so the mode is tightened to 0600
- * (best effort — on Windows chmod is a no-op and ignored). */
+ * (best effort — on Windows chmod is a no-op and ignored). The temp-file +
+ * rename keeps readers from observing a truncated config after a failed write. */
 export function saveGatewayConfigFile(cfg: GatewayConfig): void {
   const p = gatewayConfigPath();
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, yaml.dump({ gateway: cfg }), 'utf8');
+  const tmp = `${p}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    fs.writeFileSync(tmp, yaml.dump({ gateway: cfg }), { encoding: 'utf8', mode: 0o600 });
+    fs.renameSync(tmp, p);
+  } catch (err) {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // best effort cleanup; preserve the original write/rename error
+    }
+    throw err;
+  }
   try {
     fs.chmodSync(p, 0o600);
   } catch {

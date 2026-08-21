@@ -94,4 +94,19 @@ describe('remember-login envelope and register-device sequence contract', () => 
     assert.equal(bodyText.includes(envelope.refresh), false);
     assert.equal(bodyText.includes(envelope.ridHex), false);
   });
+
+  test('control business errors stay inside the framed carrier', async () => {
+    const lg = await login(gw, env.token, true);
+    const sess = await deriveLoginSession(lg);
+    const envelope = await decryptLoginRefreshEnvelope(lg, sess);
+    const registration = await registerDevice(gw, lg, sess, {
+      ...envelope,
+      deviceId: core.b64(core.randomBytes(32)),
+    });
+    assert.equal(registration.response.status, 200, 'RPC carrier remains HTTP 200');
+    const frames = await decodeStream(sess, registration.response.body);
+    const response = frames.find((frame) => frame.payload.t === 'res');
+    assert.ok(response);
+    assert.equal(response.payload.status, 401, 'business error must remain inside the AEAD frame');
+  });
 });

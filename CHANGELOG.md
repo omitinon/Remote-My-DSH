@@ -2,6 +2,16 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：修复记住此设备的注册响应判定（2026-08-21）｜⏳ 未同步
+
+#### Changed
+
+- **`src/web/login.js`**：解析 `/api/rpc` 注册控制帧的 AEAD 响应，依据内层 `payload.status` 判定设备公钥绑定是否成功；不再把外层 HTTP 200 carrier 误当作业务成功，避免未绑定设备字段被写入 v3 IndexedDB。
+- **`src/client/idb.ts`**：更新恢复材料注释，明确完整 R 从不落盘，resume 失效后仅保留设备绑定字段供 device-proof refresh。
+- **`tests/integration/login-register-seq.test.js`**：补充 HTTP 200 carrier 与内层业务状态/序号契约回归。
+
+（来源：用户反馈“记住此设备”在客户端 HTTP 连接中似乎不生效；根因是注册控制帧错误响应被外层 HTTP 200 掩盖。）
+
 ### 本批次：开源准备（2026-08-21）｜⏳ 未同步
 
 #### Added / Changed

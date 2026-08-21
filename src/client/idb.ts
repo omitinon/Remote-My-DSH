@@ -7,15 +7,11 @@
 // (REMOTE_PASSIVE_MITM_PLAN §10.1).
 //
 // Record shape is the documented { v:3, sessionId, ks, seqC2s, seqS2cNext,
-// remember, r?, deviceId?, devicePriv?, devicePub? } JSON written by login.js /
-// session-state.ts. A v2 record (remember-this-device, no device fields) is
-// STILL readable — the restore chain keeps using its Ks/R (resume / legacy
-// refresh) instead of clearing it (REMOTE_PASSIVE_MITM_PLAN §10.1: never
-// destroy a live Ks/R over a missing device field). Note: the §10.1 "补绑
-// upgrade to v3" path was converged away in the client review-fix batch — the
-// server mints device slots only at login, so a device-less legacy record
-// cannot be upgraded without server cooperation (see session-state.ts C5
-// note); it stays v2 and recovers via Ks/resume or R-refresh. Consumer:
+// remember, ridHex?, deviceId?, devicePriv?, devicePub? } JSON written by
+// login.js / session-state.ts. A v2 record (remember-this-device, no device
+// fields) is STILL readable for its Ks/resume path; it cannot be upgraded to a
+// device-bound record without a fresh login because the server mints device
+// slots only at login. Consumer:
 // session-state.ts (restore chain) — dependency direction idb ← session-state,
 // no cycles.
 
@@ -84,10 +80,10 @@ async function idbPutRecord(record) {
 }
 
 /**
- * Drop only the Ks part of the remembered record (sessionId + ks + seq),
- * keeping the refresh credential `r` so a later refresh can still mint a new
- * session. Called after a resume 401: the remembered Ks is dead weight, but R
- * (the refresh credential) is independent of the dead in-memory session.
+ * Drop only the dead Ks/session fields from a device-bound remembered record,
+ * keeping ridHex and the device key pair for device-proof refresh. The complete
+ * refresh credential R is never persisted. Called after a resume 401 when the
+ * main session is gone but the device binding can still mint a new session.
  */
 async function idbRemoveKs() {
   const db = await openIdb();

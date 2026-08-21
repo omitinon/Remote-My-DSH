@@ -195,6 +195,25 @@ function openIdb() {
   });
 }
 
+/** Read the business status from the AEAD-framed /api/rpc response carrier. */
+async function readRegisterStatus(res, s2cKey) {
+  const raw = new Uint8Array(await res.arrayBuffer());
+  if (raw.length < 4) throw new Error('device registration response is truncated');
+  const length = new DataView(raw.buffer, raw.byteOffset, 4).getUint32(0);
+  if (length <= 0 || raw.length !== 4 + length) {
+    throw new Error('device registration response has invalid framing');
+  }
+  const decoded = await decodeFrame(s2cKey, raw.subarray(4));
+  if (decoded.dir !== DIR_S2C || decoded.seq !== 1) {
+    throw new Error('device registration response has invalid sequence');
+  }
+  const payload = parsePayload(decoded.payload);
+  if (!payload || payload.t !== 'res' || payload.v !== 1 || payload.status !== 200) {
+    return { ok: false, status: typeof payload?.status === 'number' ? payload.status : 0 };
+  }
+  return { ok: true, status: payload.status };
+}
+
 /** Persist the Ks bytes record so a later tab can resume (v9: plain bytes,
  * b64-encoded — no CryptoKey involved; the record carries a version field). */
 async function idbPut(record) {
@@ -556,17 +575,18 @@ async function doLogin(token, remember) {
           headers: { 'content-type': 'application/octet-stream' },
           body: regFrame,
         });
-        if (regRes.ok) {
-          deviceRegistered = true;
-          // The register frame was handled by the gateway's control interceptor
-          // and its s2c response frame consumed s2c seq 1 (C1). The restored
-          // stream must expect seq 2 next.
+        if (!regRes.ok) {
+          console.warn('[remote-my-dsh] device registration control carrier rejected:', regRes.status);
+        } else {
+          const registration = await readRegisterStatus(regRes, s2cKey);
+          // A valid framed response consumes s2c seq 1 even when its inner
+          // business status is an error; only the device binding is rejected.
           s2cConsumedByReg = true;
-        } else if (regRes.status === 401 || regRes.status === 400) {
-          // Device already bound to this session, or the session was rejected —
-          // best-effort; the key pair is still persisted so the next restore
-          // retries registration through the control layer.
-          console.warn('[remote-my-dsh] device registration control frame rejected:', regRes.status);
+          if (registration.ok) {
+            deviceRegistered = true;
+          } else {
+            console.warn('[remote-my-dsh] device registration rejected:', registration.status);
+          }
         }
       } catch (err) {
         // Best-effort: a failed registration only loses the device-proof path;

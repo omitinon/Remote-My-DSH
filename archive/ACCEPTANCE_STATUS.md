@@ -232,6 +232,23 @@ AGENTS.md
 
 验证：`npm test` **303/304**（19 suites，1 skipped，0 failed），`npm run test:protocol` 41/41，`npm run build` 与 `npm run pack:smoke`（96 文件）通过。
 
+## 本批次验收（2026-08-20）：侧边栏 overlay 系列与移动适配收尾
+
+对应变更记录：根目录 `CHANGELOG.md` 2026-08-20「侧边栏抽屉位移修复 F1」「侧边栏 overlay 去位移——对话永久让出侧边栏车道」「侧边栏 overlay 修复——钉住内容列 + 关闭滑动动画」「侧边栏 overlay 效果确认 + 内容不动契约回归锁」「登录失败后自动重拉 login-params」「设置导航图标条去闪烁」批次，以及 2026-08-19「远程手机适配阶段一 v1」「远程手机适配阶段二」与 2026-08-20「HTTP 层威胁模型只读评估」批次。以下为本批次行为事实与覆盖状态：
+
+- 侧边栏抽屉位移 F1：`mobile-adapt.ts` `SIDEBAR_CSS` 展开态首轨 `0px`→`56px`（`grid-template-columns: 56px minmax(0,1fr) 0px !important`，56px = DSH `computeColumns` rail 常量），两态中间轨道逐像素一致 `[56, viewport]`，对话零重排零位移。
+- 侧边栏 overlay 修复：`SEL` 新增 `centerCol`/`detailsCol` 锚点，展开态钉 `grid-column: 2/3`（修复 auto-placement 致内容宽度归零「整个消失」），frame `transition: none !important`（修复收起时从最左滑回），四个锚点齐全才注入 fail-safe。
+- 侧边栏 overlay 效果确认 + 内容不动契约回归锁：三层诊断（源码 / 10 个锚点与 rc.7 真实 bundle 比对 / lib 构建与 profile 部署逐字节一致）确认功能已实现已部署、无需改源码；`tests/mobile-adapt.test.js` 新增「content-unmoved + dim contract」回归锁（断言 grid 全宽覆盖 `0px minmax(0,1fr) 0px !important`、`sidebarCol` 绝对浮层 z-30、遮罩 `rgba(0,0,0,0.35)` z-25）。
+- **⚠️ 已回滚**：「对话永久让出侧边栏车道」让位方案（常驻 `padding-left: min(280px, 84vw)`）经真机验证改炸已回滚，**不作为现行能力**；最终采用方案为 overlay 浮层修复。
+- 登录失败后自动重拉 login-params：`src/web/login.js` 非限流登录失败先 `await loadParams()` 重拉一次性挑战再展示错误，429 限流不重拉；仅改浏览器端登录页（`npm run build:login` 重建 `lib/web/login.bundle.js` 通过）。
+- 设置导航图标条去闪烁：`syncCssBlocks()` 的 `SETTINGS_NAV_CSS` 由锚点门控改为无条件包含（与 `SETTINGS_PANEL_CSS` 同范式），修复设置 dialog 懒挂载导致首次打开闪「调整前→调整后」。
+- 远程手机适配阶段一：新增 `src/client/mobile-adapt.ts` 核心适配层（阶梯缩放 Ladder B：≥800→1.0 / ≥520→0.9 / ≥310→0.8 / <310→0.7 + `mobileAdapt: off|auto|on` 默认 auto + `installMobileAdapt(enabled)` 稳定契约 + 竖屏/窄屏检测 + tests 9 用例）；`src/config.ts` 加字段、`src/client/index.ts` `initMobileAdapt()`、`panel.ts`/`i18n.ts` 加下拉与文案。
+- 远程手机适配阶段二：注入层骨架（`SEL` 锚点表、`probe`/`query`/`warnOnce`、`syncCssBlocks`、`setupPhase2`/`teardownPhase2`/`syncPhase2`、body `MutationObserver` 150ms 防抖）+ 微调 1 侧边栏 overlay（浮层化 + 遮罩 + 走官方 toggle）+ 微调 2 设置导航图标条（收窄 52px、`font-size:0` 可访问性取舍）+ 微调 3 底部显示栏精简（`compactStatText` 5 正则映射 + `dataset.dshFull` 缓存 + hover/click 切换）；tests 新增 8 条阶段二用例。
+- HTTP 层威胁模型只读评估：产出 `archive/THREAT_MODEL_REMOTE_HTTP.md`（只读评估、不改码）——内容镜像回传校验收益≈0不建议、固定 serverPub 与前向安全冲突慎用、证书指纹核对推荐、HTTPS + 官方 bootstrap 是正统路线；分层风险评级表 + 代码事实索引。
+- 真实部署记录（PID 变化）：F1 重新打包（86 文件）→ 覆盖安装 → 重启 `dsh --profile web`（PID 4008 → 36628）；让位方案（回滚前）PID 23832 → 35192；overlay 修复 PID 40252 → 23832；设置导航去闪烁 PID 40252；端口 3443 监听正常，`/api/remote-my-dsh/config` 确认 `mobileAdapt: "auto"`。
+
+验证：`npm test` **253/253**（16 套件）、**252/252**（16 套件）、**251/251**（16 套件）、**250/250**（16 套件）、**242/242**（16 套件，阶段一）逐批通过（阶段一/二 `npm run test:protocol` 35/35）。真机复测（展开前后对话区逐像素一致、zoom 档位与横竖屏、设置导航可访问名等）留用户，见各批次「真机复测待用户」清单。
+
 ## 本批次验收（2026-08-21）：开源准备与全仓改名
 
 对应变更记录：根目录 `CHANGELOG.md` 2026-08-21「开源准备」「全仓改名 remote-my-dsh」「修复记住此设备的注册响应判定」「TLS 证书引导、登录页扫码与令牌兼容修复」批次。以下为本批次行为事实与覆盖状态：

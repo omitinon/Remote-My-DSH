@@ -26,6 +26,7 @@
 - `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一/二已实现部署；缩放机制困境已暂停，待后续方向）。
 - `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数签名 + TLS 证书指纹核对实现计划（已拍板，未实施）。
 - `REMOTE_PASSIVE_MITM_PLAN.md`：HTTP 被动中间人防护增强计划（四项内容全部实施完成 + 两轮审查修复，2026-08-20；实施状态标注见该文件文首）。
+- `archive/THREAT_MODEL_REMOTE_HTTP.md`：HTTP 层威胁模型只读评估（2026-08-20，只读评估不改码）——内容镜像回传校验收益≈0不建议、固定 serverPub 与前向安全冲突慎用、证书指纹核对推荐、HTTPS + 官方 bootstrap 是正统路线；含分层风险评级表与代码事实索引（归档冻结，仅作指针）。
 - `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
 
@@ -48,6 +49,7 @@
 ### 3.2 已实现能力
 
 - **客户端恢复与维护性**：客户端包装层已完成一次去冗余重构：请求元数据组装、设置面板刷新请求、安装作用域配置缓存和 WebSocket 终止清理逻辑分别集中到对应辅助实现；数据面 401/409 只丢弃失效 tab 会话并保留设备恢复材料，记住设备会重新启动恢复链；`mobileAdapt:auto` 等待 transport boot 完成后按实际恢复状态判定，fresh tab 的 IndexedDB resume 不再漏掉手机布局。保持原有请求重建、取消保护、配置快照、协议/事件顺序和 crypto fail-closed 语义不变。
+- **手机竖屏适配（mobile-adapt）**：`src/client/mobile-adapt.ts` 提供 `mobileAdapt: off|auto|on`（默认 `auto`）配置与 `installMobileAdapt(enabled)` 稳定契约——竖屏/窄屏检测下按 CSS 视口阶梯缩放（Ladder B：≥800→1.0 / ≥520→0.9 / ≥310→0.8 / <310→0.7），并注入阶段二微调：侧边栏 overlay（展开时对话保持全宽原位不动、侧边栏绝对浮层 + 半透明遮罩压暗、走官方 toggle）、设置导航图标条收窄（hover/active 展开文字）、底部显示栏与逐消息统计行压缩显示（`dataset.dshFull` 原文缓存、hover/click 切换完整态）。曾尝试的「对话永久让出侧边栏车道」常驻让位方案经真机验证改炸已回滚，现行行为为 overlay 浮层方案。
 - **认证**：挑战-应答 + ECDHE 前向保密；默认随机 32B token（可自定义口令），验证器由 PBKDF2 派生密钥 + pepper 加密保护、分离存放；登录 proof 不携带 token（token 明文落盘于受限 `gateway.yml`）。
 - **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble 纯 JS / 网关 node:crypto 原生，逐字节一致，`tests/engine.test.js` 验证）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。noble 引擎在任意安全上下文可用：非回环的明文 HTTP（如 `http://192.168.1.5:3443`）下登录握手与数据面加密全部工作，不依赖 `crypto.subtle`（v9 起不再需要此前 fail-loud 探测）。
 - **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
@@ -129,6 +131,7 @@ DSH Cordis host
 | `tokenLifetime` | `'permanent'` | token 自动轮换周期：`once` = 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`；`permanent` = 永久有效仅手动 `token --rotate` 轮换（当前默认，**上架前人工切 `12h`**）。轮换统一不杀已保持会话，仅旧 token 登录与 R 刷新凭据失效 |
 | `padding` | `'off'` | 帧填充：`4k` / `16k`，每帧密文长度取整到固定块，抹平长度/时序元数据 |
 | `allowInsecureRemote` | `false` | 显式降级开关：仅当 `tls:off` + `crypto:off` 且绑定地址**非 loopback** 时生效——缺省/`false` 该组合启动失败（拒绝明文远程）、显式 `true` 放行（打 warn 审计）；loopback 开发场景不受影响 |
+| `mobileAdapt` | `'auto'` | 手机竖屏适配：`off` 关闭 / `auto`（默认，有网关会话时启用）/ `on` 强制启用——竖屏窄屏下阶梯缩放（≥800→1.0 / ≥520→0.9 / ≥310→0.8 / <310→0.7）并注入侧边栏 overlay、设置导航收窄与统计栏/统计行压缩微调 |
 | `allowIps` | `[]` | IP 白名单：精确 IP 或 CIDR（IPv4/IPv6），作用于网关直接对端；空 = 允许所有 |
 | `knownProxy` | `[]` | 可信中转代理 IP 列表：XFF 只信已知代理，登录退避/限流按真实来源键控（relay 场景必配） |
 | `iterations` | `600000` | PBKDF2-SHA256 迭代数；随机 token 模式实际取 100k 档（`PBKDF2_ITERATIONS_TOKEN`），自定义口令模式取本值（默认 600k），口令模式下限 300000（硬校验） |

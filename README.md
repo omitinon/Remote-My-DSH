@@ -91,6 +91,15 @@ remote-my-dsh enable          # 或 DSH 设置 → 远程访问 → 启用
 
 > **"记住此设备"剩余风险（risk 17，v9 措辞升级）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接读取（v9 起 Ks 为 JS 字节，**可用且可偷**，不再有"非导出只防偷"的平台限制）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
 
+## 手机竖屏适配
+
+远程访问的手机竖屏浏览器默认自动启用移动端适配（`mobileAdapt: auto`），无需额外配置；也可在设置面板或 `gateway.yml` 中切换 `mobileAdapt: off | auto | on`（默认 `auto`，仅在有网关会话时启用）。适配内容包括：
+
+- **阶梯缩放**：按手机 CSS 视口宽度分档缩放显示尺寸（≥800 不缩放 / ≥520 → 0.9 / ≥310 → 0.8 / <310 → 0.7），让桌面布局在窄屏下不溢出。
+- **侧边栏 overlay**：展开侧边栏时对话内容保持全宽原位不动，侧边栏以浮层盖在左侧并压暗下方内容，收起时不产生滑动动画——对话内容全程不被挤走或位移。
+- **设置导航收窄**：设置页图标条在手机上收窄为纯图标，hover/选中时展开文字。
+- **统计栏/统计行压缩**：底部统计栏与消息底部统计行在手机上压缩显示（如 `10 轮 · 19 步` → `10/19`、`02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s` → `02:25 · 11s · TTFT2.3s · 34t/s`），hover 或点击可临时查看完整原文。
+
 ## CLI
 
 `remote-my-dsh` 随包安装为伴侣二进制（全局 bin 或 `npx remote-my-dsh`）。DSH 命令行无第三方扩展点（web-startup 私有解析，外来参数直接报错），故 CLI 以独立二进制提供；若上游未来提供扩展点再迁回 `dsh remote`。
@@ -141,6 +150,7 @@ $ remote-my-dsh status
 | `tls` | `off` / `auto` / 证书路径 | `off` | `auto` = 自签（SAN 自动枚举本机地址）；路径 = 真证书（PEM bundle，或目录 `cert.pem`+`key.pem`，或 key 文件 + 旁路 `.crt`/`.cert.pem`） |
 | `crypto` | `auto` / `on` / `off` | `auto` | 数据面自加密；`auto` 仅当 `tls:<路径>` 真证书在网关自身终结时让位，`tls:auto` 自签与 relay 拓扑保持开启（v7） |
 | `allowInsecureRemote` | boolean | `false` | 显式降级开关：仅当 `tls:off` + `crypto:off` 且绑定地址**非 loopback** 时生效——缺省/`false` 该组合启动失败（拒绝明文远程），显式 `true` 放行（开发/内网 overlay 场景，打 warn 审计）；loopback 开发场景不受影响 |
+| `mobileAdapt` | `off` / `auto` / `on` | `auto` | 手机竖屏适配：`off` 关闭 / `auto`（默认，有网关会话时启用）/ `on` 强制启用；竖屏窄屏下阶梯缩放 + 侧边栏 overlay（对话不动）+ 设置导航收窄 + 统计栏/统计行压缩，见「手机竖屏适配」一节 |
 | `token` | `auto` / 自定义口令 | `auto` | `auto` = 首启生成 32B 随机值；自定义口令必须保持强度（见下） |
 | `session` | 简洁时长 `60s`/`30m`/`1h`；兼容 `browser+<dur>` / `fixed:<dur>` | `browser+2h` | 会话保留策略（Browser 在线）；`<dur>` 仅支持 `s`/`m`/`h`（`d` 仅旧 `browser+1d`/`fixed:1d` 兼容，换算为小时）。**Browser 在线**：WebSocket 在线期间会话一直有效（连接数驱动），最后一条连接关闭后才开始保留倒计时，断线 ≤保留时长重开可 resume 且倒计时重新计满，超时会话被清需重新登录；`0`/`0s`/`0m`/`0h` 统一按 30 秒兜底。旧 `browser+` 与 `fixed:` 前缀均兼容读取并统一为 Browser 在线语义（不再有固定到期模式） |
 | `refresh` | `once` / `10m` / `30m` / `1h` / `3h` / `6h` / `12h` / `1d` / `permanent` | `12h` | “记住此设备”的免登录恢复凭据有效期；`once` 在一次成功使用后失效，过期后需重新输入访问令牌 |

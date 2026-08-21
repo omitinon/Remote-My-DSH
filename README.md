@@ -8,7 +8,7 @@
 
 - **挑战-应答认证，token proof 不上线**：登录采用一次性 challenge + 短 TTL 的挑战-应答；token 只在登录表单内存中出现，proof 不携带 token，绝不写入网络链路。**但管理员 token 会以明文保存在受限权限的 `gateway.yml` 中**，并可由本机 CLI `dsh-remote token` 或受保护的 loopback 设置 API 读取；因此必须保护 profile 目录、文件权限与本机管理员权限。验证器 `V = AES-GCM(pepper, k)` 由独立 pepper 文件加密存储，存储泄露（无 pepper）不构成登录能力。
 - **AEAD 数据面自加密 + 路径隐藏（D18）**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 加密（v9，RFC 8439，帧格式与 v8 AES-GCM 同构）；真实 method + 路径 + 语义头进入密文体，线上只见统一通用路径（`/api/rpc`），DPI/监控看不到 `/api/settings/credentials` 这类动作路径。浏览器侧用 noble（纯 JS）引擎、网关侧用 node:crypto 原生，双引擎字节级一致。
-- **恢复链路被动中间人加固（2026-08-20）**：resume 增加一次性 challenge + main `Ks` AEAD proof（错误语义区分 `no-session`/`no-challenge`/`bad-proof`，只有 `no-session` 才允许客户端降级，弱网/重放不会误删 `Ks`）；“记住此设备”的 `R` 绑定设备公钥——传输只走 AEAD 控制层（有 `Ks`）或设备密钥证明（无 `Ks`），完整 `R` 永不进 HTTP 明文 body，refresh 成功后旧 `R` 立即轮换、消费/撤销状态持久化（重启后重放仍被拒）；非 loopback 明文远程（`crypto:off` + HTTP）默认拒绝启动，`allowInsecureRemote` 提供显式降级。
+- **恢复链路被动中间人加固（2026-08-20）**：resume 增加一次性 challenge + main `Ks` AEAD proof（错误语义区分 `no-session`/`no-challenge`/`bad-proof`，只有 `no-session` 才允许客户端降级，弱网/重放不会误删 `Ks`）；“记住此设备”的 `R` 绑定设备公钥——无主 `Ks` 时只走设备密钥证明，完整 `R` 永不进 HTTP 明文 body，refresh 成功后旧 `R` 立即轮换、消费/撤销状态持久化（重启后重放仍被拒）；非 loopback 明文远程（`crypto:off` + HTTP）默认拒绝启动，`allowInsecureRemote` 提供显式降级。
 - **ECDHE 前向保密**：登录握手含一次性 P-256 密钥交换，会话密钥 `Ks = HKDF(k ‖ ECDH, salt)`；一次性私钥用完即弃。录下全部密文流、日后窃取 token/pepper 也无法回解任何历史会话。
 - **会话 / 限流 / 审计 / 轮转**：会话默认"浏览器在线 + 2h 断线保留"——`session` 以简洁时长（`60s`/`30m`/`1h`，0 值按 30s 兜底）配置 Browser 在线策略：**WebSocket 在线期间会话一直有效**（连接数驱动，最后一条连接关闭后才开始保留倒计时），断线 ≤保留时长可 resume；旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；token 轮换周期可配 `tokenLifetime`（`once`/时长档自动轮换，默认 `permanent` 仅手动轮换）；登录失败按来源指数退避（1s→2s→4s…，上限可配，不整体锁死）；JSONL 审计日志自动轮转；会话密钥 24h 自动链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效；需立即吊销用 `logout-all`/`token/disable`）。
 - **可选 TLS**：`off` / `auto`（自签，`dsh-remote ca` 导出根证书可选安装）/ `<证书路径>`（真证书）。
@@ -27,7 +27,11 @@ npm pack
 
 # 2. 安装到 DSH web profile（pnpm 装入 $DSH_HOME/profiles/web，默认 ~/.dsh/profiles/web）
 dsh plugin --profile web add <上一步的 .tgz 路径>
+```
 
+若使用相同版本号重新部署已构建的本地 tgz，pnpm 可能复用旧缓存而不重新解包。此时先执行 `dsh plugin --profile web remove @dsh1/dsh-remote-gateway`，再用同一 `add` 命令安装新包，并重启 DSH 进程使 client bundle 生效。
+
+```bash
 # 3. 在 profile 的 cordis.patch.yml 中插入插件行（挂载）
 #    <profile>/cordis.patch.yml 追加：
 #    insert:
@@ -83,7 +87,7 @@ dsh-remote enable          # 或 DSH 设置 → 远程访问 → 启用
 1. 浏览器访问网关地址 → 未认证请求 302 → `/login`（DSH 风格登录页，中性字标，明暗主题跟随系统）。
 2. 输入 token（或扫码）→ 挑战-应答握手（token 不出网络）→ 密钥确认帧验证通过 → 会话建立（Ks 为 JS 字节，默认存 sessionStorage）。
 3. 302 → 反代内层 DSH Web UI：`/api` 与 WS 事件流经数据面 AEAD 加密、真实请求路径不可见；静态资产（公开代码）经 **cookie presence gate** 明文反代。`crypto:on` 时该 cookie 只证明浏览器完成过登录并允许取公开资源，不是有效会话认证；有效数据面认证仍由 Ks/AEAD 完成（`crypto:off` 才以会话 cookie 作为数据面身份）。
-4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 持久化到 IndexedDB，浏览器重开可恢复会话；多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。
+4. 可选"**记住此设备**"（登录页显式 opt-in）：Ks 与设备绑定材料持久化到 IndexedDB，浏览器重开先经 resume 握手恢复；主会话失效时仅完整 v3 设备记录可继续 device-proof refresh，多标签经恢复握手派生子会话密钥（独立 sessionId/seq，随主会话失效）。`mobileAdapt:auto` 会等待这条恢复链完成后再决定是否启用手机布局。
 
 > **"记住此设备"剩余风险（risk 17，v9 措辞升级）**：IndexedDB 是"源"级存储——源级持久 Ks 在攻击者可冒充同源页面期间可被直接读取（v9 起 Ks 为 JS 字节，**可用且可偷**，不再有"非导出只防偷"的平台限制）。默认的 sessionStorage 把劫持窗口缩到标签页存活期，不受此影响；此选项为显式 opt-in。
 

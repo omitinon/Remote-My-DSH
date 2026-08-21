@@ -2,6 +2,25 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 记住此设备恢复链与手机布局修复（2026-08-21）｜✅ 已同步
+
+#### Changed
+
+- **`src/client/session-state.ts` / `src/client/fetch-wrapper.ts`**：数据面会话收到 401/409 时只丢弃失效的 tab 会话，保留 IndexedDB 中的设备恢复材料；记住设备的会话改为回到网关根页重新启动 resume → device-proof refresh 链，避免刷新后直接跳 Token 页。
+- **`src/web/login.js`**：只有 register-device 控制帧明确成功时才保存设备绑定字段；记住设备的 IndexedDB 写入失败不再继续伪装登录成功并导航，而是返回可重试错误。
+- **`src/client/transport.ts` / `src/client/index.ts`**：新增 transport boot readiness 读取接口；`mobileAdapt:auto` 等待 IndexedDB resume/device-proof refresh 完成后，根据实际恢复出的会话状态决定是否启用手机布局，不再用 fresh tab 中不存在的 sessionStorage 作同步判断。修复入口 import 遗漏，保持设置面板注册路径可加载。
+- **部署**：构建并打包后强制移除旧 profile 依赖再重新安装，确认 web profile 的 client bundle 已包含上述恢复与布局修复。
+
+#### Verification
+
+- `npm test`：**294/295**（19 suites, 1 skipped, 0 failed）通过。
+- `npm run build`：通过。
+- `npm run test:protocol`：**41/41** 通过。
+- `npm run pack:smoke`：通过，94 文件。
+- 真实手机浏览器现场复测：本批次未执行；依赖用户在重启 DSH 后验证关闭重开、布局初始化和刷新行为。
+
+（来源：用户反馈“记住此设备”关闭网页重开可恢复内容但手机布局未生效、刷新跳 Token，以及随后暴露的 client module `hasGatewaySession is not defined` 启动回归；源码修复、profile 强制重部署与自动化验收由主 Agent 完成。）
+
 ### HTTP 被动中间人加固 P0/P1 收口（2026-08-21）｜✅ 已同步
 
 #### Changed

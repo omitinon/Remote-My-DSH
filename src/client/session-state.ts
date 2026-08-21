@@ -233,12 +233,9 @@ class SessionState {
     }
   }
 
-  /** Explicit 401 (server has no such session): drop everything. */
+  /** Drop the unusable tab session; keep remembered device recovery material. */
   invalidate() {
     this.dropTab();
-    if (this.remember) {
-      idbClear().catch(() => {});
-    }
   }
 }
 

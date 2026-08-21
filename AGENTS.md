@@ -121,11 +121,13 @@ npm run test:protocol
 npm run pack:smoke
 ```
 
-修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 **285/285**，19 套件；`npm run test:protocol` 40/40）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
+修改认证、协议、反代、客户端 transport 或构建元数据时优先执行完整 `npm test`（当前全量 **294/295**，19 套件，1 skipped；`npm run test:protocol` 41/41）。修改 DSH 接缝或 client module 时，额外查看 `tests/integration/`、`tests/package.test.js` 和 `archive/ACCEPTANCE_STATUS.md`。性能基准由 `node scripts/bench.mjs` 生成，结果只用于观察，不是硬门槛。
 
 ## 当前工作区批次索引
 
-当前索引覆盖本次收尾批次——**总审查与修复（2026-08-21，本次）**：并发安全/条件终止（P0×2）、算法效率（P1×3）、可读性（P1×3）三路 SubAgent 并行审查修复，业务/权限维度两次派发异常由主 Agent 轻量兜底（无 P0），全量 `npm test` **285/285**（19 套件）、`npm run test:protocol` 40/40、`npm run build` + `npm run pack:smoke`（94 文件）通过。上一提交为**HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20）**：按计划四批内容实施加总审查后两轮修复（服务端 F1–F5、客户端 P1–P4），285/285；更早为**审查修复批次（安全边界 + 恢复链 fail-closed + 简洁化）**（`archive/审查修复方案.md`，233/233）、**提交4（Browser 在线会话 + 面板 UI）**（215/215）、**提交3（代码拆分批次）**（`archive/拆分方案.md` 批次 A / B1 / B2 + 总审查收尾）、**提交1（功能批次）**与**提交2（文档批次）**。更早批次（远程调试修复源码、remote parity 集成覆盖、远程/本地一致性文档与配置、验收状态回填 148/148）已在 `bb98d0e` 等历史提交落地。
+> 本批次文档整理已同步：源码改动、恢复链行为、手机布局启动时序、profile 强制重部署和启动回归均以 `CHANGELOG.md` 当前批次为准。
+
+当前索引覆盖本次收尾批次——**记住此设备恢复链与手机布局修复（2026-08-21，本次）**：数据面失效只丢 tab 会话并保留 IndexedDB 设备材料；401/409 记住设备重新启动恢复链；`mobileAdapt:auto` 等待 transport boot 后按实际恢复状态判定；登录页仅在设备注册成功时写入 v3 绑定字段，IndexedDB 写失败不再伪装成功；修复 client module `hasGatewaySession` import 回归；强制移除旧 profile 依赖后重新部署。全量 `npm test` **294/295**（19 套件，1 skipped）通过。上一批为**总审查与修复（2026-08-21）**：并发安全/条件终止（P0×2）、算法效率（P1×3）、可读性（P1×3）三路 SubAgent 并行审查修复，业务/权限维度抽查无 P0；285/285、protocol 40/40、build + pack smoke 通过。更早为**HTTP 被动中间人加固（REMOTE_PASSIVE_MITM_PLAN，2026-08-20）**：按计划四批内容实施加总审查后两轮修复（服务端 F1–F5、客户端 P1–P4）。
 
 - **总审查与修复（2026-08-21，本次）**：
   - 并发安全/条件终止 P0×2：`SessionManager.sendFrameParts` 24h 轮换并发竞态 → `rotating` Map 互斥（仅首个发 `rot` 帧）+ `rotating.clear()`；`fpTimer` async 未 catch → `void…catch`；`GatewayListener.rebuild` 并发重入门 → `rebuilding` 布尔门 + `finally`。

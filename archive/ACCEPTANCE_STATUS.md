@@ -1,12 +1,12 @@
 # DSH 远程网关当前进度与验收状态
 
-> 更新时间：2026-08-20
+> 更新时间：2026-08-21
 >
 > 本文件记录本轮真实安装、测试和验收的最新事实。若本文件与历史 `PLAN.md`、`CHANGELOG.md` 中的旧状态描述冲突，以本文件为准。
 
 ## 一句话结论
 
-**代码、自动化测试、真实 DSH 加载接缝、relay 数据链路和真实浏览器 UI 验收均已通过。**
+**代码、自动化测试、真实 DSH 加载接缝、relay 数据链路和真实浏览器 UI 验收均已通过；本批次进一步修复了 fresh-tab 恢复后的手机布局判定和 profile 同版本 tgz 强制部署流程。**
 
 ## 当前目标
 
@@ -53,12 +53,13 @@ npm test
 结果：
 
 ```text
-285 tests
-285 pass
+294 tests
+294 pass
 0 fail
+1 skipped
 ```
 
-（当前工作树 2026-08-20 全量跑通，19 套件；随批次逐批增长的数字见 `CHANGELOG.md`。协议测试 `npm run test:protocol` 40/40，打包 `npm run pack:smoke` 94 文件均通过。）
+（当前工作树 2026-08-21 全量跑通，19 套件；随批次逐批增长的数字见 `CHANGELOG.md`。本批次 `npm test` 294/295（1 skipped）、`npm run test:protocol` 41/41、`npm run pack:smoke` 94 文件均通过。）
 
 构建也已通过：
 
@@ -219,6 +220,18 @@ AGENTS.md
 ```
 
 本次 Git 提交包含上述源码、测试、构建脚本和文档的全部工作区改动；未回退或丢弃任何已有修改。
+
+## 本批次验收（2026-08-21）：记住此设备恢复链与手机布局修复
+
+对应变更记录：根目录 `CHANGELOG.md` 当前批次。以下为本批次行为事实与覆盖状态：
+
+- `src/client/session-state.ts` 与 `src/client/fetch-wrapper.ts`：401/409 只丢弃失效 tab 会话，保留 IndexedDB 设备恢复材料；记住设备重新回到网关根页启动 resume → device-proof refresh 链。
+- `src/web/login.js`：仅 register-device 控制帧成功时写入 v3 设备字段；IndexedDB 持久化失败时返回可重试错误，不继续导航伪装成功。
+- `src/client/transport.ts` 与 `src/client/index.ts`：transport 暴露 boot readiness；`mobileAdapt:auto` 等待实际恢复状态后启用，修复 fresh tab IndexedDB resume 成功但手机布局未生效的问题；补回 `hasGatewaySession` import，避免 client module 加载回归。
+- 同版本 tgz 重新部署时，先移除旧 profile 依赖再安装，确认新 `lib/client/index.js` 与 `lib/client/transport.js` 已进入 web profile；重启 DSH 才会加载新 client bundle。
+- 本批次未执行真实手机浏览器现场复测；关闭/重开、布局初始化与刷新行为留用户在重启 DSH 后验证。
+
+验证：`npm test` 294/295（19 suites，1 skipped，0 failed），`npm run build` 通过。
 
 ## 本批次验收（2026-08-20）：HTTP 被动中间人加固（四批 + 两轮审查修复）
 

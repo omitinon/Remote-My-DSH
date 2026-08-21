@@ -35,7 +35,7 @@
 import './random-uuid-shim.js';
 import tokensCss from '../web/tokens.css';
 import panelCss from './panel.css';
-import { installDataPlaneWrapper, hasGatewaySession } from './transport.js';
+import { installDataPlaneWrapper, hasGatewaySession, whenDataPlaneReady } from './transport.js';
 import { installMobileAdapt } from './mobile-adapt.js';
 import { detectBrowserLocale } from './i18n.js';
 import { RemoteAccessPanel } from './panel.js';
@@ -96,17 +96,13 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 // 修正 3). Failures degrade silently — never affect DSH startup.
 function initMobileAdapt() {
   if (typeof document === 'undefined') return;
-  const decide = (mode) => {
-    if (mode === 'on') return true;
-    if (mode === 'auto') return hasGatewaySession();
-    return false; // 'off', unknown, or read failure
-  };
   fetch('/api/remote-gateway/config')
     .then((res) => (res.ok ? res.json() : null))
-    .then((data) => {
+    .then((data) => whenDataPlaneReady().then((state) => {
       const mode = data && data.config && data.config.mobileAdapt;
-      installMobileAdapt(decide(mode));
-    })
+      const enabled = mode === 'on' || (mode === 'auto' && state !== null);
+      installMobileAdapt(enabled);
+    }))
     .catch(() => {
       installMobileAdapt(false);
     });

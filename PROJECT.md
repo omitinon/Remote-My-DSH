@@ -47,7 +47,7 @@
 
 ### 3.2 已实现能力
 
-- **客户端维护性**：客户端包装层已完成一次去冗余重构：请求元数据组装、设置面板刷新请求、安装作用域配置缓存和 WebSocket 终止清理逻辑分别集中到对应辅助实现；保持原有请求重建、取消保护、配置快照、协议/事件顺序和 crypto fail-closed 语义不变。
+- **客户端恢复与维护性**：客户端包装层已完成一次去冗余重构：请求元数据组装、设置面板刷新请求、安装作用域配置缓存和 WebSocket 终止清理逻辑分别集中到对应辅助实现；数据面 401/409 只丢弃失效 tab 会话并保留设备恢复材料，记住设备会重新启动恢复链；`mobileAdapt:auto` 等待 transport boot 完成后按实际恢复状态判定，fresh tab 的 IndexedDB resume 不再漏掉手机布局。保持原有请求重建、取消保护、配置快照、协议/事件顺序和 crypto fail-closed 语义不变。
 - **认证**：挑战-应答 + ECDHE 前向保密；默认随机 32B token（可自定义口令），验证器由 PBKDF2 派生密钥 + pepper 加密保护、分离存放；登录 proof 不携带 token（token 明文落盘于受限 `gateway.yml`）。
 - **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble / 网关 node:crypto）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。
 - **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
@@ -85,8 +85,8 @@ DSH Cordis host
 2. 页面请求 `/remote/login-params`，得到 salt、一次性 challenge、pre-session ID、服务端 ECDH 公钥和 KDF 档位。
 3. 浏览器本地根据 token 派生 `k`，用 challenge 和客户端 ECDH 公钥构造 proof；token 本身不进入登录请求。
 4. 网关一次性消费 challenge，校验 proof，计算 ECDH 共享密钥并派生会话密钥 `Ks`。
-5. `crypto:on` 返回 key-confirmation 帧和会话信息；浏览器将会话密钥保存在当前标签页的 `sessionStorage`。可选的“记住此设备”使用 IndexedDB 并通过 resume handshake 派生子会话。
-6. 登录成功后进入 DSH 首页。若会话恢复超时或失败，客户端跳转 `/login` 且保持 gate，不恢复成明文网络请求。
+5. `crypto:on` 返回 key-confirmation 帧和会话信息；浏览器将会话密钥保存在当前标签页的 `sessionStorage`。可选的“记住此设备”使用 IndexedDB 并通过 resume handshake 派生子会话；主 session 失效时仅完整 v3 设备绑定记录可继续 device-proof refresh。
+6. 登录成功后进入 DSH 首页。若会话恢复超时或失败，客户端跳转 `/login` 且保持 gate，不恢复成明文网络请求；`mobileAdapt:auto` 等待该恢复结果后再决定是否启用手机适配。
 
 ### 4.4 数据面流程
 

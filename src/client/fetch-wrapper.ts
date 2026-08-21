@@ -156,18 +156,12 @@ function wrapFetch(origFetch, state, paddingBytes) {
       });
       state.commitC2s();
 
-      if (rpcRes.status === 401) {
-        // Explicit "no such session" — only this clears the session (PLAN §5.2).
+      if (rpcRes.status === 401 || rpcRes.status === 409) {
+        // The tab session is unusable, but a remembered device may still be
+        // able to mint a fresh session. Reboot the gateway-owned recovery chain
+        // before sending the user to token entry.
         state.invalidate();
-        location.replace('/login');
-        return rpcRes;
-      }
-      if (rpcRes.status === 409) {
-        // A persisted sender counter can be ahead of the gateway after a tab
-        // was killed between reservation and delivery. This session cannot
-        // resynchronise safely at the application layer, so fail closed.
-        state.invalidate();
-        location.replace('/login');
+        location.replace(state.remember ? '/' : '/login');
         return rpcRes;
       }
       if (!rpcRes.ok || rpcRes.body === null) return rpcRes; // plaintext error

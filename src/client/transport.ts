@@ -45,6 +45,11 @@ import { wrapWebSocket, checkDeadSockets } from './ws-wrapper.js';
 
 export { refreshHandshake, checkDeadSockets };
 
+let dataPlaneReady = Promise.resolve(null);
+export function whenDataPlaneReady() {
+  return dataPlaneReady;
+}
+
 // Frame padding (off|4k|16k). The client reads it from an injected
 // window.__DSH_REMOTE__ (gateway/transition era), defaults to off, and the
 // settings panel updates it after reading /api/remote-gateway/state. Padding is
@@ -128,6 +133,7 @@ export function installDataPlaneWrapper() {
     bootResolve = resolve;
     bootReject = reject;
   });
+  dataPlaneReady = bootReady;
   // Boot failure redirects the tab to /login and rejects bootReady; awaiting
   // sites (gatedFetch, GatedWebSocket._ready) each handle their own error, and
   // a tab that never issues a request must not surface an unhandled rejection.

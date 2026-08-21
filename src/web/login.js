@@ -507,6 +507,7 @@ async function doLogin(token, remember) {
   // when it was refused (HTTP non-200: 401/400/409/413 rejects) no s2c frame
   // was emitted, so the next expected s2c seq stays 1.
   let s2cConsumedByReg = false;
+  let deviceRegistered = false;
   if (remember) {
     const devPair = await generateEcdhKeyPair();
     devicePriv = devPair.privateKey;
@@ -556,6 +557,7 @@ async function doLogin(token, remember) {
           body: regFrame,
         });
         if (regRes.ok) {
+          deviceRegistered = true;
           // The register frame was handled by the gateway's control interceptor
           // and its s2c response frame consumed s2c seq 1 (C1). The restored
           // stream must expect seq 2 next.
@@ -612,14 +614,17 @@ async function doLogin(token, remember) {
       seqS2cNext: s2cConsumedByReg ? seqS2cNext + 1 : seqS2cNext,
       remember: true,
     };
-    if (refreshRidHex) persisted.ridHex = refreshRidHex;
-    if (deviceId) persisted.deviceId = deviceId;
-    if (devicePriv) persisted.devicePriv = b64(devicePriv);
-    if (devicePub) persisted.devicePub = b64(devicePub);
+    if (deviceRegistered) {
+      persisted.ridHex = refreshRidHex;
+      persisted.deviceId = deviceId;
+      persisted.devicePriv = b64(devicePriv);
+      persisted.devicePub = b64(devicePub);
+    }
     try {
       await idbPut(persisted);
     } catch (err) {
       console.error('[dsh-remote] failed to persist remembered key:', err);
+      throw new LoginError('记住此设备保存失败，请重试', 'storage');
     }
   }
 

@@ -173,8 +173,8 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
       setInnerWidth(w) { context.innerWidth = w; },
       setPortrait(p) { portrait = p; },
       getZoom() { return rootEl.style.zoom; },
-      getZoomVar() { return styleProps.get('--dsh-remote-zoom') ?? null; },
-      hasMobileClass() { return classSet.has('dsh-remote-mobile'); },
+      getZoomVar() { return styleProps.get('--remote-my-dsh-zoom') ?? null; },
+      hasMobileClass() { return classSet.has('remote-my-dsh-mobile'); },
       getStyleTags() { return [...headChildren]; },
       getCssText() { return headChildren.length ? headChildren[0].textContent : ''; },
       getWarns() { return [...warns]; },
@@ -200,7 +200,7 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
         else frameEl.removeAttribute('data-sidebar-collapsed');
       },
       getMask() {
-        return frameEl.children.find((c) => c.className === 'dsh-remote-sidebar-mask') ?? null;
+        return frameEl.children.find((c) => c.className === 'remote-my-dsh-sidebar-mask') ?? null;
       },
       registerToggle() { elements['.hHd-Xa_toggle'] = toggleEl; return toggleEl; },
       registerStats() { elements['.FJxK0a_root'] = statsEl; return statsEl; },
@@ -218,7 +218,7 @@ async function loadMobileAdapt({ withMatchMedia = true } = {}) {
         return elements['.VOzbGW_panel'];
       },
       getStatsTip() {
-        return statsEl.children.find((c) => c.className === 'dsh-remote-stats-tip') ?? null;
+        return statsEl.children.find((c) => c.className === 'remote-my-dsh-stats-tip') ?? null;
       },
       fireBodyObserver() { fireObservers(body); },
       fireFrameObserver() { fireObservers(frameEl); },
@@ -256,14 +256,14 @@ test('portrait narrow viewport injects style + class + tiered zoom', async () =>
   // <style data-plugin data-plugin-css> tag injected exactly once.
   const tags = helpers.getStyleTags();
   assert.equal(tags.length, 1);
-  assert.equal(tags[0].dataset.plugin, '@dsh1/dsh-remote-gateway');
-  assert.equal(tags[0].dataset.pluginCss, '@dsh1/dsh-remote-gateway/mobile-adapt.css');
+  assert.equal(tags[0].dataset.plugin, 'remote-my-dsh');
+  assert.equal(tags[0].dataset.pluginCss, 'remote-my-dsh/mobile-adapt.css');
 
   // Ladder-B tier assertions on debounced resize.
   await resizeToWidth(adapt, helpers, 360); // XXHDPI, user phone band
   assert.equal(helpers.hasMobileClass(), true);
   assert.equal(helpers.getZoom(), '0.8');
-  assert.equal(helpers.getZoomVar(), '0.8', '--dsh-remote-zoom tracks the active tier');
+  assert.equal(helpers.getZoomVar(), '0.8', '--remote-my-dsh-zoom tracks the active tier');
 
   await resizeToWidth(adapt, helpers, 540); // XHDPI
   assert.equal(helpers.getZoom(), '0.9');
@@ -405,7 +405,7 @@ test('sidebar mask follows the frame expanded/collapsed attribute', async () => 
   adapt.installMobileAdapt(true);
   // Expanded frame (no data-sidebar-collapsed) -> mask is created.
   assert.ok(helpers.getMask(), 'expanded frame shows the mask');
-  assert.equal(helpers.getFrame().children.filter((c) => c.className === 'dsh-remote-sidebar-mask').length, 1);
+  assert.equal(helpers.getFrame().children.filter((c) => c.className === 'remote-my-dsh-sidebar-mask').length, 1);
 
   // Collapse: the attribute appears -> observer removes the mask.
   helpers.setFrameCollapsed(true);
@@ -426,7 +426,7 @@ test('sidebar mask is idempotent across re-installs and removed on uninstall', a
   adapt.installMobileAdapt(true);
   adapt.installMobileAdapt(true); // re-install must not duplicate the mask
   assert.ok(helpers.getMask());
-  assert.equal(helpers.getFrame().children.filter((c) => c.className === 'dsh-remote-sidebar-mask').length, 1);
+  assert.equal(helpers.getFrame().children.filter((c) => c.className === 'remote-my-dsh-sidebar-mask').length, 1);
 
   adapt.installMobileAdapt(false);
   assert.equal(helpers.getMask(), null, 'uninstall removes the mask');
@@ -457,7 +457,7 @@ test('phase-2 CSS blocks are probed: missing anchors skip, appearing anchors inj
   adapt.installMobileAdapt(true);
   // No anchors rendered yet -> base block + the always-on settings-panel and
   // settings-nav rules (neither depends on the lazily-rendered dialog anchor;
-  // both are scoped by html.dsh-remote-mobile so they cannot leak, and keeping
+  // both are scoped by html.remote-my-dsh-mobile so they cannot leak, and keeping
   // them resident kills the open-dialog flash — SETTINGS_PANEL_CSS precedent).
   assert.ok(helpers.getCssText().includes('text-size-adjust'), 'base CSS always present');
   assert.ok(helpers.getCssText().includes('.VOzbGW_panel'), 'settings-panel fill CSS always present (no anchor needed)');
@@ -480,7 +480,7 @@ test('phase-2 CSS blocks are probed: missing anchors skip, appearing anchors inj
   assert.ok(helpers.getCssText().includes('.VOzbGW_nav'), 'settings-nav CSS present when the dialog opens (no flash gap)');
   assert.ok(
     helpers.getCssText().includes('.VOzbGW_panel') &&
-      helpers.getCssText().includes('var(--dsh-remote-zoom)'),
+      helpers.getCssText().includes('var(--remote-my-dsh-zoom)'),
     'settings-panel fill-view CSS present when the dialog opens (adaptive to the zoom tier)',
   );
 });

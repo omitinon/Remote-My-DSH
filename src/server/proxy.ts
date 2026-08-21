@@ -5,7 +5,7 @@
 // the inner /api trust fence requires the Host to be loopback (and Origin to
 // match); without the rewrite every /api request would be 403. Bodies are
 // capped at 160MB and responses stream (SSE/chunked stay alive). Static
-// assets are cookie gated: no dsh_remote_session cookie -> 302 /login (public
+// assets are cookie gated: no remote_my_dsh_session cookie -> 302 /login (public
 // code, leak-free). Proxied responses keep their own headers — a CSP header
 // is NEVER added to passthrough (the DSH app carries its own policy).
 //

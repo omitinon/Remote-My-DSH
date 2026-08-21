@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)
+// DSH remote-my-dsh — integration tests: crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane

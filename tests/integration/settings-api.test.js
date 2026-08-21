@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: 设置面板 API (PLAN §9 组6 / §4.6)
+// DSH remote-my-dsh — integration tests: 设置面板 API (PLAN §9 组6 / §4.6)
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
@@ -67,8 +67,8 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     await env.close();
   });
 
-  test('GET /api/remote-gateway/state is reachable directly on loopback (trusted)', async () => {
-    const r = await httpJson(innerBase, '/api/remote-gateway/state');
+  test('GET /api/remote-my-dsh/state is reachable directly on loopback (trusted)', async () => {
+    const r = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(r.status, 200);
     assert.equal(r.json.ok, true);
     assert.equal(r.json.enabled, true);
@@ -77,33 +77,33 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.match(String(r.json.listeningAddress), /^127\.0\.0\.1:\d+$/);
   });
 
-  test('GET/PUT /api/remote-gateway/config round-trips and persists', async () => {
-    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+  test('GET/PUT /api/remote-my-dsh/config round-trips and persists', async () => {
+    const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
     assert.equal(g.status, 200);
     assert.equal(g.json.config.port, env.gwPort);
     const next = { ...g.json.config, session: 'fixed:4h' };
-    const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+    const put = await httpJson(innerBase, '/api/remote-my-dsh/config', {
       method: 'PUT',
       json: next,
     });
     assert.equal(put.status, 200);
     assert.equal(put.json.ok, true);
     assert.equal(put.json.reloaded, false, 'session-only change needs no listener rebuild');
-    const g2 = await httpJson(innerBase, '/api/remote-gateway/config');
+    const g2 = await httpJson(innerBase, '/api/remote-my-dsh/config');
     assert.equal(g2.json.config.session, 'fixed:4h');
   });
 
   test('concurrent PUT config requests are applied serially', async () => {
-    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+    const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
     const first = { ...g.json.config, session: '60s' };
     const second = { ...g.json.config, session: '30m' };
     const [a, b] = await Promise.all([
-      httpJson(innerBase, '/api/remote-gateway/config', { method: 'PUT', json: first }),
-      httpJson(innerBase, '/api/remote-gateway/config', { method: 'PUT', json: second }),
+      httpJson(innerBase, '/api/remote-my-dsh/config', { method: 'PUT', json: first }),
+      httpJson(innerBase, '/api/remote-my-dsh/config', { method: 'PUT', json: second }),
     ]);
     assert.equal(a.status, 200);
     assert.equal(b.status, 200);
-    const final = await httpJson(innerBase, '/api/remote-gateway/config');
+    const final = await httpJson(innerBase, '/api/remote-my-dsh/config');
     assert.equal(final.json.config.session, '30m', 'the queued second mutation wins deterministically');
   });
 
@@ -117,14 +117,14 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     const passEnv = await bootEnv({ crypto: 'on', extra: { token: passphrase, iterations: 300_000 } });
     try {
       const passBase = `http://127.0.0.1:${passEnv.inner.port}`;
-      const g = await httpJson(passBase, '/api/remote-gateway/config');
+      const g = await httpJson(passBase, '/api/remote-my-dsh/config');
       const cfg = g.json.config;
-      const put = await httpJson(passBase, '/api/remote-gateway/config', {
+      const put = await httpJson(passBase, '/api/remote-my-dsh/config', {
         method: 'PUT',
         json: { ...cfg, iterations: 1000 },
       });
       assert.equal(put.status, 400);
-      const g2 = await httpJson(passBase, '/api/remote-gateway/config');
+      const g2 = await httpJson(passBase, '/api/remote-my-dsh/config');
       assert.equal(g2.json.config.iterations, 300_000, 'iterations untouched on disk');
     } finally {
       await passEnv.close();
@@ -153,7 +153,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     const beforeRes = await rpcStatus(gw, s, pingReq('pre-rotate'));
     assert.equal(beforeRes.status, 200);
 
-    const rot = await httpJson(innerBase, '/api/remote-gateway/token/rotate', {
+    const rot = await httpJson(innerBase, '/api/remote-my-dsh/token/rotate', {
       method: 'POST',
     });
     assert.equal(rot.status, 200);
@@ -161,7 +161,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.ok(rot.json.token && rot.json.token !== env.token, 'new token issued');
 
     // audit tail carries the rotate event
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.ok(st.json.auditTail.some((a) => a.event === 'token-rotate'), 'token-rotate audit line');
     assert.equal(st.json.token, rot.json.token, 'state reflects rotated token');
     assert.equal(st.json.activeSessions, 1, 'rotation kills no sessions');
@@ -189,7 +189,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
   test('POST logout-all kills sessions (old frames 401)', async () => {
     const lg = await login(gw, env.token);
     const s = await sessionFromLogin(lg);
-    const lo = await httpJson(innerBase, '/api/remote-gateway/logout-all', {
+    const lo = await httpJson(innerBase, '/api/remote-my-dsh/logout-all', {
       method: 'POST',
     });
     assert.equal(lo.status, 200);
@@ -205,7 +205,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     const beforeRes = await rpcStatus(gw, s, pingReq('pre-disable'));
     assert.equal(beforeRes.status, 200);
 
-    const dis = await httpJson(innerBase, '/api/remote-gateway/token/disable', {
+    const dis = await httpJson(innerBase, '/api/remote-my-dsh/token/disable', {
       method: 'POST',
     });
     assert.equal(dis.status, 200);
@@ -217,7 +217,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.ok(!fs.existsSync(path.join(profile, 'remote-pepper.key')), 'pepper deleted');
 
     // Gateway disabled, listener gone, sessions killed.
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(st.json.enabled, false);
     assert.equal(st.json.listening, false);
     assert.equal(st.json.activeSessions, 0, 'all sessions killed on disable');
@@ -229,7 +229,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
   });
 
   test('POST enable -> fresh token generated, listener back up, old token rejected', async () => {
-    const en = await httpJson(innerBase, '/api/remote-gateway/enable', {
+    const en = await httpJson(innerBase, '/api/remote-my-dsh/enable', {
       method: 'POST',
     });
     assert.equal(en.status, 200);
@@ -237,7 +237,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     const fresh = en.json.token;
     assert.ok(fresh && fresh.length > 0 && fresh !== env.token, 'new random token generated');
 
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(st.json.enabled, true);
     assert.equal(st.json.listening, true);
     assert.equal(st.json.token, fresh, 'state reflects the fresh token');
@@ -275,7 +275,7 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
       assert.ok(fs.existsSync(verifierPath), 'verifier exists before loss');
       fs.rmSync(verifierPath, { force: true });
 
-      const en = await httpJson(subInner, '/api/remote-gateway/enable', { method: 'POST' });
+      const en = await httpJson(subInner, '/api/remote-my-dsh/enable', { method: 'POST' });
       assert.equal(en.status, 200);
       assert.equal(en.json.ok, true);
       assert.equal(en.json.token, token, 'the materialised token is retained (no rotate)');

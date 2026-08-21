@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Frame-stream primitives for the DSH remote gateway client data plane — u32 BE
+// Frame-stream primitives for the DSH remote-my-dsh client data plane — u32 BE
 // length-prefixed AEAD frame messages (len ‖ frame per message). Extracted
 // from src/client/transport.ts in the A1 split (拆分方案.md §3 A1) — verbatim
 // move of AsyncFrameReader / splitFrames / messageByteLength, no behavior

@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: 非 loopback HTTP + crypto:off 约束
+// DSH remote-my-dsh — integration tests: 非 loopback HTTP + crypto:off 约束
 // (REMOTE_PASSIVE_MITM_PLAN §2.1/§9 服务端 + §12「第一批」)
 //
 // Runs against the BUILT plugin (../../lib/index.js) via the shared fixtures.
@@ -117,7 +117,7 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     const env = await applyPluginRaw({ crypto: 'off', host: '0.0.0.0', allowInsecureRemote: true });
     try {
       await env.plugin.apply(env.ctx);
-      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-my-dsh/state');
       assert.equal(state.status, 200);
       assert.equal(state.json.enabled, true);
       assert.match(String(state.json.listeningAddress ?? ''), new RegExp(`:${env.gwPort}$`));
@@ -142,16 +142,16 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     try {
       await env.plugin.apply(env.ctx);
       const base = `http://127.0.0.1:${env.inner.port}`;
-      const before = await httpJson(base, '/api/remote-gateway/config');
-      const put = await httpJson(base, '/api/remote-gateway/config', {
+      const before = await httpJson(base, '/api/remote-my-dsh/config');
+      const put = await httpJson(base, '/api/remote-my-dsh/config', {
         method: 'PUT',
         json: { ...before.json.config, allowInsecureRemote: false },
       });
       assert.equal(put.status, 409);
       assert.equal(put.json.ok, false);
-      const after = await httpJson(base, '/api/remote-gateway/config');
+      const after = await httpJson(base, '/api/remote-my-dsh/config');
       assert.equal(after.json.config.allowInsecureRemote, true);
-      const state = await httpJson(base, '/api/remote-gateway/state');
+      const state = await httpJson(base, '/api/remote-my-dsh/state');
       assert.equal(state.json.enabled, true);
       assert.match(String(state.json.listeningAddress), new RegExp(`:${env.gwPort}$`));
       assert.equal(await connectRejected(env.gwPort), false, 'old listener remains available after rollback');
@@ -164,7 +164,7 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     const env = await applyPluginRaw({ crypto: 'on', host: '0.0.0.0' });
     try {
       await env.plugin.apply(env.ctx);
-      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-my-dsh/state');
       assert.equal(state.status, 200);
       assert.equal(state.json.cryptoEnabled, true);
       const gw = `http://127.0.0.1:${env.gwPort}`;
@@ -182,7 +182,7 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     const env = await applyPluginRaw({ crypto: 'auto', host: '0.0.0.0' });
     try {
       await env.plugin.apply(env.ctx);
-      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-my-dsh/state');
       assert.equal(state.status, 200);
       assert.equal(state.json.cryptoEnabled, true);
     } finally {
@@ -194,7 +194,7 @@ describe('非 loopback HTTP + crypto:off 约束 (REMOTE_PASSIVE_MITM_PLAN §2.1)
     const env = await applyPluginRaw({ crypto: 'off', host: '127.0.0.1' });
     try {
       await env.plugin.apply(env.ctx);
-      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+      const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-my-dsh/state');
       assert.equal(state.status, 200);
       assert.equal(state.json.cryptoEnabled, false);
     } finally {

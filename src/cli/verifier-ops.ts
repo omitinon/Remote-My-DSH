@@ -2,7 +2,7 @@
 // Delegates storage to the server-side VerifierStore (src/auth/verifier.ts) and
 // mirrors its record layout exactly:
 //   k     = PBKDF2-SHA256(token, salt, iterations)            (32B)
-//   nonce = HKDF(salt, info="dsh-remote-verifier")[0:12]      (deterministic, NOT stored)
+//   nonce = HKDF(salt, info="remote-my-dsh-verifier")[0:12]      (deterministic, NOT stored)
 //   V     = AEAD(pepper, k) — v9 ChaCha20-Poly1305    (48B = 32B + tag)
 //   salt  = random 16B
 // The pepper is kept in a separate file so that a leaked verifier record alone
@@ -41,7 +41,7 @@ export async function generateVerifier(token: string, iterations: number): Promi
   await store.save(salt, v, iterations);
 }
 
-/** Delete verifier + pepper files (`dsh-remote token --disable`). Idempotent. */
+/** Delete verifier + pepper files (`remote-my-dsh token --disable`). Idempotent. */
 export async function removeVerifier(): Promise<void> {
   const dir = profileDir();
   await fs.rm(path.join(dir, VERIFIER_FILE), { force: true });

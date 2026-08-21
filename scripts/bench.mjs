@@ -1,4 +1,4 @@
-// DSH remote gateway — performance baseline, v9 two-engine refresh.
+// DSH remote-my-dsh — performance baseline, v9 two-engine refresh.
 // Run: node scripts/bench.mjs   (no external dependencies)
 //
 // All benches run the SHIPPED protocol/engine code: frame encode/decode via the
@@ -459,7 +459,7 @@ function renderMd(env, concurrencyNode, concurrencyNoble, largeNode, largeNoble,
 // --- main -------------------------------------------------------------------
 async function main() {
   const env = collectEnv();
-  console.log('=== DSH remote gateway — performance baseline (v9 two-engine) ===');
+  console.log('=== DSH remote-my-dsh — performance baseline (v9 two-engine) ===');
   console.log(`env: ${env.platform} | ${env.node} | ${env.cpu} | ${env.memory}`);
   console.log('engines: node-engine (node:crypto ChaCha20-Poly1305) + browser-engine (noble pure JS)');
 

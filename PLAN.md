@@ -1,9 +1,9 @@
-# DSH 远程网关插件（@dsh1/dsh-remote-gateway）设计计划与协议规格
+# DSH 远程网关插件（remote-my-dsh）设计计划与协议规格
 
 > **本文件定位**：设计决策记录（§2 决策表 D1–D27）+ 功能场景（§3）+ 总体架构与 DSH 对接（§4）+ 自加密协议规格（§5）+ 安全设计汇总（§6）+ CLI 与配置（§7）+ 实施阶段（§8）+ 测试计划（§9）+ 风险（§10）+ 否决项记录（§11）。**章节编号是代码注释与测试的引用锚点（如 `PLAN.md §5.2`、`PLAN §9`），整理时保持编号不变；本节只作导航。**
 > **当前验收状态（2026-08-20）**：自动化测试 **285/285**（19 套件）通过，`npm run test:protocol` 40/40、`npm run pack:smoke` 通过；已在 DSH `0.1.0-rc.6` 真实完成——官方 loader boot manifest（`__DSH_BOOT__`）与客户端 `/plugins/<id>/client.js` 加载接缝、真实表单登录与首页导航、设置面板状态 API、relay TLS 终止 → 网关 → AEAD RPC 端到端（事实见 `archive/ACCEPTANCE_STATUS.md`）。浏览器侧手测清单（bfcache 断线重连、移动端切后台恢复、R 刷新凭据跨 cookie 过期再登录）留给用户 live 实测。
 > 目标 DSH 版本：0.1.0-rc.6（对接/回归基线）；本机环境 2026-08-18 已升级至 rc.7，升级后按 §4.4 对接面清单回归。
-> 包名：`@dsh1/dsh-remote-gateway`（与 README / PROJECT / AGENTS / package.json 一致）。
+> 包名：`remote-my-dsh`（与 README / PROJECT / AGENTS / package.json 一致）。
 > 逐波实施细节（提交、测试数量、批次）见 `CHANGELOG.md`；v9、v11 的协议级影响已并入 §2 决策表与 §5 规格正文；已实施的一次性方案与历史诊断报告归档于 `archive/`。
 
 ## 版本沿革（v1–v11，历史导航）
@@ -14,12 +14,12 @@
 |---|---|---|
 | v1 | 初始设计 | 双插件架构、challenge-response 登录、自加密数据面、TLS 可选（§2 D1–D14 基线） |
 | v2 | 安全修正 | pepper 加密验证器（V = AEAD(pepper, k)，pepper 分离存放）；challenge 一次性 + 60s TTL；token 双模式（随机 32B / 自定义口令）；seq 会话级延续 + 计数器 nonce；明文头白名单；自签证书转正（可选装根 CA） |
-| v3 | DSH 对接与兼容性 | 核实 rc.6 webServer 契约与 /api 围栏；反代必须改写 Host/Origin 为 `127.0.0.1:<port>`；CLI 改伴侣二进制 `dsh-remote`（DSH 无第三方 CLI 扩展点） |
+| v3 | DSH 对接与兼容性 | 核实 rc.6 webServer 契约与 /api 围栏；反代必须改写 Host/Origin 为 `127.0.0.1:<port>`；CLI 改伴侣二进制 `remote-my-dsh`（DSH 无第三方 CLI 扩展点） |
 | v4 | 官方规范核对 | 对照官方插件规范（docs/）；三项决策确认：客户端注入式、Host 改写、个人 npm scope |
 | v5 | 架构审查 | 数据面加密替代「全量密文」承诺（D12，静态资产 cookie 授权明文反代）；Ks 持有即认证（D13）；失败指数退避（D14）；TOFU 指纹→签名清单（D15 中间态）；padding 可配（D16）；补协议规格悬空项 |
 | v6 | 网络安全审查 | ECDHE 前向保密（D17，Ks 掺一次性 ECDH 共享秘密）；请求行入密文体（D18，统一 POST /api/rpc）；Ks 派生 salt 服务端随机明文下发；链式密钥轮换（Ks′ = HKDF(Ks, server_random)）；未认证面资源上限加固；威胁模型补行 |
 | v7 | 第二轮安全审查 | 移除 TOFU 签名清单（D15 改判：页面级检测无证明力，要防 = TLS）；Ks 默认 sessionStorage + 可选「记住此设备」（D19，IndexedDB + 恢复握手子会话）；方向子密钥 Ks_c2s/Ks_s2c（防跨方向 nonce 复用）；proof 内客户端 ECDH 公钥为唯一权威；`crypto:off` cookie 认证规格补全；密钥确认帧 |
-| v8 | 设置入口与完全跟随 DSH | 设置面板（官方 `settings.section` 插槽 + 自建 `/api/remote-gateway/*`，D21）；客户端改官方 dsh.client 模块机制（D20，反转 v4 注入式）；热重载语义（D23）；DSH 设计令牌 UI（D22）；本地安装为主 + 性能基准 |
+| v8 | 设置入口与完全跟随 DSH | 设置面板（官方 `settings.section` 插槽 + 自建 `/api/remote-my-dsh/*`，D21）；客户端改官方 dsh.client 模块机制（D20，反转 v4 注入式）；热重载语义（D23）；DSH 设计令牌 UI（D22）；本地安装为主 + 性能基准 |
 | v9 | 加密后端统一（noble + ChaCha） | 浏览器引擎切 noble 家族、服务端 node:crypto 原生双引擎（D24）；AEAD 切 ChaCha20-Poly1305、PROTOCOL_VERSION 1→2（D25）；KDF 分档（随机 token 100k / 口令 600k / 口令硬下限 300k，D26）；登录 KDF 移 Web Worker；esbuild 双 bundle；解除明文 LAN 的 WebCrypto P0 限制 |
 | v11 | 会话滑动续期 + tokenLifetime | `session` 默认 `browser+2h` 且 browser 模式滑动续期（数据帧驱动 `touch()`，无心跳帧，断线 ≤2h 可 resume）；新增配置 `tokenLifetime`（once/时长档自动轮换，默认 permanent，上架前人工切 12h，D27）；轮换不再杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留 `logout-all`/`token/disable` 显式吊销口）；客户端 bfcache 断 WS 重连守卫 |
 | v12 | Browser 在线会话 + 面板 UI | `session` 改为简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底）统一 Browser 在线语义：WebSocket 在线期间会话由连接数保护（父子会话共享），最后一条连接关闭后才开始保留倒计时，`fixed:` 前缀兼容读取但不再固定到期；加密/明文 WS 全部接入连接生命周期（D10 修订）；设置面板 session 只编辑时长并提交 `browser+<dur>`，原生下拉替换为支持键盘/ARIA 的主题化菜单 |
@@ -34,7 +34,7 @@
 
 **硬性设计原则（优先级从高到低）：**
 
-1. **默认开箱即用（默认零步骤）**：装上即用；默认不装证书、不改浏览器设置、不生成密钥。例外：远程无中转服务器的安全访问，允许可选安装根证书（`tls: auto` + `dsh-remote ca` 导出），是用户可接受项而非默认承诺；**零警告不是目标**。
+1. **默认开箱即用（默认零步骤）**：装上即用；默认不装证书、不改浏览器设置、不生成密钥。例外：远程无中转服务器的安全访问，允许可选安装根证书（`tls: auto` + `remote-my-dsh ca` 导出），是用户可接受项而非默认承诺；**零警告不是目标**。
 2. **加密至少一层、避免无意义叠加**：自加密是内置一等公民，默认开启；仅当**可验证的** TLS（真证书 `tls: path`）在网关自身终结时让位；`tls: auto` 自签（未装根证书 = 只加密不认证）与 relay 拓扑（TLS 在中转终结）不视为可验证层，自加密保持开启（v7）。
 3. **token 认证永远在**：无论哪一层加密，token 挑战-应答认证、限流、会话、审计固定开启。
 4. **内层 dsh web 永远绑 127.0.0.1**：网关是唯一对外入口。
@@ -51,7 +51,7 @@
 | D1 | 内置自加密层，`crypto: auto` 默认开启；仅 **`tls: path` 真证书在网关自身终结**时让位；`tls: auto` 自签与 relay 拓扑（TLS 在中转终结）下保持开启（v7 收紧） | 公司大内网的真实威胁是被动监控（抓包/DPI/日志），自加密正好防这个；未装根证书的自签 TLS 只加密不认证、relay 的 TLS 不在网关终结——都不构成可验证的加密层，让位即丢掉 token+ECDHE 唯一抗主动 MITM 绑定；自签场景双层 AES-GCM（硬件加速）开销可接受，且该场景罕见 |
 | D2 | 登录采用**挑战-应答**，token proof 不上线（**历史措辞“token 永不上线”不表示 token 不落盘；当前管理员 token 明文保存在受限 gateway.yml，见文档顶部醒目标注**）；验证器为 pepper 加密存储的派生密钥（pepper 隔离在配置/系统钥匙串） | 满足"token 不明文传输"；存储泄露（无 pepper）也不构成登录能力 |
 | D3 | 自加密在**浏览器 WebCrypto** 里实现，不依赖 App（v9 修订注【已实施】：浏览器实现已切换为 noble 纯 JS 引擎，见 D24；"不依赖 App"结论不变且进一步扩到任意安全上下文） | 电脑网页环境（无 App、不装 CA）也能安全访问；App 降级为可选增强 |
-| D4 | 默认不要求安装信任证书（CA）；远程无中转访问场景，可选安装（`tls: auto` + `dsh-remote ca`） | 默认开箱即用；需要真 TLS 且无中转服务器时，自签 + 可选 CA 是可接受路径（2026-08 确认，"零警告"不是目标） |
+| D4 | 默认不要求安装信任证书（CA）；远程无中转访问场景，可选安装（`tls: auto` + `remote-my-dsh ca`） | 默认开箱即用；需要真 TLS 且无中转服务器时，自签 + 可选 CA 是可接受路径（2026-08 确认，"零警告"不是目标） |
 | D5 | 服务器转发（FRP 等）是**拓扑不是模式**，插件不做转发代码 | 转发对上层透明，只是客户端连到哪里的问题 |
 | D6 | 自加密挡被动嗅探/监控，**不承诺**防主动中间人注入；该边界需主动注入的威胁上 TLS | 诚实声明边界，不假装自加密万能 |
 | D7 | 验证器 = pepper 加密的派生密钥；服务端持有解密 proof 的能力，但 pepper 与验证器分离存放，存储泄露不足登录 | 纯"比对型"验证器无法支撑挑战-应答（服务器必须能验证 proof）；pepper 隔离实现"泄露不可用"（v2 修正） |
@@ -68,7 +68,7 @@
 | D18 | 请求行入密文体（默认开启）：数据面统一通用路径（POST /api/rpc），真实 method+path+语义头进 AEAD 体（v6 新增） | /api/settings/credentials 这类动作路径本身泄露用户行为，比内容更易被 DPI/策略引擎识别；包装层已全量接管请求重建，实现极廉价 |
 | D19 | Ks 浏览器侧默认存 sessionStorage（同标签页 F5 免重登、关标签即失效）；可选"记住此设备"= IndexedDB 持久 Ks + 恢复握手派生子会话密钥（v7 新增） | IndexedDB 属"源"级存储，在路攻击者冒充同源页面可直接**调用**非导出 Ks（非导出只防"偷"不防"用"），已登录用户刷新一次页面即被静默冒用会话且无警告；sessionStorage 把劫持窗口从"持久"缩到"标签页存活期"；"记住此设备"为显式 opt-in，恢复握手用一次性 server_random 派生 Ks_tab，录流量者无 Ks 不能派生、不构成冒用面 |
 | D20 | 客户端面（数据面加密包装 + 设置入口）走**官方 dsh.client 客户端模块机制**（package.json `dsh.client` + `exports["./client"]` + `__ModuleLoader__.load` bundle，esbuild 外部化 seed 词）；删除网关 index.html 重写注入（v8 反转 v4 决策） | 设置入口需求使插件必须启用官方客户端模块机制；统一走官方机制后 index.html 注入成为多余注入面；会话探测（sessionStorage 有 Ks）自动区分直连/经网关两种路径，安全性等价（脚本均为登录后加载的公开代码，页面级 MITM 边界不变，见 §5.3）；官方机制升级兼容性列入回归面（§4.4） |
-| D21 | 设置面板数据通道 = **自建 API**（webServer 注册 `/api/remote-gateway/*`）+ gateway.yml 存储（与 CLI 共用）；不借用官方设置读写，不依赖第三方 Typert Remote（v8） | rc.6 官方设置数据 API 有 namespace 白名单（`settings-not-exposed`，第三方不可用）；第三方 Typert Remote 自动挂载未经实测；自建 API 安全边界清晰：本机直连=回环可信，远程=数据面 AEAD 保护 |
+| D21 | 设置面板数据通道 = **自建 API**（webServer 注册 `/api/remote-my-dsh/*`）+ gateway.yml 存储（与 CLI 共用）；不借用官方设置读写，不依赖第三方 Typert Remote（v8） | rc.6 官方设置数据 API 有 namespace 白名单（`settings-not-exposed`，第三方不可用）；第三方 Typert Remote 自动挂载未经实测；自建 API 安全边界清晰：本机直连=回环可信，远程=数据面 AEAD 保护 |
 | D22 | 连接 UI（登录页/设置面板）= **DSH 设计系统**：复制官方设计令牌为自有 tokens.css + BootScreen 骨架 + 明暗主题跟随系统 + zh/en 文案（v8） | 用户要求连接 UI 与 DSH 风格一致；不引用官方构建产物 css（哈希文件名升级失效）；登录页品牌元素用中性字标（不用官方 HARNESS/鲸鱼，v8 用户确认） |
 | D23 | 配置生效语义：端口 / TLS / crypto / padding 等支持**热重载**（重建网关监听器、失败回滚、crypto/TLS 切换杀全部会话）；token 轮换/禁用立即杀会话（v8 用户确认"尽量热生效"）（v11 修订注【已实施】：token **轮换不再杀会话**，见 D27——只失效旧 token 登录与 R 刷新凭据；`token/disable` 与 `/remote/logout-all` 仍是显式吊销口） | 设置面板改动不必重启 DSH；热重载风险列入 §10（risk 20） |
 | D24 | 浏览器加密引擎统一为 **noble 家族**（@noble/hashes + @noble/ciphers + @noble/curves），服务端保持 node:crypto 原生（v9 新增，**已实施**，波1 `36909d6`） | 真机验证：非回环明文 HTTP 下浏览器 WebCrypto 不可用（P0）；noble 家族经独立审计、纯 JS 无原生依赖、任何上下文可用，且补齐 PBKDF2 / ChaCha20-Poly1305 / HKDF / P-256 ECDH 全部所需原语；统一引擎消除"WebCrypto + 第三方库"双轨与两套实现不一致风险；原则 5 修订为"引擎实现可用已验证第三方库"，自研仍只做薄协议层 |
@@ -92,7 +92,7 @@
 ```
 gateway:
   profile: lan | intranet | ipv6 | relay   # 可选预设，等价于下面各项组合
-  tls: off | auto | <证书路径>              # auto = 自签证书（远程无中转访问，配合 dsh-remote ca）
+  tls: off | auto | <证书路径>              # auto = 自签证书（远程无中转访问，配合 remote-my-dsh ca）
   crypto: auto | on | off                  # 默认 auto：仅 tls:<path> 真证书在网关终结时让位；tls:auto 自签（未装根证书=未验证）与 relay 拓扑保持开启（v7）
   token: auto | <自定义口令>                # auto = 首启生成 32B 随机值；自定义口令必须保持强度
   session: 60s | 30m | 1h | browser+2h   # Browser 在线保留时长（0 值按 30s 兜底；旧 browser+/fixed: 前缀兼容读取，统一 Browser 在线语义，v12）
@@ -117,12 +117,12 @@ gateway:
   └─ 登录页（网关自带，DSH 设计令牌风格，手机适配）
         │  （HTTP，明文传输层上跑挑战-应答 + 密钥确认帧）
         ▼
-[本机] 网关插件 @dsh1/dsh-remote-gateway（监听局域网口）
+[本机] 网关插件 remote-my-dsh（监听局域网口）
   ├─ /login      登录页 + 挑战-应答 + 验证器校验 + 限流 + 审计
   ├─ 解密代理    解 AEAD 帧 → 转发 → 加密响应（D18 通用路径）
   ├─ WS 拦截     升级请求同样校验会话（防绕过登录直连）
   ├─ TLS 终结    可选（tls: auto/path）
-  └─ /api/remote-gateway/*  设置面板自建 API（v8）
+  └─ /api/remote-my-dsh/*  设置面板自建 API（v8）
         │  （127.0.0.1 明文回环，仅本机可见）
         ▼
 [本机] 内层官方 dsh web（永远绑 127.0.0.1，原样不动）
@@ -162,11 +162,11 @@ gateway:
 ### 4.3 DSH 对接设计
 
 ```
-[浏览器] ── LAN/公网 ──> [网关 dsh-remote-gateway（同进程，自有 node:http 监听）]
+[浏览器] ── LAN/公网 ──> [网关 remote-my-dsh（同进程，自有 node:http 监听）]
   ① /login 认证（挑战-应答 + 会话）
   ② 其余全部（/、/api/*、/plugins/*、WS upgrade）→ 会话校验 → 反代
      反代时：Host/Origin 改写为 127.0.0.1:<内层端口>（满足 /api 围栏）
-     index.html 响应内注入引导脚本（加载 crypto client + window.__DSH_REMOTE__ 配置）
+     index.html 响应内注入引导脚本（加载 crypto client + window.__REMOTE_MY_DSH__ 配置）
   ③ TLS 终结（tls: auto/path，可选）
         │ 明文回环
         ▼
@@ -176,19 +176,19 @@ gateway:
 - **插件形态**：普通 Cordis 插件（非 bundle），符合官方插件包规范（§4.5）。安装 = `dsh plugin --profile web add <pkg>`（成功后仍是 plain dependency）+ profile `cordis.patch.yml` 使用 `insert` 挂载：
   ```yaml
   insert:
-    - id: '@dsh1/dsh-remote-gateway'
-      name: '@dsh1/dsh-remote-gateway'
+    - id: 'remote-my-dsh'
+      name: 'remote-my-dsh'
   ```
-  不能使用顶层 `- id: remote-gateway`（会报 `patch entry not found`），也不能把 `id` 写成 `remote-gateway`；rc.6 client-modules 按包名读取 `package.json`，否则 `__DSH_BOOT__` 不会包含客户端。`package.json` 的 `exports` 必须包含 `./package.json`（以及 `./client`），供 rc.6 client-modules 读取 `dsh.client`。`inject: [webServer]`，内层端口**运行时从 `ctx.webServer.port` 读取**（不读配置，兼容 `--port 0`）。
+  不能使用顶层 `- id: remote-my-dsh`（会报 `patch entry not found`），也不能把 `id` 写成 `remote-my-dsh`；rc.6 client-modules 按包名读取 `package.json`，否则 `__DSH_BOOT__` 不会包含客户端。`package.json` 的 `exports` 必须包含 `./package.json`（以及 `./client`），供 rc.6 client-modules 读取 `dsh.client`。`inject: [webServer]`，内层端口**运行时从 `ctx.webServer.port` 读取**（不读配置，兼容 `--port 0`）。
 - **网关监听**：自有 node:http 服务器，默认绑定 `::` 双栈（家庭 IPv6 场景必需），`EADDRNOTAVAIL` 时回退 0.0.0.0；默认端口 3443 可配。首启 Windows 防火墙放行提示（D11）。
 - **反代要点**（Host/Origin 改写为回环 = 已确认，v4）：
   - Host/Origin 改写（见 4.2）；`sec-fetch-site` 原样透传（同源页面 → same-origin，放行）。
   - body 缓冲上限对齐内层（160MB），SSE 分块流式透传，大文件分帧（§5.2）。
   - WS upgrade：会话校验 → 改写 Host/Origin → 转发 `events.mux|host`；未认证直接 403/destroy。
   - 静态资产（/、/assets、/plugins/*）：**cookie 授权 + 反代**（公开代码、不含用户数据；原生 `<script>` 加载无法携带 Ks 帧，公开代码泄露无损，v6 更正语义）；**数据面**（/api/* 全部端点、events.mux|host 事件流）在 crypto: auto/on 下全部走 AEAD 帧，且统一通用路径（D18，真实 method+path 入密文体）。
-- **客户端插件加载（v8 改判：官方 dsh.client 机制，替代 v4 的网关 index.html 重写注入）**：包内同时提供 node 插件面与浏览器客户端面（`exports["./client"]` + package.json `dsh.client` 声明，见 §4.6）。客户端面由官方 client-modules 服务经 `/plugins/<id>/client.js` 提供（内层 webServer /plugins 路由，网关反代该路径即可达），浏览器侧由官方引导图（`window.__DSH_BOOT__`）在应用挂载前加载执行，无需修改 index.html。客户端模块职责：① 探测网关会话（sessionStorage/IndexedDB 中的 Ks）——有则补丁 `window.fetch` 与 `window.WebSocket` 按 `__DSH_REMOTE__` 模式包 AEAD 帧，无（本机直连回环）则保持原样；② 注册"远程访问"设置分区（§4.6）。**包装层必须排除自身 API 路径**（/api/rpc、/api/remote-gateway/*、/remote/*、/login）防自递归。
+- **客户端插件加载（v8 改判：官方 dsh.client 机制，替代 v4 的网关 index.html 重写注入）**：包内同时提供 node 插件面与浏览器客户端面（`exports["./client"]` + package.json `dsh.client` 声明，见 §4.6）。客户端面由官方 client-modules 服务经 `/plugins/<id>/client.js` 提供（内层 webServer /plugins 路由，网关反代该路径即可达），浏览器侧由官方引导图（`window.__DSH_BOOT__`）在应用挂载前加载执行，无需修改 index.html。客户端模块职责：① 探测网关会话（sessionStorage/IndexedDB 中的 Ks）——有则补丁 `window.fetch` 与 `window.WebSocket` 按 `__REMOTE_MY_DSH__` 模式包 AEAD 帧，无（本机直连回环）则保持原样；② 注册"远程访问"设置分区（§4.6）。**包装层必须排除自身 API 路径**（/api/rpc、/api/remote-my-dsh/*、/remote/*、/login）防自递归。
   - **首屏引导时序（v8 重写）**：① 浏览器访问网关 `/`（无会话）→ 网关 302 /login（DSH 风格登录页，静态资产 cookie 授权）；② 登录成功建立会话（Ks 默认 sessionStorage——v9 起为 JS 字节存 b64 记录，D19；可选"记住此设备"恢复握手）；③ 302 / → 网关反代内层 index.html（官方已注入 `__DSH_BOOT__` 引导图）；④ 官方引导图加载 client.js（在应用数据面请求发生之前，§4.2 已核实时序）→ 探测会话：有 Ks → 包装 fetch/WS（AEAD 帧 + D18 通用路径）；无 → 原样不包装（直连回环路径）；⑤ 设置分区注册（两种路径下均注册）。首屏与引导脚本明文可见，不做页面级完整性检测（D15 v7：要防页面级 MITM = TLS）。
-- **CLI**：`dsh-remote` 伴侣二进制（同包 bin 导出）。enable/token/ca 读写 `$DSH_HOME/profiles/web/gateway.yml` 与 pepper 文件；status 读配置 + 审计日志尾部（详见 §7）。
+- **CLI**：`remote-my-dsh` 伴侣二进制（同包 bin 导出）。enable/token/ca 读写 `$DSH_HOME/profiles/web/gateway.yml` 与 pepper 文件；status 读配置 + 审计日志尾部（详见 §7）。
 - **控制面（可选）**：网关在 `127.0.0.1:<controlPort>` 暴露只读状态端点供 status 使用；该端点不返回管理员 token。管理员 token 仍可由 CLI 或 loopback 设置 API 按其信任边界读取。
 
 ### 4.4 兼容性策略
@@ -196,7 +196,7 @@ gateway:
 - **对接面清单**（升级回归的测试面）：① webServer 服务契约（register/registerUpgrade/fallback/tapIndex、host/port）② /api 围栏语义（Host/Origin/sec-fetch-site）③ /api 事件路径与 JSON 信封格式 ④ 客户端模块机制（dsh.client 声明、`__DSH_BOOT__` 引导图格式、`/plugins/<id>/client.js` 路由，v8 取代原"index.html 重写锚点"）⑤ webStartup 端口解析（读 webServer.port）⑥ 插件安装流（dsh plugin add + patch 行）⑦ 设置插槽契约（settings.section 注册、组件 props 四段交集）。
 - **启动自检（seam-probe）**：插件启动时对 ①②⑤ 做最小断言（服务存在、方法可调、端口就绪），并断言**内层 webServer 绑定为回环地址**（非回环即 fail-loud，守住“网关是唯一入口”原则，v6）；失败即 fail-loud 输出“与 DSH <版本> 不兼容”明确错误，不静默降级。
 - **客户端侧采用官方 dsh.client 机制（v8）**：数据面包装与设置入口经官方引导图加载（随 DSH 生命周期，完全跟随），变化面收敛到 bundle 格式与加载契约（列入对接面清单 ④⑦）；直连回环路径无网关会话时不包装（会话探测，D20）；client 加载失败时 fail-loud（无法包装拒绝静默降级为明文直通，risk 18）。
-- **升级流程**：先 `dsh-remote status` 冒烟（seam-probe 结果），再跑四态回归；rc.6 为当前基线。
+- **升级流程**：先 `remote-my-dsh status` 冒烟（seam-probe 结果），再跑四态回归；rc.6 为当前基线。
 
 ### 4.5 官方插件规范与符合性（2026-08 核对官方仓库 docs/）
 
@@ -223,7 +223,7 @@ gateway:
 
 **命名与发布**（v8 确认）
 
-- 包名使用个人 scope：`@dsh1/dsh-remote-gateway`（发布到 npm 前可改，与 README/PROJECT/AGENTS 一致），不依赖官方仓库审批；`dsh plugin add` 支持任意包名。
+- 包名使用个人 scope：`remote-my-dsh`（发布到 npm 前可改，与 README/PROJECT/AGENTS 一致），不依赖官方仓库审批；`dsh plugin add` 支持任意包名。
 - 包为"双面"包：node 面（`main` → lib/index.js，cordis 插件）+ 浏览器面（`exports["./client"]` → lib/client.js，dsh.client 模块，esbuild 构建）；纯 Host 插件（node 侧）+ 官方客户端模块（v8 起，替代 v4"纯 Host 插件、浏览器侧脚本作为静态资产由网关自身服务、不声明 dsh.client"的形态）。
 - **分发（v8 用户确认）**：本地安装为主（`npm pack` 产物 + `dsh plugin --profile web add <tarball>`，或本地目录/file: 依赖），README 提供 npm publish 步骤供需要时发布。
 
@@ -240,20 +240,20 @@ gateway:
 - 生效提示（v8 热生效）：端口/TLS/crypto/padding 改动提交后触发热重载（重建监听器，失败自动回滚并提示）；crypto/TLS 切换会杀掉全部会话（客户端重新登录）；其余项按项说明
 - 登录页品牌：**中性字标 + DSH 同风格**（v8 用户确认）——不用官方 HARNESS 字标/鲸鱼图标，用中性字标（如 "Remote Access"）配 DSH 设计令牌
 
-**数据通道（自建 API，v8 决策）**：插件在 webServer 注册 `/api/remote-gateway/*` 前缀路由（内层 127.0.0.1，回环围栏放行；远程经网关时该路径属数据面，AEAD 加密保护；不经官方设置白名单——rc.6 白名单挡第三方 namespace，也不依赖未经实测的第三方 Typert Remote 自动挂载）：
+**数据通道（自建 API，v8 决策）**：插件在 webServer 注册 `/api/remote-my-dsh/*` 前缀路由（内层 127.0.0.1，回环围栏放行；远程经网关时该路径属数据面，AEAD 加密保护；不经官方设置白名单——rc.6 白名单挡第三方 namespace，也不依赖未经实测的第三方 Typert Remote 自动挂载）：
 
 | 路由 | 方法 | 说明 |
 |---|---|---|
-| `/api/remote-gateway/state` | GET | 运行状态：监听/加密生效值/会话策略/活跃会话数/最近审计尾部（token 永不出进程的约束不适用于此——本端点返回 token 明文供面板展示与二维码，安全边界=回环或数据面加密，与 CLI `token` 命令同等信任级） |
-| `/api/remote-gateway/config` | GET/PUT | 读写 gateway.yml（含校验，拒绝弱迭代配置）；启动期项变化触发**热重载**（重建网关监听器，失败回滚；crypto/TLS 切换杀全部会话），响应含 `{reloaded, needsRestart[]}` |
-| `/api/remote-gateway/enable` | POST | 启用：生成 token（或按配置自定义口令）+ 验证器 + pepper，返回地址/二维码数据 |
-| `/api/remote-gateway/token/rotate` | POST | 轮换 token（旧 token 登录与 R 刷新凭据失效，已保持会话保留，v11） |
-| `/api/remote-gateway/token/disable` | POST | 禁用 token（删除验证器+pepper） |
-| `/api/remote-gateway/logout-all` | POST | 杀全部活跃会话 |
+| `/api/remote-my-dsh/state` | GET | 运行状态：监听/加密生效值/会话策略/活跃会话数/最近审计尾部（token 永不出进程的约束不适用于此——本端点返回 token 明文供面板展示与二维码，安全边界=回环或数据面加密，与 CLI `token` 命令同等信任级） |
+| `/api/remote-my-dsh/config` | GET/PUT | 读写 gateway.yml（含校验，拒绝弱迭代配置）；启动期项变化触发**热重载**（重建网关监听器，失败回滚；crypto/TLS 切换杀全部会话），响应含 `{reloaded, needsRestart[]}` |
+| `/api/remote-my-dsh/enable` | POST | 启用：生成 token（或按配置自定义口令）+ 验证器 + pepper，返回地址/二维码数据 |
+| `/api/remote-my-dsh/token/rotate` | POST | 轮换 token（旧 token 登录与 R 刷新凭据失效，已保持会话保留，v11） |
+| `/api/remote-my-dsh/token/disable` | POST | 禁用 token（删除验证器+pepper） |
+| `/api/remote-my-dsh/logout-all` | POST | 杀全部活跃会话 |
 
 **安全边界**：路由挂在内层 webServer（/api 前缀），受 /api 围栏约束（回环/trustedHosts/sec-fetch-site/Origin 一致）；远程访问时经网关数据面加密；本机直连时回环可信。配置写入有 schemastery 校验 + 弱迭代拒绝（与 CLI 一致）。审计事件：config-read/config-write/enable/token-rotate/token-disable/logout-all。
 
-**与 CLI 的关系**：设置面板与 `dsh-remote` CLI 共用同一 gateway.yml 与验证器/pepper 文件；CLI 面向无浏览器/脚本场景，面板面向 DSH 内操作，两者行为一致（同一校验逻辑）。
+**与 CLI 的关系**：设置面板与 `remote-my-dsh` CLI 共用同一 gateway.yml 与验证器/pepper 文件；CLI 面向无浏览器/脚本场景，面板面向 DSH 内操作，两者行为一致（同一校验逻辑）。
 
 ---
 
@@ -276,7 +276,7 @@ gateway:
    页面内嵌 { salt, challenge(32B 随机，一次性), sessionId, 服务器 ECDH 公钥 }（页面本身不含秘密）
 2. 客户端：
    k = KDF(token, salt)
-   kp = HKDF-SHA256(k, info="dsh-remote-login-proof")   # 密钥分离（v5）：k 永不直接参与 AEAD
+   kp = HKDF-SHA256(k, info="remote-my-dsh-login-proof")   # 密钥分离（v5）：k 永不直接参与 AEAD
    proof = AEAD-Encrypt(key=kp, nonce=随机, plaintext=challenge ‖ 客户端 ECDH 公钥)   # v9 起为 ChaCha20-Poly1305（RFC 8439），原本为 AES-GCM
    POST /login { sessionId, nonce, proof }
    （v7：POST 体外层**不携带**客户端 ECDH 公钥，proof 内公钥为唯一权威——消除"传输层置换外层公钥"的歧义）
@@ -284,7 +284,7 @@ gateway:
    用 pepper 解开 V 得到 k，同法派生 kp，解密 proof 并比对 challenge：
    成功 -> 作废该 challenge（连同服务器一次性 ECDH 私钥一并销毁，v7），签发新 sessionId（≥128-bit CSPRNG，v7）+ 会话，
           ss = ECDH(服务器一次性私钥, proof 内的客户端公钥)（v6，D17）
-          Ks = HKDF-SHA256(k ‖ ss, info="dsh-remote-session", salt=服务端本次随机生成)
+          Ks = HKDF-SHA256(k ‖ ss, info="remote-my-dsh-session", salt=服务端本次随机生成)
           （k 与 ss 均为 256-bit 定长，‖ 拼接无歧义，v7 注）
           salt 随登录响应明文下发（公开随机无妨，攻击者无 k/ss 拿到也没用），
           双方 ECDH 私钥立即销毁（一次性）
@@ -301,7 +301,7 @@ gateway:
 
 - 默认：Ks（非导出 CryptoKey）存 **sessionStorage**——同标签页 F5 免重登，关标签即清除；劫持窗口从 IndexedDB 的"源级持久"缩到"标签页存活期"。（v9 修订注【已实施】：Ks 为 JS 字节存 b64 记录（record v2），非导出语义随 CryptoKey 一并移除）
 - 可选（登录页复选框，显式 opt-in）：**记住此设备**——Ks 存 IndexedDB，浏览器重开仍可恢复会话（默认 `browser+2h` 的断线恢复窗口内）；文档明示剩余风险：源级持久 Ks 在攻击者可冒充同源页面期间可被直接调用（非导出只防"偷"不防"用"）。
-- **恢复握手（v7 新增，服务"记住此设备"下的多标签共享）**：新标签页从 IndexedDB 取持久 Ks 后向网关发起恢复：`Ks_tab = HKDF(Ks, info="dsh-remote-tab" ‖ tab_nonce ‖ server_random)`，子会话获得**独立 sessionId、独立 seq 计数、独立方向子密钥**（同一推导式），并随主会话生命周期联动（登出/超时/token 轮换全部失效）。安全性质：恢复握手在线路上可见，但录下它的攻击者**无 Ks**，无法派生 Ks_tab，不构成冒用面；tab_nonce/server_random 保证各标签页子密钥互异且跨恢复不复用。
+- **恢复握手（v7 新增，服务"记住此设备"下的多标签共享）**：新标签页从 IndexedDB 取持久 Ks 后向网关发起恢复：`Ks_tab = HKDF(Ks, info="remote-my-dsh-tab" ‖ tab_nonce ‖ server_random)`，子会话获得**独立 sessionId、独立 seq 计数、独立方向子密钥**（同一推导式），并随主会话生命周期联动（登出/超时/token 轮换全部失效）。安全性质：恢复握手在线路上可见，但录下它的攻击者**无 Ks**，无法派生 Ks_tab，不构成冒用面；tab_nonce/server_random 保证各标签页子密钥互异且跨恢复不复用。
 - **安全响应头（v7）**：网关对外响应统一附加 `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`frame-ancestors 'none'`（经 CSP 头）；登录页与引导页 JS 一律外链文件、禁内联（与严格 CSP 一致，`cache-control: no-store` 同样覆盖这些脚本）。
 
 **防重放与固定（v2）：**
@@ -319,7 +319,7 @@ gateway:
 - **请求行入密文体（v6，D18，默认开启）**：客户端包装层把所有数据面请求统一打到**通用路径**（如 POST /api/rpc），真实 method + path + 语义头放进 AEAD 体内，网关解密后还原原始请求转发内层；WS 事件流同理走通用路径。线上只见通用路径与密文长度，DPI/监控看不到 /api/settings/credentials 这类动作路径（动作名比内容更易被策略引擎识别）；包装层本就全量接管请求重建，实现极廉价。**WS upgrade 时序（v7 补）**：D18 下 WS 升级同样打通用路径，网关先完成帧解密（帧头 sessionId 可解 + 首帧解出真实目标路径）**再**对内层发起 upgrade——未认证/不可解的升级请求不触碰内层，直接 403/destroy。
 - 每个数据面请求/响应：明文仅保留必需元数据。**明文头白名单**（仅数据面适用；登录流程本身为明文，不适用）：content-type、content-length、transfer-encoding、connection 等 HTTP 框架必需项；其余语义头（content-disposition、etag、cache-control、set-cookie、authorization、自定义头）一律进 AEAD 密文体，客户端包装层解密后重建 Response。
 - body 整体为 AES-GCM 帧（v6：算法固定 AES-GCM，**不提供 ChaCha20-Poly1305 选项**--浏览器 WebCrypto 无此原语，引入 JS/WASM 库违反原则 5 “零自定义密码学”）；帧头含 **sessionId + 方向标识**（客户端→服务器、服务器→客户端独立 seq 空间）+ 单调序号 seq + nonce。（v9 修订注【已实施】：AEAD 算法已切换为 ChaCha20-Poly1305（RFC 8439）——帧格式同构，帧头/方向子密钥/seq 计数器 nonce/padding 语义全部不变，仅算法切换 + PROTOCOL_VERSION 1→2；浏览器 noble 实现、服务端 node:crypto 原生，见 v9 节与 core.js）
-- **方向子密钥（v7 关键修正）**：`Ks_c2s / Ks_s2c = HKDF(Ks, info="dsh-remote-c2s|s2c")`——两方向**各自独立密钥**，nonce 由本方向计数器派生。若两方向共用 Ks 且 nonce=seq 计数器，双方各从 0 计数，(key, nonce) 对跨方向重复 = GCM 复用灾难；方向子密钥从根上消除该面（轮换 Ks′ 同样再分方向派生）。子会话密钥 Ks_tab 按同一推导式分方向。
+- **方向子密钥（v7 关键修正）**：`Ks_c2s / Ks_s2c = HKDF(Ks, info="remote-my-dsh-c2s|s2c")`——两方向**各自独立密钥**，nonce 由本方向计数器派生。若两方向共用 Ks 且 nonce=seq 计数器，双方各从 0 计数，(key, nonce) 对跨方向重复 = GCM 复用灾难；方向子密钥从根上消除该面（轮换 Ks′ 同样再分方向派生）。子会话密钥 Ks_tab 按同一推导式分方向。
 - **会话绑定 = Ks 持有即认证（v5，D13）**：网关按帧头 sessionId 查 Ks 解密，任何数据面请求（含 WS upgrade）解不开即 401/断开；cookie 不承载身份——被动嗅探者录下 cookie 无法使用数据面；多标签页各自独立会话（各自登录、各自 Ks，或经恢复握手派生子会话，D19）互不干扰。
 - **`crypto: off` 模式认证规格（v7 补全，消除 D8×D13 悬空）**：显式 `crypto: off`（内网可信场景减负）下无 Ks，数据面退化为**会话 cookie 认证**：登录成功签发 HttpOnly + SameSite=Strict + Secure（TLS 时）随机 256-bit cookie，/api 与 WS upgrade 均校验该 cookie，不符合即 401/destroy；cookie 生命周期与会话策略一致（登出/超时/token 轮换全部失效）。该模式明文可被嗅探/冒用，属用户显式降级，文档明示剩余风险（与 D8 语义一致）。
 - **MAC 失败语义（v6）**：解密/校验失败断开**该连接**，不终止会话本身（seq 窗口已防跨连接重放，无会话陪葬的必要）--防第三方向受害者连接注入垃圾帧谋杀其会话的 DoS。
@@ -328,7 +328,7 @@ gateway:
 - **帧填充（v5，D16）**：`padding: off|4k|16k`，默认 off；开启时每帧密文长度向上取整到固定块（尾块填充），抹平长度/时序元数据。
 - 大文件/附件：按固定块分帧（每块独立 nonce + 递增 seq），不做整包缓冲；流式/SSE 响应同样按块分帧推送。
 - Range / multipart / chunked 由包装层透明重建（解密后按原语义交给应用层）。
-- **密钥轮换（v5 补协议，v6 改链式派生）**：Ks 超时（默认 24h，可配）或显式登出后作废；轮换由服务器发起——推送"会话轮换"帧（新 sessionId），新密钥 **Ks′ = HKDF(Ks, server_random)** 链式派生，**不再回到 k**--否则轮换后的流量退回“k 泄露即可解”，ECDHE 前向保密被悄悄破坏（v6）；**轮换帧须在旧 Ks_s2c 下可解且 MAC 通过才执行切换（v7：未验证的轮换指令一律忽略，防注入伪造轮换）**；旧 Ks 保留 5 分钟宽限处理在途帧后从内存清除。token 轮换/禁用（`dsh-remote token`）时网关杀死全部活跃会话。（v11 修订注【已实施】：token **轮换不再杀会话**——仅旧 token 登录与 R 刷新凭据失效，已保持会话保留；`token/disable` 与 `/remote/logout-all` 仍为显式吊销口，见 D27）
+- **密钥轮换（v5 补协议，v6 改链式派生）**：Ks 超时（默认 24h，可配）或显式登出后作废；轮换由服务器发起——推送"会话轮换"帧（新 sessionId），新密钥 **Ks′ = HKDF(Ks, server_random)** 链式派生，**不再回到 k**--否则轮换后的流量退回“k 泄露即可解”，ECDHE 前向保密被悄悄破坏（v6）；**轮换帧须在旧 Ks_s2c 下可解且 MAC 通过才执行切换（v7：未验证的轮换指令一律忽略，防注入伪造轮换）**；旧 Ks 保留 5 分钟宽限处理在途帧后从内存清除。token 轮换/禁用（`remote-my-dsh token`）时网关杀死全部活跃会话。（v11 修订注【已实施】：token **轮换不再杀会话**——仅旧 token 登录与 R 刷新凭据失效，已保持会话保留；`token/disable` 与 `/remote/logout-all` 仍为显式吊销口，见 D27）
 - **网关重启语义（v5 补）**：Ks 与 seq 窗口仅存内存；进程重启 = 全部会话失效；客户端任何帧被拒 → 引导重新登录（登录页即恢复路径），无磁盘会话状态。
 - 会话生命周期：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话由连接数保护，最后一条连接关闭后开始保留倒计时（可配简洁时长 `60s`/`30m`/`1h`，0 值按 30s 兜底）；支持显式登出（客户端丢弃 Ks）。超时/登出后所有帧解密失败即断开。
 - **内层 Set-Cookie 边界（v5 补）**：内层 DSH 应用自身的 cookie 经 AEAD 返回后由 JS 重建，无法保持 HttpOnly（JS 无此权限）；内层 cookie 无安全价值时可接受，此语义丢失写入文档。
@@ -365,7 +365,7 @@ gateway:
 
 ## 6. 安全设计汇总
 
-- **token**：默认首次启动自动生成 32 字节随机值，仅打印一次（附二维码）；`dsh-remote token` 可查看/轮换/禁用（手机丢失等场景），轮换/禁用时网关杀死全部活跃会话（v5）。（v11 修订注【已实施】：token **轮换不再杀会话**，仅旧 token 登录与 R 刷新凭据失效；禁用仍为显式吊销口，见 D27）可选配置自定义口令，此时必须保持高强度 KDF 拉伸与退避。
+- **token**：默认首次启动自动生成 32 字节随机值，仅打印一次（附二维码）；`remote-my-dsh token` 可查看/轮换/禁用（手机丢失等场景），轮换/禁用时网关杀死全部活跃会话（v5）。（v11 修订注【已实施】：token **轮换不再杀会话**，仅旧 token 登录与 R 刷新凭据失效；禁用仍为显式吊销口，见 D27）可选配置自定义口令，此时必须保持高强度 KDF 拉伸与退避。
 - **验证器存储**：V = AES-GCM(pepper, k)，pepper 与验证器分开存放（0600 / NTFS ACL / 系统钥匙串）；不存 token。
 - **限流（v5，D14）**：登录失败按来源指数退避（1s→2s→4s…，上限可配），不整体锁死；成功登录后复位；反代场景 `X-Forwarded-For` 只信任已知代理，退避键退化为会话维度。
 - **审计**：登录成功/失败、会话建立/登出、异常帧、恢复握手，结构化日志；**不记录 token、proof、密文内容**（v7：v6 的 TOFU 验签审计事件随机制移除）；**轮转策略**（v8）：默认单文件 10MB 上限、超出轮转保留 3 份历史，大小/份数可配。
@@ -388,9 +388,9 @@ gateway:
 
 ## 7. CLI 与配置
 
-> **对接事实**：DSH 的 web profile 命令行由 web-startup 插件私有构造（commander），外来未知参数直接报错退出，第三方插件**无法注册 `dsh remote` 子命令**（无扩展点，见 §4.2）。CLI 以插件自带的 `dsh-remote` 伴侣二进制提供（随包安装，全局 bin 或 npx）。
+> **对接事实**：DSH 的 web profile 命令行由 web-startup 插件私有构造（commander），外来未知参数直接报错退出，第三方插件**无法注册 `dsh remote` 子命令**（无扩展点，见 §4.2）。CLI 以插件自带的 `remote-my-dsh` 伴侣二进制提供（随包安装，全局 bin 或 npx）。
 
-完整命令清单与输出示例见 README「CLI」。本插件以伴侣二进制 `dsh-remote` 提供：`enable` / `token`（`--rotate` / `--disable`）/ `status` / `ca` / `help`。
+完整命令清单与输出示例见 README「CLI」。本插件以伴侣二进制 `remote-my-dsh` 提供：`enable` / `token`（`--rotate` / `--disable`）/ `status` / `ca` / `help`。
 
 - enable/token/ca 直接读写 `$DSH_HOME/profiles/web/gateway.yml` 与 pepper 文件（管理员 token 明文保存在受限 gateway.yml；CLI 不与运行中进程交互：`rotate` 写新 token/验证器后，运行中网关由验证器指纹 watcher 感知（≤30s，v11 起只失效旧 token 登录与 R 刷新凭据、不杀会话），`disable` 删除验证器/pepper；面板端点在进程内即时执行）。
 - status 读配置 + 审计日志尾部；如需实时状态，网关在 `127.0.0.1:<controlPort>` 暴露只读端点（不返回管理员 token；管理员 token 可由 CLI 或 loopback 设置 API 按信任边界读取）。
@@ -408,7 +408,7 @@ gateway:
 - 实测 Host/Origin 改写反代：起内层 web profile，网关改写 Host/Origin 为 `127.0.0.1:<port>`，确认 /api fetch 与 `events.mux|host` WS 升级均被围栏放行、特权方法对远程会话可见、SSE 流式透传正常。
 - 实测 index.html 重写注入锚点：确认前端构建产物中引导脚本的注入位置与加载顺序（**v8：注入面已改为官方 dsh.client 机制，本项改为实测 `/plugins/<id>/client.js` 加载**——见下条）。
 - **实测 dsh.client 客户端模块加载（v8 新增）**：esbuild 构建 client bundle（`__ModuleLoader__.load` 包装 + 外部化 seed 词）→ 装进 profile → 确认官方引导图在应用挂载前加载 client.js、`/plugins/<id>/client.js` 经网关反代可达、直连回环与经网关两种路径下模块均执行（探测逻辑区分）。
-- 实测安装流：`dsh plugin --profile web add <pkg>` + profile `cordis.patch.yml` 插入行；确认 `dsh-remote` 伴侣二进制可用。
+- 实测安装流：`dsh plugin --profile web add <pkg>` + profile `cordis.patch.yml` 插入行；确认 `remote-my-dsh` 伴侣二进制可用。
 - seam-probe 骨架：启动断言 webServer 服务契约与围栏语义，失败 fail-loud。
 - **验收**：能跑通"登录路由 + 认证 + 改写反代到内层"的空壳；client.js 经官方机制加载并执行。
 
@@ -423,14 +423,14 @@ gateway:
 - 客户端加密插件：fetch 包装 + WS 帧包装（AEAD + 帧头 sessionId + **方向子密钥 Ks_c2s/Ks_s2c（v7）** + 方向独立 seq + 会话级窗口 + 计数器 nonce + 分帧 + 可选 padding）+ **请求行入密文体（D18：统一通用路径 POST /api/rpc，真实 method+path 进 AEAD 体，v6）**；Ks 为非导出 CryptoKey，默认 sessionStorage，可选"记住此设备"（IndexedDB + 恢复握手派生子会话，D19，v7）。**加载方式：官方 dsh.client 客户端模块（v8），esbuild 构建，会话探测区分直连/经网关路径**。（v9 修订注【已实施】：Ks 为 JS 字节（record v2），AEAD 为 ChaCha20-Poly1305；"非导出 CryptoKey"语义随 v9 移除，见 §5.3 XSS 行）
 - 明文头白名单 + 语义头进密文体；流式/SSE/Range/multipart 重建。
 - 网关解密代理 + 会话密钥管理 + 登出/超时。
-- **设置面板（v8 新增）**：DSH 设置"远程访问"分区（settings.section 插槽 + DSH 设计令牌）+ `/api/remote-gateway/*` 自建 API（state/config/enable/token 轮换与禁用/logout-all）+ gateway.yml 共用。
+- **设置面板（v8 新增）**：DSH 设置"远程访问"分区（settings.section 插槽 + DSH 设计令牌）+ `/api/remote-my-dsh/*` 自建 API（state/config/enable/token 轮换与禁用/logout-all）+ gateway.yml 共用。
 - **验收**：内网抓包确认登录与数据面流量无 token、无明文内容、无真实请求路径（只见通用路径，D18）；断线重连会话续用且旧帧跨连接重放必拒；MAC 失败仅断开该连接、会话可续用（v6）；设置面板在直连与经网关两种路径下可读写配置、token 轮换立即杀会话、弱迭代配置被拒。
 
 ### 阶段 3：TLS 开关与测试收尾（1~2 天）
-- `tls: auto` 自签证书（SAN 必须含实际访问用的 IP/主机名，否则浏览器照样告警，v6）+ `dsh-remote ca` 根证书导出；`tls: path` 加载外部证书；**tls:auto 下 crypto 保持开启的验证（v7：双层加密场景功能无回归，原 TOFU 签名清单已移除——D15 改判，明文源下页面级检测无证明力；省下的工作量投入本项）**。
+- `tls: auto` 自签证书（SAN 必须含实际访问用的 IP/主机名，否则浏览器照样告警，v6）+ `remote-my-dsh ca` 根证书导出；`tls: path` 加载外部证书；**tls:auto 下 crypto 保持开启的验证（v7：双层加密场景功能无回归，原 TOFU 签名清单已移除——D15 改判，明文源下页面级检测无证明力；省下的工作量投入本项）**。
 - relay 场景配置模板与文档（实际验收待定）。
 - 协议测试套件（见 §9）+ 端到端抓包验证 + 文档（README、场景配置示例）。
-- **验收**：四场景矩阵各跑通一遍，自加密/TLS 切换无回归；`dsh-remote ca` 导出的根证书安装后远程访问无警告；**tls:auto 未装根证书时抓包确认数据面仍为 AEAD 密文（v7）**；设置面板与 CLI 对同一配置读写一致、界面风格与 DSH 一致（明暗主题跟随系统）；**端口/TLS/crypto 热重载成功、失败回滚、切换期间会话被正确杀死**（v8）；**简单性能基准**（并发吞吐/大文件分帧/低端设备 PBKDF2 估算）输出到 README（v8，不设硬指标）。
+- **验收**：四场景矩阵各跑通一遍，自加密/TLS 切换无回归；`remote-my-dsh ca` 导出的根证书安装后远程访问无警告；**tls:auto 未装根证书时抓包确认数据面仍为 AEAD 密文（v7）**；设置面板与 CLI 对同一配置读写一致、界面风格与 DSH 一致（明暗主题跟随系统）；**端口/TLS/crypto 热重载成功、失败回滚、切换期间会话被正确杀死**（v8）；**简单性能基准**（并发吞吐/大文件分帧/低端设备 PBKDF2 估算）输出到 README（v8，不设硬指标）。
 
 ### 阶段 4（本次不做，预留接口）
 - 原生 App：复用自加密协议或 TLS + 固定指纹（二维码配对），网关代码不动。
@@ -446,7 +446,7 @@ gateway:
 - **限流测试（v5）**：退避序列（1s→2s→4s…）、退避上限、成功登录后复位、XFF 伪造（仅信任已知代理）、共享 IP（同源代理）下无整体锁死。
 - **会话测试（v5，v6 补，v7 改存储策略）**：多标签页独立会话互不干扰、被动窃取 cookie 无法使用数据面（帧不可解即拒）、WS upgrade 无密钥确认被拒、密钥轮换后在途帧宽限、token 轮换杀死全部会话、网关重启后旧帧全拒且客户端引导重登录、**D18 请求行隐藏**（抓包只见通用路径，重放真实路径明文请求被拒，v6）、**sessionStorage 关标签后 Ks 失效（重开需重登）**、**"记住此设备"恢复握手**（新标签派生 Ks_tab 子会话、主会话登出/超时后子会话全失效、录下恢复握手流量无法派生 Ks_tab，v7）、**非导出 CryptoKey 经存储恢复后仍不可导出**（v7）。（v9 修订注【已实施】：末条随 CryptoKey 移除——v9 起 Ks 为 JS 字节，无"不可导出"可供断言，该用例已由引擎一致性/字节往返用例取代。）
 - **crypto: off 回归（v7）**：该模式下会话 cookie（HttpOnly+SameSite=Strict）承载数据面认证；无 cookie 的 /api 与 WS upgrade 请求被 401/destroy；cookie 登出即失效。
-- **设置面板与自建 API（v8）**：GET/PUT config 读写 gateway.yml 一致（与 CLI 共用文件）；弱迭代/非法配置写入被拒；token 轮换后全部会话被杀（验证器指纹监视）；enable/disable 正确生成/删除验证器与 pepper；state 端点返回的 token 与 CLI `token` 一致；直连回环与经网关（AEAD）两种路径下 API 均可用；未登录（无 cookie/无帧）请求 `/api/remote-gateway/*` 被拒。
+- **设置面板与自建 API（v8）**：GET/PUT config 读写 gateway.yml 一致（与 CLI 共用文件）；弱迭代/非法配置写入被拒；token 轮换后全部会话被杀（验证器指纹监视）；enable/disable 正确生成/删除验证器与 pepper；state 端点返回的 token 与 CLI `token` 一致；直连回环与经网关（AEAD）两种路径下 API 均可用；未登录（无 cookie/无帧）请求 `/api/remote-my-dsh/*` 被拒。
 - **端到端**：Wireshark 抓包断言无 token/明文/**无真实请求路径**（D18，v6）；手机浏览器真实操作；WS 直连绕过尝试；登录 proof 重放尝试；注入垃圾帧后连接断开但会话可续用（v6）。
 - **兼容**：Chrome / Edge / Safari / 手机浏览器的 WebCrypto（自定义口令模式 PBKDF2 60 万次性能与兼容；ECDH P-256 / deriveKey 非导出密钥 / IndexedDB 结构化克隆 CryptoKey——仅"记住此设备"路径用到，v7 注明）；自签证书 SAN 含访问 IP/主机名时各浏览器无告警（v6）。（v9 修订注【已实施】：浏览器引擎已切 noble 纯 JS（任意安全上下文可用），WebCrypto 兼容面不再相关；新增 compatibility 关注点 = noble 在低端浏览器/环境的 JS 引擎兼容与性能，见 engine.test.js 与 benchmarks/BENCHMARK.md）
 - **回归**：自加密 on/off、TLS off/path/auto 五态切换（**tls:auto 下自加密保持开启为预期态**，v7）。
@@ -464,7 +464,7 @@ gateway:
 7. **relay 场景验收待定**：无中转服务器/域名时，本期以配置模板与文档交付，实际验收后续决定。✅ 已闭环：三层 relay 端到端（TLS 终止 → 网关 → AEAD RPC）已验收（`archive/ACCEPTANCE_STATUS.md` §5）。
 8. **Windows 防火墙首启弹窗**：OS 强制行为，插件无法代码绕过；以启动提示引导放行一次。
 9. **pepper 丢失**：现有验证器全部失效，需重置 token（重新生成即可，无历史会话残留）。
-10. **CLI 扩展点缺失**：`dsh remote` 子命令不可行（web-startup 私有 commander 解析，无第三方扩展点），改伴侣二进制 `dsh-remote`；上游若提供扩展点再迁移（v3）。
+10. **CLI 扩展点缺失**：`dsh remote` 子命令不可行（web-startup 私有 commander 解析，无第三方扩展点），改伴侣二进制 `remote-my-dsh`；上游若提供扩展点再迁移（v3）。
 11. **/api 围栏语义是升级风险面**：网关的 Host/Origin 改写依赖围栏当前实现（回环/trustedHosts/sec-fetch-site/Origin 匹配）；已列入 seam-probe 与升级回归清单（§4.4）。
 12. **静态资产明文是接受边界（v5，v6 更正授权语义）**：应用代码可见（公开仓库），经 cookie 授权（公开代码，泄露无损）；请求路径已入密文体（D18）；字面全量密文需开 TLS（D12）。
 13. **应用 XSS = 在线冒用会话（v5，v6 缓解，v7 收窄窗口，v9 降级）**：Ks 为非导出 CryptoKey（XSS 可用不可偷，离线盗取被阻），默认 sessionStorage 把离线盗取窗口缩到标签页存活期；DSH 渲染 AI 输出，XSS 面真实。缓解：严格 CSP + Ks 最小作用域 + 引导脚本与数据面分离；无法根治，威胁模型明示（§5.3）。（v9 修订注【已实施】：Ks/K 已为 JS 字节，**可用且不可偷 → 可用且可偷**——离线盗取无平台阻拦，缓解只剩 sessionStorage 窗口 + CSP，见 §5.3 XSS 行。）
@@ -473,7 +473,7 @@ gateway:
 16. **中转场景 knownProxy 缺配（v6）**：未配置时退避退化为会话维度，攻击者可无限换 sessionId 绕过退避；以未认证面并发上限兜底，relay 模板必须写明配置 knownProxy。
 17. **"记住此设备"的源级持久 Ks（v7，D19）**：IndexedDB 持久 Ks 在攻击者可冒充同源页面期间可被直接调用（非导出只防"偷"不防"用"）；该选项为显式 opt-in，登录页与文档明示剩余风险；默认 sessionStorage 不受此影响。（v9 修订注【已实施】：Ks 为 JS 字节持久化，防"偷"语义随 CryptoKey 移除——措辞升为"可调用且可偷（JS 字节）"。）
 18. **官方客户端模块机制依赖（v8）**：客户端面（数据面包装 + 设置入口）依赖官方 dsh.client 加载机制（引导图格式、`/plugins/<id>/client.js` 路由、bundle 格式）——升级 DSH 时若机制变更需回归；阶段 0 实测建立基线，seam-probe 对 client 加载失败 fail-loud（无法包装时拒绝静默降级为明文直通）。
-19. **设置 API 暴露面（v8）**：`/api/remote-gateway/*` 挂内层 webServer（回环/trustedHosts + 围栏），远程经网关时数据面 AEAD 保护；本机直连时回环可信。若用户将内层 host 配置为 0.0.0.0（官方允许），该 API 会暴露到 LAN——seam-probe 已对非回环 fail-loud（§4.4），文档明示"内层必须 127.0.0.1"。
+19. **设置 API 暴露面（v8）**：`/api/remote-my-dsh/*` 挂内层 webServer（回环/trustedHosts + 围栏），远程经网关时数据面 AEAD 保护；本机直连时回环可信。若用户将内层 host 配置为 0.0.0.0（官方允许），该 API 会暴露到 LAN——seam-probe 已对非回环 fail-loud（§4.4），文档明示"内层必须 127.0.0.1"。
 20. **热重载风险（v8）**：端口/TLS/crypto 热切换需重建网关监听器——切换失败必须回滚旧监听（不静默降级）；crypto/TLS 切换杀全部会话（客户端重新登录，属预期）；切换瞬间在途连接断开（可接受，重试即可）；监听器重建与 Windows 防火墙提示联动（切换端口可能再次触发系统询问）。
 
 ---

@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: crypto:off 会话 (PLAN §9 组5)
+// DSH remote-my-dsh — integration tests: crypto:off 会话 (PLAN §9 组5)
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
@@ -41,7 +41,7 @@ describe('crypto:off 会话 (PLAN §9 组5)', () => {
     const registry = path.join(env.home, 'profiles', 'web', 'remote-refresh-registry.json');
     assert.equal(fs.existsSync(registry), before !== null, 'remember rejection does not create a registry file');
     if (before !== null) assert.equal(fs.readFileSync(registry, 'utf8'), before);
-    const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-gateway/state');
+    const state = await httpJson(`http://127.0.0.1:${env.inner.port}`, '/api/remote-my-dsh/state');
     assert.equal(state.json.activeSessions, 0, 'remember rejection creates no session');
   });
 

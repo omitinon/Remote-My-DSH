@@ -43,12 +43,12 @@
 ### 2.3 网关已有的可复用链路
 
 - **客户端 bundle**（`src/client/`）是网关注入 DSH 宿主 UI 的模块：
-  - 模块求值期（`index.ts:78-80`）就调用 `installDataPlaneWrapper()`；注入 CSS 用 `injectStyles()`（`index.ts:47-70`，`<style data-plugin data-plugin-css>` 标签，`dsh-remote-` 前缀防冲突）。
+  - 模块求值期（`index.ts:78-80`）就调用 `installDataPlaneWrapper()`；注入 CSS 用 `injectStyles()`（`index.ts:47-70`，`<style data-plugin data-plugin-css>` 标签，`remote-my-dsh-` 前缀防冲突）。
   - `random-uuid-shim.ts` 必须保持第一个 import 约束（`index.ts:31`）。
-- **配置下发链路（2026-08-19 复核修正）**：`src/config.ts` 定义字段 → `GET /api/remote-gateway/config` 全量下发 `{ ok, config }` → 客户端 `syncConfig`（`panel.ts:325-334`）消费。
-  - **关键修正 1**：该 API 挂在内层 webServer 的 prefix `/api/remote-gateway`（`index.ts:623-629`）。**远程（有网关 session）也可读**——客户端 `fetchJson` 用被 `wrapFetch` 包装的全局 fetch，`/api/remote-gateway/*` 属 `/api/*` 走 AEAD 帧 → 网关 `/api/rpc` 解密 → 内层 settings-api。远程下 PUT/POST 被 `index.ts:428-431` 拒绝（`remote-mutations-disabled`），**GET 始终可达**。
+- **配置下发链路（2026-08-19 复核修正）**：`src/config.ts` 定义字段 → `GET /api/remote-my-dsh/config` 全量下发 `{ ok, config }` → 客户端 `syncConfig`（`panel.ts:325-334`）消费。
+  - **关键修正 1**：该 API 挂在内层 webServer 的 prefix `/api/remote-my-dsh`（`index.ts:623-629`）。**远程（有网关 session）也可读**——客户端 `fetchJson` 用被 `wrapFetch` 包装的全局 fetch，`/api/remote-my-dsh/*` 属 `/api/*` 走 AEAD 帧 → 网关 `/api/rpc` 解密 → 内层 settings-api。远程下 PUT/POST 被 `index.ts:428-431` 拒绝（`remote-mutations-disabled`），**GET 始终可达**。
   - **关键修正 2**：方案初稿说"照抄 padding 链路（config → syncConfig 消费）"不准确——`syncConfig` 只在**本地设置面板**（RemoteAccessPanel）里调用，而远程模式（有网关 session）面板不注册（`index.ts:116-117`）。因此 mobile-adapt 需要**在客户端 bundle 里独立发起一次 config 读取**（用被包装的 fetch，模块求值/apply 后异步 GET），而不是依赖设置面板。
-  - **关键修正 3**：`window.__DSH_REMOTE__`（transport.ts:66-70 读取）是**历史死代码**——当前代码只在 transport.ts 里读它，全仓库无任何写入点，build-client 也不注入。不能依赖它下发 mobileAdapt。
+  - **关键修正 3**：`window.__REMOTE_MY_DSH__`（transport.ts:66-70 读取）是**历史死代码**——当前代码只在 transport.ts 里读它，全仓库无任何写入点，build-client 也不注入。不能依赖它下发 mobileAdapt。
 - **测试模式**：`tests/transport.test.js` / `tests/randomuuid-shim.test.js` 用 esbuild 打包 + `node:vm` 新 realm 手工 mock 浏览器全局（无 jsdom）。`tests/mobile-adapt.test.js` 可仿照。
 
 ## 3. 设计方案（分阶段）
@@ -75,8 +75,8 @@
 
 **应用时机（2026-08-19 研究补充）**：
 - 客户端 bundle 在模块求值期**无法同步拿到配置**（`mobileAdapt` 是异步 GET）。可行方案：
-  1. **异步读配置 + 即时应用**：模块求值/apply 后用被包装的 fetch 发 `GET /api/remote-gateway/config`，拿到 `config.mobileAdapt` 后调用 `installMobileAdapt()`。有 session 时读得到；无 session（本机直连）读取可能 401，按 `auto` 语义跳过（本机不缩放）。
-  2. 模块求值期先用 `injectedConfig()` 兜底（若未来网关注入 `__DSH_REMOTE__` 则可同步拿到）；当前 `__DSH_REMOTE__` 是死代码，此项仅作兼容位。
+  1. **异步读配置 + 即时应用**：模块求值/apply 后用被包装的 fetch 发 `GET /api/remote-my-dsh/config`，拿到 `config.mobileAdapt` 后调用 `installMobileAdapt()`。有 session 时读得到；无 session（本机直连）读取可能 401，按 `auto` 语义跳过（本机不缩放）。
+  2. 模块求值期先用 `injectedConfig()` 兜底（若未来网关注入 `__REMOTE_MY_DSH__` 则可同步拿到）；当前 `__REMOTE_MY_DSH__` 是死代码，此项仅作兼容位。
 - 缩放本身是 CSS 层操作，`<style>` 注入可以模块求值期先做（无副作用），缩放应用等配置到达后执行。
 
 **开关配置（用户拍板：可配置开关）**：
@@ -88,16 +88,16 @@
 
 ### 阶段二：局部微调（2026-08-19 已收集三个具体诉求，均已确认结构与方案思路）
 
-2026-08-19 用户在真实手机竖屏下观察后提出三个具体微调诉求，均已确认结构可行性（注入 CSS + 最小 JS，与阶段一同一 `html.dsh-remote-mobile` 类作用域，且必须遵循 §3.1 优雅注入原则）。
+2026-08-19 用户在真实手机竖屏下观察后提出三个具体微调诉求，均已确认结构可行性（注入 CSS + 最小 JS，与阶段一同一 `html.remote-my-dsh-mobile` 类作用域，且必须遵循 §3.1 优雅注入原则）。
 
 **微调 1：侧边栏 overlay 化（2026-08-19 浏览器实测确认结构，研究完成）**
 - 诉求：手机竖屏打开侧边栏，对话被横向挤压到一排只能放两个字。希望侧边栏从"推开对话"（push）改成"浮层叠上"（overlay）：对话保持全宽不位移、侧边栏像抽屉叠上去、盖住对话（**不避让**，用户明确选择）、遮罩点击关闭。
 - 根源（Sub Agent 从真实插件源码验证 + 主 Agent 2026-08-19 实测确认）：侧边栏是独立运行时插件（`dsh-client-ui-layout`/`dsh-client-ui-sidebar`/`dsh-client-ui-workspace`，类前缀 `pI_x6G_`/`hHd-Xa_`/`qDHVXG_`）。主布局 `.pI_x6G_frame` 是 grid 三列，`gridTemplateColumns` React 内联样式动态计算。**实测**：390px 视口展开态 = `grid-template-columns: 280px minmax(0px, 1fr) 0px`（对话仅 110px），收起态 `data-sidebar-collapsed="true"` 属性存在、展开态属性消失；`.pI_x6G_sidebarCol` 无内联样式；toggle 按钮 `.hHd-Xa_toggle`，`aria-label` 收起态="打开侧边栏"/展开态="收起侧边栏"。
 - 方案（可能）：
-  - **对话全宽**：`html.dsh-remote-mobile .pI_x6G_frame:not([data-sidebar-collapsed]) { grid-template-columns: 0px minmax(0,1fr) 0px !important; }`（`!important` 覆盖 React 内联样式，恒胜）。
+  - **对话全宽**：`html.remote-my-dsh-mobile .pI_x6G_frame:not([data-sidebar-collapsed]) { grid-template-columns: 0px minmax(0,1fr) 0px !important; }`（`!important` 覆盖 React 内联样式，恒胜）。
   - **侧边栏变浮层**：`.pI_x6G_sidebarCol` 改 `position:absolute; left:0; top:0; bottom:0; width:min(280px,84vw); z-index:30; box-shadow...`（frame 是 `position:relative` 定位基准）。
-  - **遮罩**（JS 创建）：`.dsh-remote-sidebar-mask`，`position:absolute; inset:0; z-index:25; background:rgba(0,0,0,.35)`，点击时 `document.querySelector('.hHd-Xa_toggle')?.click()` 走官方 toggle 路径（翻转 layout store，不破坏 DSH 状态）。
-  - **生效条件**：`html.dsh-remote-mobile` + `:not([data-sidebar-collapsed])`（rail 态 56px 窄栏和桌面宽屏完全不受影响）。
+  - **遮罩**（JS 创建）：`.remote-my-dsh-sidebar-mask`，`position:absolute; inset:0; z-index:25; background:rgba(0,0,0,.35)`，点击时 `document.querySelector('.hHd-Xa_toggle')?.click()` 走官方 toggle 路径（翻转 layout store，不破坏 DSH 状态）。
+  - **生效条件**：`html.remote-my-dsh-mobile` + `:not([data-sidebar-collapsed])`（rail 态 56px 窄栏和桌面宽屏完全不受影响）。
 - 关键钩子：frame 上的 `data-sidebar-collapsed` 属性（收起=存在、展开=不存在）是比 hash 类更稳定的锚点。
 - 风险：DSH 升级导致 hash 类名变化 → 选择器静默失效、自动回退官方 push 布局（fail-safe，不破坏功能）。缓解：类名收敛到 mobile-adapt 顶部常量映射表单点更新；注入时检测 `.pI_x6G_frame` 不存在则跳过。弹层（z-index 1000+）高于浮层（30），不受影响。
 
@@ -136,9 +136,9 @@
 
 ## 4. 实现清单（阶段一 v1 先行版，2026-08-19 用户批准"先做一版"派发 Sub Agent 执行）
 
-1. **`src/config.ts`**：`GatewayConfig` 加 `mobileAdapt` 字段 + `defaultConfig()` + `GatewaySchema`（union off/auto/on）+ `validateConfig()` 值域校验。此字段会自动随 `GET /api/remote-gateway/config` 下发（§2.3 关键修正 1），无需改 settings-api。
-2. **新增 `src/client/mobile-adapt.ts`**：导出 `installMobileAdapt(enabled)`；**阶梯缩放**：竖屏检测 `matchMedia('(orientation: portrait)')` + `resize`/`orientationchange` 监听，`innerWidth < 768` 兜底；按 `innerWidth` 区间选 zoom 档（初值：`≥520→1.0`、`~540 XHDPI→0.9`、`~360 XXHDPI→0.8`、`~270 XXXHDPI→0.7`，区间阈值 v1 初值实现时定并写注释）；注入 `<style>`（复用 `data-plugin` 模式）+ `<html class="dsh-remote-mobile">` + `zoom`；防抖处理 resize；退出时恢复。**本文件同时承载阶段二注入层骨架**（§3.1 优雅注入原则 + 三个微调，见 §4.1）。
-3. **`src/client/index.ts`**：import `installMobileAdapt`（放在 shim 之后）；**模块求值期/apply 后用被包装的 fetch 异步 `GET /api/remote-gateway/config`**，读到 `config.mobileAdapt` 后调用 `installMobileAdapt(...)`；`auto` 语义 = 有网关 session 才缩放（无 session 时本机直连不缩放）。不依赖设置面板 syncConfig（§2.3 关键修正 2），不依赖 `__DSH_REMOTE__`（§2.3 关键修正 3，仅留作兼容位）。
+1. **`src/config.ts`**：`GatewayConfig` 加 `mobileAdapt` 字段 + `defaultConfig()` + `GatewaySchema`（union off/auto/on）+ `validateConfig()` 值域校验。此字段会自动随 `GET /api/remote-my-dsh/config` 下发（§2.3 关键修正 1），无需改 settings-api。
+2. **新增 `src/client/mobile-adapt.ts`**：导出 `installMobileAdapt(enabled)`；**阶梯缩放**：竖屏检测 `matchMedia('(orientation: portrait)')` + `resize`/`orientationchange` 监听，`innerWidth < 768` 兜底；按 `innerWidth` 区间选 zoom 档（初值：`≥520→1.0`、`~540 XHDPI→0.9`、`~360 XXHDPI→0.8`、`~270 XXXHDPI→0.7`，区间阈值 v1 初值实现时定并写注释）；注入 `<style>`（复用 `data-plugin` 模式）+ `<html class="remote-my-dsh-mobile">` + `zoom`；防抖处理 resize；退出时恢复。**本文件同时承载阶段二注入层骨架**（§3.1 优雅注入原则 + 三个微调，见 §4.1）。
+3. **`src/client/index.ts`**：import `installMobileAdapt`（放在 shim 之后）；**模块求值期/apply 后用被包装的 fetch 异步 `GET /api/remote-my-dsh/config`**，读到 `config.mobileAdapt` 后调用 `installMobileAdapt(...)`；`auto` 语义 = 有网关 session 才缩放（无 session 时本机直连不缩放）。不依赖设置面板 syncConfig（§2.3 关键修正 2），不依赖 `__REMOTE_MY_DSH__`（§2.3 关键修正 3，仅留作兼容位）。
 4. **设置面板**：`formFromConfig` 加 `mobileAdapt`；面板加下拉/开关（off/auto/on）；zh/en 词典补文案。设置面板只在本地（无 session）可见，用于配置开关本身。
 5. **新增 `tests/mobile-adapt.test.js`**（仿 transport.test.js 的 vm harness）：off 无副作用、竖屏注入 style+类+正确 zoom（阶梯分档各区间断言）、退出竖屏恢复、innerWidth 变化自适应、监听挂载/移除正确。
 6. **构建 + 打包**：`npm run build` → `npm test` 全量回归 → 打 tgz 装进 profile → 更新 gateway.yml → 重启 DSH 验证。

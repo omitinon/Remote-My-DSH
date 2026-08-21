@@ -1,4 +1,4 @@
-// DSH remote gateway — remember-login envelope, device registration and sequence ordering.
+// DSH remote-my-dsh — remember-login envelope, device registration and sequence ordering.
 // Wave 2 integration coverage: the complete R is never ordinary HTTP JSON; it is
 // recovered only by decrypting the Ks-bound login refreshEnvelope.
 import { test, describe, before, after } from 'node:test';

@@ -2,6 +2,25 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：全仓改名 remote-my-dsh（2026-08-21）｜⏳ 未同步
+
+#### Changed
+
+- **包名与插件名**：`@dsh1/dsh-remote-gateway` → `remote-my-dsh`（package.json `name`/`bin`、package-lock.json、`src/index.ts` 导出 name、README/PROJECT/PLAN/AGENTS 及各根目录方案文档引用同步）；CLI 伴侣二进制 `dsh-remote` → `remote-my-dsh`（`src/cli/*` 帮助文案、README/examples 命令示例）。
+- **运行时名称**：cookie `dsh_remote_session` → `remote_my_dsh_session`（`src/auth/login.ts` 设置与读取）；sessionStorage 键 `dsh_remote_ks` → `remote_my_dsh_ks`、IndexedDB 库名 `dsh-remote` → `remote-my-dsh`（`src/web/login.js`）；设置 API 路由 `/api/remote-gateway/*` → `/api/remote-my-dsh/*`（`src/server/settings-api.ts`、`src/index.ts`、`src/client/panel.ts` 及集成测试）。
+- **协议与日志**：协议 info 域分离字符串 `dsh-remote-*` → `remote-my-dsh-*`（`src/protocol/core.js`、engines、协议/引擎测试、PLAN 规格）；logger 名与日志前缀 `remote-gateway` → `remote-my-dsh`；CSS 类名 `dsh-remote-*` → `remote-my-dsh-*`（`src/client/panel.css`、`panel.ts`、`mobile-adapt.ts` 等）；历史死代码兼容位 `__DSH_REMOTE__` → `__REMOTE_MY_DSH__`（`src/client/transport.ts`、PLAN 与移动适配方案）；展示名 `DSH Remote Gateway` → `Remote My DSH`。
+- **影响**：键名类运行时名称变更使现有登录会话与「记住此设备」IndexedDB 材料失效一次，重新登录注册即可；DSH 部署需 `dsh plugin --profile web remove remote-my-dsh` 移除旧包名依赖后重新 `add` 新包并重启（README 部署章节已同步，简写警告文案随裸名修正）。
+- **未动**：`archive/` 冻结历史文档、`deploy/` 运行日志、`*.tgz` 构建产物；`dsh remote`（DSH 官方 CLI 子命令概念）、`@deepseek-ai/*` 官方依赖、`dsh.client.inject` 与 DSH 自身 API 路径保持原样。
+
+#### Verification
+
+- `npm test`：**294/295**（19 suites, 1 skipped, 0 failed）通过。
+- `npm run test:protocol`：**41/41** 通过。
+- `npm run pack:smoke`：通过，包名 `remote-my-dsh-0.1.0.tgz`，94 文件。
+- **部署**：实测部署到本机 DSH web profile——`dsh plugin --profile web remove @dsh1/dsh-remote-gateway` → `add remote-my-dsh-0.1.0.tgz`，`cordis.patch.yml` 挂载 id/name 更新为 `remote-my-dsh`（patch 已备份 `.bak-rename`），重启 DSH（PID 39848）；网关 3443 与内层 3080 正常监听，client bundle 新名 100 处、旧名 0 残留，设置 API `/api/remote-my-dsh/state` 路由正常；浏览器侧旧会话与「记住此设备」材料按预期失效一次。
+
+（来源：用户要求「把项目所有地方的相关名称都改成 remote-my-dsh」，范围选择「全部改」；包名形态采用用户原话裸名 `remote-my-dsh`，若后续要发布到 npm 官方源并需要 scope 前缀可再调整。）
+
 ### 记住此设备恢复链与手机布局修复（2026-08-21）｜✅ 已同步
 
 #### Changed
@@ -47,7 +66,7 @@
 #### Changed
 
 - **`src/session/manager.ts`（P0 · s2c 轮换竞态 + 定时泄漏）**：`sendFrameParts` 在 24h 轮换临界并发 `DIR_S2C` 请求会因两请求都通过 `Date.now() >= rotateAt` 检查而各调一次 `rotate()`——重复 `s2cSeq.take()`/`rotateAt` 更新、重复 `rot` 帧与旧 id `aliases` 覆盖。新增 `rotating: Map<idB64, Promise>` 互斥：并发进入者 `await` 同一 `rotate()`、仅首个送料 `rot` 帧，其余只等完成再发业务帧；`finally` 清理旧/新 id 两键。`fpTimer` 的 `setInterval` 回调 `checkFingerprint` 为 async——此前未 `void`/`catch` 导致异常落 `unhandledRejection`；改为 `void …catch(()=>{})`。`dispose` 新增 `rotating.clear()`。
-- **`src/server/listener.ts`（P0 · 热重载重入）**：`rebuild()` 未防止并发重入——并发 PUT `/api/remote-gateway/config` 可使 `closeServer(old)`/`bindServer` 时序交错致端口泄漏/半开监听器。新增 `rebuilding` 布尔门：进入即 `throw 'concurrent rebuild in progress'`，全路径 `finally { rebuilding=false }`。
+- **`src/server/listener.ts`（P0 · 热重载重入）**：`rebuild()` 未防止并发重入——并发 PUT `/api/remote-my-dsh/config` 可使 `closeServer(old)`/`bindServer` 时序交错致端口泄漏/半开监听器。新增 `rebuilding` 布尔门：进入即 `throw 'concurrent rebuild in progress'`，全路径 `finally { rebuilding=false }`。
 - **审计结论（未改动，仅报告）**：`DeviceRegistry` 的 `fs.writeFileSync+rename` 同步原子替换无并发撕裂；`ChallengeTable`/`ResumeChallengeTable`/`DeviceChallengeTable` 的单线程 + `pendingCreates`/一次性 `verify` 无竞态；`RateLimiter` 的 `state` Map 单线程安全；`RpcProxy.FrameWriter` 的 `queue` 顺序链无竞态；`WsEndpoint`/`AsyncFrameReader` 的单线程事件泵与 `pumping` 互斥正确；`rpc-proxy` 的 `req→out` 与 `res→outer` 流终止均有 `close/destroy/finish` 三重守卫；`client/transport` 的 `bootReady`/`finalFetch`/`GatedWebSocket` 启导门与 `fetch-wrapper`/`ws-wrapper` 的背压/消息顺序链正确。
 - **P2 以下仅报告（未修）**：`manager.touch` 的 `Date.now()` 两次读取非原子但语义等价；`login.handleLogin` 的 `inFlight` 并发限 8 语义正确；`client/idb` 的 IndexedDB `get-then-put` 非原子仅为本地单标签持久化、无数据面并发语义。
 - **`src/server/rpc-proxy.ts` / `src/server/ws-proxy.ts` / `src/protocol/core.js`（并行效率审查的 P1 已合入本工作区）**：`rpc-proxy` 冗余 `Buffer.concat` 合并、`ws-proxy` 事件队列 `shift()`→头指针 O(1) 均摊、`core.js` `b64/unb64` Node `Buffer` 快路径——与本批次并发审查无冲突、已一并验证。
@@ -127,7 +146,7 @@
   - `handleDeviceProofRefresh` 删除重复的 `R_NO_DEVICE` 分支（phase one 已 gate 空 pub）。
 - **`src/server/rpc-proxy.ts`**：控制面拦截从 `CONTROL_PATH_REFRESH || CONTROL_PATH_REGISTER_DEVICE` 收敛为仅 `CONTROL_PATH_REGISTER_DEVICE`（`CONTROL_PATH_REFRESH` 成为死代码一并删除）；注释说明 ② 已移除。
 - **`src/index.ts`**：`buildProxyContext` 的 `controlHandler` 删除 `CONTROL_PATH_REFRESH` 分派（仅保留 register-device）。
-- **`src/protocol/core.js` / `core.d.ts`**：删除 `CONTROL_PATH_REFRESH` 常量；`INFO` 新增 `ridProof: 'dsh-remote-rid-proof-v1'`；新增导出 `deriveRidProofKey(ikm)`（= HKDF(rid, info=ridProof)）与 `encodeRidProofPlain({op,version,deviceId})`。`refreshProof`/`encodeRefreshProofPlain`/`deriveRefreshProofKey` 保留为**客户端兼容**导出（F2 决策：服务端已不再验证，标注注释说明）。
+- **`src/protocol/core.js` / `core.d.ts`**：删除 `CONTROL_PATH_REFRESH` 常量；`INFO` 新增 `ridProof: 'remote-my-dsh-rid-proof-v1'`；新增导出 `deriveRidProofKey(ikm)`（= HKDF(rid, info=ridProof)）与 `encodeRidProofPlain({op,version,deviceId})`。`refreshProof`/`encodeRefreshProofPlain`/`deriveRefreshProofKey` 保留为**客户端兼容**导出（F2 决策：服务端已不再验证，标注注释说明）。
 - **`src/auth/device-registry.ts`**：F5（建议）——`load` 损坏报错补充「fix or remove the file（删除将放弃所有设备绑定）」提示；`pruneIfFull` 改为**优先逐出在用未撤销的最旧条目、保留 revoked/consumed 标记**（撤销/一次性消费状态是「rid 已死」的权威，容量受限时优先保住）。
 - **测试**：`tests/device-binding.test.js` 适配 + 新增（register-device 补 ridProof 流程；② 形态改为「不再铸会话」断言；F1 pending 期裸 `{r}` 重放被拒 `R_NO_DEVICE`；F3 phase one 限流；F5 registry 损坏报错 + pruneIfFull 保留 revoked）；`tests/device-refresh-client.test.js` 注册补 ridProof；`tests/protocol.test.js` +3（`deriveRidProofKey` 域分离、`encodeRidProofPlain` 规范明文、refresh-proof 客户端兼容原语）；`tests/integration/refresh.test.js` 登录→AEAD 注册（ridProof）→device 绑定→refresh 全链路 + 匿名 ② 形态不铸会话。
 
@@ -143,7 +162,7 @@
 
 #### Changed
 
-- **`src/protocol/core.js`**：`INFO` 新增 `deviceProof: 'dsh-remote-device-proof-v1'`、`refreshProof: 'dsh-remote-refresh-proof-v1'` 域分隔 HKDF info；新增导出 `deriveDeviceProofKey(ikm)`（= HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)）、`deriveRefreshProofKey(ikm)`（= HKDF(rid, info=refreshProof)，与数据面 refresh Ks 的 `INFO.refresh` 域分离）、`encodeDeviceProofPlain({op,version,deviceId,challenge,serverEphemeralPublicKey,devicePublicKey})` 与 `encodeRefreshProofPlain({op,version,deviceId,ridHex})`（NUL 拼接规范明文，沿用 `encodeResumeProofPlain` 模式）。另新增控制路径常量 `CONTROL_PATH_REFRESH='/remote/refresh'`、`CONTROL_PATH_REGISTER_DEVICE='/remote/register-device'`。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
+- **`src/protocol/core.js`**：`INFO` 新增 `deviceProof: 'remote-my-dsh-device-proof-v1'`、`refreshProof: 'remote-my-dsh-refresh-proof-v1'` 域分隔 HKDF info；新增导出 `deriveDeviceProofKey(ikm)`（= HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)）、`deriveRefreshProofKey(ikm)`（= HKDF(rid, info=refreshProof)，与数据面 refresh Ks 的 `INFO.refresh` 域分离）、`encodeDeviceProofPlain({op,version,deviceId,challenge,serverEphemeralPublicKey,devicePublicKey})` 与 `encodeRefreshProofPlain({op,version,deviceId,ridHex})`（NUL 拼接规范明文，沿用 `encodeResumeProofPlain` 模式）。另新增控制路径常量 `CONTROL_PATH_REFRESH='/remote/refresh'`、`CONTROL_PATH_REGISTER_DEVICE='/remote/register-device'`。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
 - **`src/auth/device-registry.ts`（新增）**：设备 + R 绑定注册表，**持久化**到 `<profile>/remote-refresh-registry.json`（与 `remote-verifier.json`/`remote-pepper.key` 同目录；原子替换写 tmp+rename、`chmod 0600`、Windows best-effort；缺失=空表、损坏 fail-loud）。记录 `{ deviceId, devicePubB64, ridHex, fpHex, expiresAt, revoked, consumedAt, createdAt, lastUsedAt }`；接口 `registerDevice` / `lookupDevice`（revoked/过期视为 null）/ `lookupByRid` / `isRidConsumed`（revoked 或 consumedAt 非空或过期）/ `consumeRid` / `markUsed` / `revokeDevice`。上限 4096 最旧逐出；`prune` 只清「未撤销且已过期」条目而**保留 revoked/consumed**（消费/撤销状态跨重启有效，重放 rid 重启后仍被拒）；构造加载 + 30s sweeper + dispose 落盘。
 - **`src/auth/device-challenge.ts`（新增）**：`DeviceChallengeTable` —— 独立于登录/`ResumeChallengeTable` 的一次性 device/refresh challenge（keyed deviceId，32B challenge + **一次性服务器临时 ECDH 密钥对**），`createDeviceChallenge(deviceId)` / `verifyDeviceChallenge(deviceId, challengeB64)`（无条件先消费再校验、TTL 60s、上限 256 最旧逐出）、`startSweeper`。
 - **`src/auth/login.ts`**：`LoginHandler` 注入 `devices`/`deviceChallenges`；`handleLogin`（remember=true）生成 `deviceId`（32B hex）并 `devices.registerDevice`（**先不带公钥**，`phase:'login-pending-pub'`），响应携带 `deviceId`；`handleRefresh` 改为三入口：
@@ -173,7 +192,7 @@
 
 #### Changed
 
-- **`src/protocol/core.js`**：`INFO` 新增 `resumeProof: 'dsh-remote-resume-proof-v1'` 域分隔 HKDF info；新增导出 `deriveResumeProofKey(ks)`（= HKDF(ks, info=resumeProof)，从 main `Ks` 派生，与登录 proof key/方向子密钥/`Ks_tab` 域分离）与 `encodeResumeProofPlain({op,version,sessionId,tabNonce,challenge,serverRandom})`（NUL 拼接的规范明文，服务端/客户端/测试三端共用，保证字节级一致比对）。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
+- **`src/protocol/core.js`**：`INFO` 新增 `resumeProof: 'remote-my-dsh-resume-proof-v1'` 域分隔 HKDF info；新增导出 `deriveResumeProofKey(ks)`（= HKDF(ks, info=resumeProof)，从 main `Ks` 派生，与登录 proof key/方向子密钥/`Ks_tab` 域分离）与 `encodeResumeProofPlain({op,version,sessionId,tabNonce,challenge,serverRandom})`（NUL 拼接的规范明文，服务端/客户端/测试三端共用，保证字节级一致比对）。不改任何现有导出、`PROTOCOL_VERSION`、帧格式、SeqState 与 rotation。
 - **`src/auth/resume-challenge.ts`（新增）**：`ResumeChallengeTable` —— 独立于登录 `ChallengeTable` 的一次性 resume challenge 表（关键 sessionId b64），`createResumeChallenge(sessionIdB64, tabNonce)` 返回 32B challenge + 32B serverRandom（后者同时作为 proof 绑定随机数与 `Ks_tab` 派生的 server_random，派生字节与旧单轮 resume 完全一致）；`verifyResumeChallenge(sessionIdB64, tabNonce, challengeB64)` 无条件先消费再校验（TTL 60s、tabNonce 绑定、challenge 精确匹配；重放/过期/绑定不符一律读作 `no-challenge`）；`startResumeSweeper` 30s 过期清理；上限 256 条、超限逐最旧。同 session 新建 challenge 会替换旧条目（重放者无法对旧 challenge 重放最新 proof）。
 - **`src/auth/login.ts`**：`LoginHandler` 注入 `resumeChallenges`；`handleResume` 重写为**单路径两阶段**（请求体含 `proof` 走阶段二，否则走阶段一）：
   - 阶段一（challenge 申请）：校验 main session 存在且 `ksBytes` 非空（否则 401 `no-session`，**语义保留**）→ 校验 tabNonce 32B → 生成一次性 challenge → 返回 `{ challenge, serverRandom, challengeTtlMs }`；**不创建 tab session、不发 conf、不发 cookie**。
@@ -219,7 +238,7 @@
 #### Verification
 
 - `node --test tests/mobile-adapt.test.js`：20/20；`npm test`（含 pretest build）：**253/253**（16 套件）全绿。
-- 重新打包（86 文件）→ 备份旧版 `@dsh1/dsh-remote-gateway.bak-f1prev-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 4008 → 新 PID 36628），端口 3443 监听正常。
+- 重新打包（86 文件）→ 备份旧版 `remote-my-dsh.bak-f1prev-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 4008 → 新 PID 36628），端口 3443 监听正常。
 - 真机复测待用户：展开前后对话区同一行消息断点逐像素一致、无位移；三个 zoom 档与横竖屏复核。
 
 （来源：只读研究 SubAgent 定位 56px rail 根因 → 主 Agent 亲验 bundle 的 computeColumns 原码 → CodingAgent1 实施 F1 → 主 Agent 打包部署重启。）
@@ -239,7 +258,7 @@
 
 #### Changed
 
-- `src/client/mobile-adapt.ts` `SIDEBAR_CSS` 新增常驻规则：`html.dsh-remote-mobile .pI_x6G_centerCol { padding-left: min(280px, 84vw); box-sizing: border-box; }` —— 对话内容**在收起与展开两种状态下都永久布局在侧边栏车道右侧**（左让位宽度 = 侧边栏抽屉宽度）。背景：真机反馈「展开被盖时对话出现预期外位移」——根因是对话原先按整屏可渲染布局（全窗口居中），左缘延伸到侧边栏底下，开合时"被盖/露出"的部分变化，视觉上像整块位移。让位后开合两种状态对话像素级原位，**彻底无位移、也不被重新罩住**；抽屉填进自己预留的车道，遮罩在展开时压暗对话不变。
+- `src/client/mobile-adapt.ts` `SIDEBAR_CSS` 新增常驻规则：`html.remote-my-dsh-mobile .pI_x6G_centerCol { padding-left: min(280px, 84vw); box-sizing: border-box; }` —— 对话内容**在收起与展开两种状态下都永久布局在侧边栏车道右侧**（左让位宽度 = 侧边栏抽屉宽度）。背景：真机反馈「展开被盖时对话出现预期外位移」——根因是对话原先按整屏可渲染布局（全窗口居中），左缘延伸到侧边栏底下，开合时"被盖/露出"的部分变化，视觉上像整块位移。让位后开合两种状态对话像素级原位，**彻底无位移、也不被重新罩住**；抽屉填进自己预留的车道，遮罩在展开时压暗对话不变。
 - 沿用上批次机制：四个锚点（frame/sidebarCol/centerCol/detailsCol）齐全才注入整块 SIDEBAR_CSS（fail-safe）、`transition: none !important`（无滑动动画）、centerCol 钉 `grid-column: 2`、detailsCol 钉 3、抽屉绝对浮层 + 遮罩 z 层级不变。
 - `tests/mobile-adapt.test.js`：CSS 契约用例追加断言「对话让位车道」规则存在且**非限定展开态**（`padding-left: min(280px, 84vw)`、`box-sizing: border-box`，不在 `:not([data-sidebar-collapsed])` 内）；fail-safe 用例补断言缺列锚点时让位规则也不注入。
 
@@ -247,7 +266,7 @@
 
 - `node --test tests/mobile-adapt.test.js`：20/20 通过。
 - `npm test`（含 pretest build）：**253/253**（16 套件）全绿。
-- 重新打包（86 文件）→ 备份旧版到 `@dsh1/dsh-remote-gateway.bak-20260820b` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 23832 → 新 PID 35192），端口 3443 监听正常。
+- 重新打包（86 文件）→ 备份旧版到 `remote-my-dsh.bak-20260820b` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 23832 → 新 PID 35192），端口 3443 监听正常。
 - **已知代价（用户确认的机制，非缺陷）**：手机竖屏下对话左缘永久留出 `min(280px, 84vw)` 车道——收起时左侧可见一条空条带、对话有效宽度变窄；这是「开合无位移」与「对话不被盖」唯一兼容的方案。若觉得收起时空条带太宽，后续可调窄（但需接受对应位移，或接受对话部分被抽屉盖住）。
 
 （来源：用户澄清「要的就是对话原地被盖，但被盖时的位移才是问题——侧边栏占的那部分应让位出来、不参与对话渲染」→ 主 Agent 实现常驻让位。）
@@ -270,7 +289,7 @@
 
 - `node --test tests/mobile-adapt.test.js`：20/20 通过。
 - `npm test`（含 pretest build）：**253/253**（16 套件）全绿。
-- 重新打包（86 文件）→ 备份旧版到 `@dsh1/dsh-remote-gateway.bak-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 40252 → 新 PID 23832），端口 3443 监听正常，`/api/remote-gateway/config` 返回 `unauthorized`（无 session 预期）。
+- 重新打包（86 文件）→ 备份旧版到 `remote-my-dsh.bak-20260820` → 覆盖安装进 profile → 重启 `dsh --profile web`（旧 PID 40252 → 新 PID 23832），端口 3443 监听正常，`/api/remote-my-dsh/config` 返回 `unauthorized`（无 session 预期）。
 
 （来源：真机复测反馈「打开侧边栏内容消失、收起时内容跟随侧边栏从最左滑到正常位置」→ 只读核对 `dsh-client-ui-layout` bundle 确认 auto-placement + grid 过渡根因 → 主 Agent 修复并部署。）
 
@@ -279,9 +298,9 @@
 #### Changed
 
 - **诊断（用户诉求：手机侧边栏展开后对话内容位置/渲染完全不动、被左侧侧边栏压暗在下方）**：三层核对确认**功能已实现且已部署，无需改源码**——
-  - 源码：`src/client/mobile-adapt.ts` `SIDEBAR_CSS` 已实现抽屉 overlay——展开态（frame 无 `data-sidebar-collapsed`）grid 覆盖 `0px minmax(0,1fr) 0px !important` 让对话保持全宽不位移；`sidebarCol` 绝对浮层（z-30）；遮罩 `.dsh-remote-sidebar-mask`（`rgba(0,0,0,0.35)`，z-25，在侧边栏之下）半透明压暗下方内容；遮罩点击走官方 toggle 关闭。
+  - 源码：`src/client/mobile-adapt.ts` `SIDEBAR_CSS` 已实现抽屉 overlay——展开态（frame 无 `data-sidebar-collapsed`）grid 覆盖 `0px minmax(0,1fr) 0px !important` 让对话保持全宽不位移；`sidebarCol` 绝对浮层（z-30）；遮罩 `.remote-my-dsh-sidebar-mask`（`rgba(0,0,0,0.35)`，z-25，在侧边栏之下）半透明压暗下方内容；遮罩点击走官方 toggle 关闭。
   - 锚点：`SEL` 表 10 个锚点与本机已装 DSH `0.1.0-rc.7` 真实 bundle（`dsh-client-ui-layout`/`-sidebar`/`-settings-general`/`-conversation` 的 `lib/client.js`）逐项比对**全部匹配**，无需更新锚点表。
-  - 部署：`lib/` 当前构建与 profile 部署版（`~/.dsh/profiles/web/node_modules/@dsh1/dsh-remote-gateway/lib`）三文件（`client.js`/`client/mobile-adapt.js`/`client/index.js`）**逐字节一致**，`client/index.js` 含 `GET /api/remote-gateway/config → mobileAdapt → installMobileAdapt` 接线。
+  - 部署：`lib/` 当前构建与 profile 部署版（`~/.dsh/profiles/web/node_modules/remote-my-dsh/lib`）三文件（`client.js`/`client/mobile-adapt.js`/`client/index.js`）**逐字节一致**，`client/index.js` 含 `GET /api/remote-my-dsh/config → mobileAdapt → installMobileAdapt` 接线。
   - 结论：真机若仍见"内容被挤到右边"，为运行时因素（浏览器缓存旧注入 bundle / `mobileAdapt:auto` 该次会话不满足（仅远程有网关 session 生效）/ CSS 视口被判宽或横屏致 mobile 类未挂），不属代码缺陷；留用户真机验证清单。
 - `tests/mobile-adapt.test.js` 新增用例「sidebar overlay CSS locks the content-unmoved + dim contract」：断言注入样式**文本**必须含 grid 全宽覆盖（`0px minmax(0,1fr) 0px !important`）、`sidebarCol` 绝对浮层、z-index `30`> `25` 层级、遮罩 `rgba(0,0,0,0.35)` 压暗——把"对话内容完全不动 + 半透明压暗"锁成可回归验证的契约（此前仅测试遮罩元素生命周期，grid 覆盖/浮层规则被删也能绿）。
 
@@ -311,13 +330,13 @@
 
 #### Changed
 
-- `src/client/mobile-adapt.ts` `syncCssBlocks()`：`SETTINGS_NAV_CSS` 由「按 `.VOzbGW_nav` 锚点探测门控（存在才写入样式表）」改为**无条件包含**，与已修过的 `SETTINGS_PANEL_CSS` 同一范式。理由：设置 dialog 官方为懒挂载 + 关闭即卸载（`dsh-client-ui-settings-general/client.js` 的 `open && <SettingsPanel/>` / `close=setOpen(false)`），门控导致首次打开时样式表里没有图标条规则 → 首帧按官方样式（188px、图标+文字并排）渲染，等 body MutationObserver 防抖 150ms 后才补写 → 每次打开都闪「调整前→调整后」。选择器全带 `html.dsh-remote-mobile` 前缀，无条件包含不泄漏到非移动视图；DSH 升级改类名时规则不匹配任何元素 → 官方布局、fail-safe 不变；`warnOnce('settingsNav')` 诊断保留。
+- `src/client/mobile-adapt.ts` `syncCssBlocks()`：`SETTINGS_NAV_CSS` 由「按 `.VOzbGW_nav` 锚点探测门控（存在才写入样式表）」改为**无条件包含**，与已修过的 `SETTINGS_PANEL_CSS` 同一范式。理由：设置 dialog 官方为懒挂载 + 关闭即卸载（`dsh-client-ui-settings-general/client.js` 的 `open && <SettingsPanel/>` / `close=setOpen(false)`），门控导致首次打开时样式表里没有图标条规则 → 首帧按官方样式（188px、图标+文字并排）渲染，等 body MutationObserver 防抖 150ms 后才补写 → 每次打开都闪「调整前→调整后」。选择器全带 `html.remote-my-dsh-mobile` 前缀，无条件包含不泄漏到非移动视图；DSH 升级改类名时规则不匹配任何元素 → 官方布局、fail-safe 不变；`warnOnce('settingsNav')` 诊断保留。
 - `tests/mobile-adapt.test.js`：「phase-2 CSS blocks are probed」用例断言翻转——nav CSS 由「锚点缺失时跳过 / 出现后注入」改为「从启动起常驻，dialog 打开时无注入空窗」；保留 sidebar CSS 的按锚点门控断言。
 
 #### Verification
 
 - `npm test`：**251/251**（16 套件）通过。
-- `npm run build`：通过；重新打包（86 文件）、装入 profile、精确 PID 重启 DSH（新 PID 40252），`GET /api/remote-gateway/config` 确认 `mobileAdapt: "auto"`。
+- `npm run build`：通过；重新打包（86 文件）、装入 profile、精确 PID 重启 DSH（新 PID 40252），`GET /api/remote-my-dsh/config` 确认 `mobileAdapt: "auto"`。
 
 （来源：只读研究 Sub Agent 根因报告（懒挂载 + 门控 + 150ms 防抖）→ 方案 A，主 Agent 实施。）
 
@@ -562,7 +581,7 @@
 - **新增配置 `tokenLifetime`**（取值同 refresh：`once`/`10m`/`30m`/`1h`/`3h`/`6h`/`12h`/`1d`/`permanent`），默认 `'permanent'`（测试期默认，**上架前人工切 `'12h'`**，见发布清单）；`permanent` 永久有效仅手动 `token --rotate` 轮换；`once` 任一客户端登录成功后服务端立即轮换；时长档到期自动轮换并写回 `gateway.yml`（`src/index.ts` `rotateTokenInternal()` / `scheduleTokenRotation()`，热重载 dispose 重建）。
 - **轮换不再杀已保持会话**：移除 token 轮换路径的 `killAll('token-rotated')`——已保持会话与 2h 恢复窗口不影响；R 刷新凭据随 verifier 指纹变化失效（fp 不匹配 → `verifyRefresh` 返回 `rotated`），旧 token 登录失效；需要立即吊销全部会话时用 `/remote/logout-all` 或 `token/disable`（显式吊销口保留）。
 - **客户端 bfcache 重连守卫（Chromium 149+ / WHATWG #12085）**：`src/client/transport.ts` 在 `pageshow(event.persisted)` / `visibilitychange` 时校验并上报静默断开的死连接（伪 close 1006），触达上层指数退避重连；2h 窗口内无感；不动直连回环 / crypto:off 路径。
-- **CLI 文案**：`dsh-remote token --rotate` 帮助与打印改为"已保持会话与 2 小时恢复窗口保留；R 刷新凭据与旧 token 登录失效"。
+- **CLI 文案**：`remote-my-dsh token --rotate` 帮助与打印改为"已保持会话与 2 小时恢复窗口保留；R 刷新凭据与旧 token 登录失效"。
 
 #### Changed
 
@@ -584,10 +603,10 @@
 #### Added
 
 - **数据面服务端**：`src/server/proxy.ts` 重写为 v8 帧解密代理——D18 通用路径（`POST /api/rpc`）、WS 首帧密钥确认后再升级、SSE 流式加密分帧、静态资产 cookie 授权门、统一 CSP 响应头；删除 v7 index.html 注入方案。
-- **插件入口** `src/index.ts`：网关监听器（`::` 双栈、`EADDRNOTAVAIL` 回退 `0.0.0.0`）、`/login` 与 `/remote/*` 接线、`/api/remote-gateway/*` 六端点（state / config / enable / token-rotate / token-disable / logout-all）、热重载（重建监听器 + 失败回滚 + crypto/TLS 切换杀全部会话）、`127.0.0.1:<controlPort>` 只读状态端点、验证器指纹监视（30 秒轮询）、Windows 防火墙首启放行提示。
+- **插件入口** `src/index.ts`：网关监听器（`::` 双栈、`EADDRNOTAVAIL` 回退 `0.0.0.0`）、`/login` 与 `/remote/*` 接线、`/api/remote-my-dsh/*` 六端点（state / config / enable / token-rotate / token-disable / logout-all）、热重载（重建监听器 + 失败回滚 + crypto/TLS 切换杀全部会话）、`127.0.0.1:<controlPort>` 只读状态端点、验证器指纹监视（30 秒轮询）、Windows 防火墙首启放行提示。
 - **认证与限流模块**：`login.ts`（挑战-应答 / ECDHE / Ks 派生 / 密钥确认帧）、`challenge.ts`（一次性 challenge + 60s TTL）、`verifier.ts`（pepper 加密存储）、`audit.ts`（JSONL 审计，轮转 10MB×3 可配，新增 6 个事件类型）、`ratelimit.ts`（指数退避，上限可配，IPv6 映射规范化）。
 - **客户端模块机制**：package.json 声明 `dsh.client` + `exports["./client"]`；`scripts/build-client.mjs` 用 esbuild 构建 `__ModuleLoader__.load` bundle（外部化 react 等 seed 词）；`transport.ts` 数据面包装（会话探测区分直连/经网关、fetch-WS AEAD、D18 通用路径、轮转帧、Ks 非导出、fail-loud）。
-- **设置面板**：`settings.section` 插槽 + `/api/remote-gateway/*` 自建 API（二维码 / 轮换 / 禁用 / 配置表单 / zh-en 文案）。
+- **设置面板**：`settings.section` 插槽 + `/api/remote-my-dsh/*` 自建 API（二维码 / 轮换 / 禁用 / 配置表单 / zh-en 文案）。
 - **登录页 DSH 风格重做**：`tokens.css`（官方设计令牌）、BootScreen 骨架、明暗主题跟随系统、zh/en 中文兜底、严格 CSP。
 - **测试套件** `tests/`：protocol / config / verifier / challenge / ratelimit 共 78 用例全绿。
 
@@ -612,7 +631,7 @@
 
 #### Added
 
-- **tls:auto 阶段3**：`src/server/selfsigned.ts` 根 CA + 叶证书链（2048-bit RSA）、SAN 自动枚举本机 IPv4/IPv6/localhost/主机名、30 天续期与 SAN 漂移自动重签、`<profile>/tls/` 持久化；`dsh-remote ca` 导出根证书（PEM + 平台安装指引）。
+- **tls:auto 阶段3**：`src/server/selfsigned.ts` 根 CA + 叶证书链（2048-bit RSA）、SAN 自动枚举本机 IPv4/IPv6/localhost/主机名、30 天续期与 SAN 漂移自动重签、`<profile>/tls/` 持久化；`remote-my-dsh ca` 导出根证书（PEM + 平台安装指引）。
 - 集成测试 19 例（登录闭环 / 数据面帧代理 / WS 密钥确认 / 设置 API / crypto:off / 热重载回滚）+ TLS 测试 7 例。
 
 #### Fixed
@@ -734,7 +753,7 @@
 
 #### Changed
 
-- **`PLAN.md`**：标题与顶部状态块修正——旧包名 `@name/remote-my-dsh` → `@dsh1/dsh-remote-gateway`；过时验收措辞更新（187/187 全量测试 + rc.6 真实验收事实 + 本机已升 rc.7 的环境注记）；v2–v11 共约 121 行修订史压缩为「版本沿革（v1–v11）」导航表；§4.1/§4.5 旧包名清理、§8 阶段 0 状态更新、§10 风险 1/7 补「✅ 已闭环」标注。**正文 §1–§11 一字未动，章节编号保持为代码/测试引用锚点。**
+- **`PLAN.md`**：标题与顶部状态块修正——旧包名 `@name/remote-my-dsh` → `remote-my-dsh`；过时验收措辞更新（187/187 全量测试 + rc.6 真实验收事实 + 本机已升 rc.7 的环境注记）；v2–v11 共约 121 行修订史压缩为「版本沿革（v1–v11）」导航表；§4.1/§4.5 旧包名清理、§8 阶段 0 状态更新、§10 风险 1/7 补「✅ 已闭环」标注。**正文 §1–§11 一字未动，章节编号保持为代码/测试引用锚点。**
 - **`AGENTS.md`**：快速结构文档清单更新（`ACCEPTANCE_STATUS.md` / `REMOTE_PARITY_PLAN.md` 指向 `archive/`，新增 `拆分方案.md` 与 `REMOTE_MOBILE_ADAPT_PLAN.md` 行，archive 描述改全）；关键约束 / 验证入口 / CHANGELOG 同步目标 / 批次索引的路径与测试数量修正（148/148 → 注明工作树 187/187）；批次索引追加本批次。
 - **`PROJECT.md`**：文档导航更新（archive 路径、`拆分方案.md`、`archive/README.md` 索引）；§8 测试数量 141 → 187 并指认 `archive/ACCEPTANCE_STATUS.md` 为权威事实来源。
 - **`README.md`**：开发节目录结构后补充「`拆分方案.md`」指针。
@@ -788,9 +807,9 @@
 
 #### Changed
 
-- **`src/config.ts`**：`GatewayConfig` 新增 `mobileAdapt: 'off' | 'auto' | 'on'`（照抄 padding 的 5 步接线：字段 + `defaultConfig()` 默认 `'auto'` + `GatewaySchema` `z.union` 三选一 `.default('auto')` + `validateConfig()` 值域校验，抛错 `gateway: mobileAdapt must be off | auto | on`）。该字段随 `GET /api/remote-gateway/config` 全量自动下发，无需改 settings-api。
-- **新增 `src/client/mobile-adapt.ts`**：核心适配层。导出稳定契约 `installMobileAdapt(enabled: boolean)`（enabled=true 才启用，false 彻底关闭无副作用），含内部 `uninstall` 清理。竖屏/窄屏检测：`matchMedia('(orientation: portrait)')` 监听 + `resize`（防抖 150ms）/`orientationchange`（立即）监听 + 无 matchMedia 时 `innerWidth < 520` 兜底；启用时 `<html>` 加 `class="dsh-remote-mobile"` 并设 `document.documentElement.style.zoom`，退出（横屏/宽屏/disabled）移除类并 `zoom=''`。**阶梯档位（用户拍板 Ladder B）**：`≥800 → 1.0（不缩放）`、`≥520 → 0.9`、`≥310 → 0.8`、`<310 → 0.7`，区间与值 v1 初值可调（实现内注释标明）。注入 `<style>` 复用 `data-plugin`/`data-plugin-css` 模式（`@dsh1/dsh-remote-gateway/mobile-adapt.css`），CSS 写在同文件顶部字符串常量（阶段二注入层骨架，本版只放最简基础样式，**不实现**阶段二微调：侧边栏 overlay / 设置导航收窄 / 底部显示栏精简）。`typeof document === 'undefined'` 时直接 return（vm 测试/非浏览器安全）。
-- **`src/client/index.ts`**：import `installMobileAdapt`（放在 `./random-uuid-shim.js` 之后，不动 shim 首 import 约束）；新增 `initMobileAdapt()` 在模块求值期用被包装的全局 fetch 异步 `GET /api/remote-gateway/config`，读 `config.mobileAdapt` 决策：`'on'→enabled=true`、`'auto'→hasGatewaySession()` 为真才 enabled、`'off'/读失败/无 session→不启用`，再调用 `installMobileAdapt(enabled)`。**不依赖**设置面板 `syncConfig`（远程不注册，§2.3 修正 2）、**不依赖** `window.__DSH_REMOTE__`（死代码，§2.3 修正 3）；config 读取失败静默降级不缩放、绝不抛错影响 DSH 启动；`installDataPlaneWrapper()` 调用顺序与 fail-closed 语义不变。
+- **`src/config.ts`**：`GatewayConfig` 新增 `mobileAdapt: 'off' | 'auto' | 'on'`（照抄 padding 的 5 步接线：字段 + `defaultConfig()` 默认 `'auto'` + `GatewaySchema` `z.union` 三选一 `.default('auto')` + `validateConfig()` 值域校验，抛错 `gateway: mobileAdapt must be off | auto | on`）。该字段随 `GET /api/remote-my-dsh/config` 全量自动下发，无需改 settings-api。
+- **新增 `src/client/mobile-adapt.ts`**：核心适配层。导出稳定契约 `installMobileAdapt(enabled: boolean)`（enabled=true 才启用，false 彻底关闭无副作用），含内部 `uninstall` 清理。竖屏/窄屏检测：`matchMedia('(orientation: portrait)')` 监听 + `resize`（防抖 150ms）/`orientationchange`（立即）监听 + 无 matchMedia 时 `innerWidth < 520` 兜底；启用时 `<html>` 加 `class="remote-my-dsh-mobile"` 并设 `document.documentElement.style.zoom`，退出（横屏/宽屏/disabled）移除类并 `zoom=''`。**阶梯档位（用户拍板 Ladder B）**：`≥800 → 1.0（不缩放）`、`≥520 → 0.9`、`≥310 → 0.8`、`<310 → 0.7`，区间与值 v1 初值可调（实现内注释标明）。注入 `<style>` 复用 `data-plugin`/`data-plugin-css` 模式（`remote-my-dsh/mobile-adapt.css`），CSS 写在同文件顶部字符串常量（阶段二注入层骨架，本版只放最简基础样式，**不实现**阶段二微调：侧边栏 overlay / 设置导航收窄 / 底部显示栏精简）。`typeof document === 'undefined'` 时直接 return（vm 测试/非浏览器安全）。
+- **`src/client/index.ts`**：import `installMobileAdapt`（放在 `./random-uuid-shim.js` 之后，不动 shim 首 import 约束）；新增 `initMobileAdapt()` 在模块求值期用被包装的全局 fetch 异步 `GET /api/remote-my-dsh/config`，读 `config.mobileAdapt` 决策：`'on'→enabled=true`、`'auto'→hasGatewaySession()` 为真才 enabled、`'off'/读失败/无 session→不启用`，再调用 `installMobileAdapt(enabled)`。**不依赖**设置面板 `syncConfig`（远程不注册，§2.3 修正 2）、**不依赖** `window.__REMOTE_MY_DSH__`（死代码，§2.3 修正 3）；config 读取失败静默降级不缩放、绝不抛错影响 DSH 启动；`installDataPlaneWrapper()` 调用顺序与 fail-closed 语义不变。
 - **`src/client/panel.ts`**：`formFromConfig` 加 `mobileAdapt: config.mobileAdapt || 'auto'`；`configPayloadFromForm` 返回对象加 `mobileAdapt: form.mobileAdapt`；设置面板在 padding 下拉后加 mobileAdapt 下拉（off/auto/on，仿 padding 的 CustomSelect 写法），带 hint 文案。
 - **`src/client/i18n.ts`**：zh/en 词典补 `config.mobileAdapt`、`config.mobileAdaptHint`（"手机远程访问时的界面缩放适配"）及 `config.mobileAdapt.off/auto/on`。
 - **新增 `tests/mobile-adapt.test.js`**：仿 `tests/transport.test.js` 的 vm harness（esbuild 打包 + node:vm 新 realm 手工 mock 浏览器全局，无 jsdom）。9 条用例：`installMobileAdapt(false)` 无副作用；竖屏窄屏注入 style（data-plugin/data-plugin-css）+ 类 + 阶梯 zoom（360→0.8 / 540→0.9 / 270→0.7 / 1280→不缩放）；档位边界（800→不缩放、520→0.9、310→0.8、309→0.7）；退出竖屏/变宽恢复（类移除、zoom 清空）；orientationchange 立即生效（无防抖）；监听挂载唯一且 uninstall 移除；enabled 后再 false 清理；卸载后重装重新挂监听并生效；无 matchMedia 时 innerWidth 兜底。
@@ -812,8 +831,8 @@
 #### Changed
 
 - **`src/client/mobile-adapt.ts`**（本批次唯一源码改动）：
-  - **注入层骨架**（§3.1 五原则落地）：文件头新增 `SEL` 锚点常量映射表（`sidebarFrame`/`sidebarCol`/`sidebarToggle`/`settingsNav`/`settingsNavCell`/`settingsNavIcon`/`settingsNavActive`/`statsBar`，DSH 升级单点更新）；`probe()`/`query()` 注入前探测；`warnOnce()` 每功能缺失锚点仅警告一次（`[dsh-remote] mobile-adapt: ... 未生效（锚点缺失 ...）`）；阶段二 CSS 按探针结果动态组装进 `<style>`（`syncCssBlocks()`，锚点缺失跳过该块、出现后惰性补注入，DSH 类名变化 → 静默回退官方布局 fail-safe）；`setupPhase2()`/`teardownPhase2()`/`syncPhase2()` 挂载编排——mobile 类生效时挂载、失效/卸载时完整清理；body 级 `MutationObserver`（subtree childList+characterData，防抖 150ms）驱动 SPA 后渲染锚点的惰性挂载与文本回退重应用。
-  - **微调 1 侧边栏 overlay**：CSS（`SIDEBAR_CSS`，全部 `html.dsh-remote-mobile` 作用域）——展开态（frame **无** `data-sidebar-collapsed` 属性）`grid-template-columns: 0px minmax(0,1fr) 0px !important` 让对话全宽；frame 补 `position: relative` 作定位基准；`sidebarCol` 改 `position:absolute; left:0; top:0; bottom:0; width:min(280px,84vw); z-index:30; box-shadow` 浮层化；遮罩 `.dsh-remote-sidebar-mask`（absolute inset:0 z-25，插 frame 内部——absolute 脱离 grid 流，盖对话区、在侧边栏之下）。JS 最小化——展开态幂等创建遮罩、`MutationObserver` 观察 frame 的 `data-sidebar-collapsed` 属性（attributes+attributeFilter）驱动显隐、遮罩点击 `querySelector(SEL.sidebarToggle)?.click()` 走官方 toggle（翻转 layout store，不破坏 DSH 状态）；rail 态与桌面宽屏不受影响。
+  - **注入层骨架**（§3.1 五原则落地）：文件头新增 `SEL` 锚点常量映射表（`sidebarFrame`/`sidebarCol`/`sidebarToggle`/`settingsNav`/`settingsNavCell`/`settingsNavIcon`/`settingsNavActive`/`statsBar`，DSH 升级单点更新）；`probe()`/`query()` 注入前探测；`warnOnce()` 每功能缺失锚点仅警告一次（`[remote-my-dsh] mobile-adapt: ... 未生效（锚点缺失 ...）`）；阶段二 CSS 按探针结果动态组装进 `<style>`（`syncCssBlocks()`，锚点缺失跳过该块、出现后惰性补注入，DSH 类名变化 → 静默回退官方布局 fail-safe）；`setupPhase2()`/`teardownPhase2()`/`syncPhase2()` 挂载编排——mobile 类生效时挂载、失效/卸载时完整清理；body 级 `MutationObserver`（subtree childList+characterData，防抖 150ms）驱动 SPA 后渲染锚点的惰性挂载与文本回退重应用。
+  - **微调 1 侧边栏 overlay**：CSS（`SIDEBAR_CSS`，全部 `html.remote-my-dsh-mobile` 作用域）——展开态（frame **无** `data-sidebar-collapsed` 属性）`grid-template-columns: 0px minmax(0,1fr) 0px !important` 让对话全宽；frame 补 `position: relative` 作定位基准；`sidebarCol` 改 `position:absolute; left:0; top:0; bottom:0; width:min(280px,84vw); z-index:30; box-shadow` 浮层化；遮罩 `.remote-my-dsh-sidebar-mask`（absolute inset:0 z-25，插 frame 内部——absolute 脱离 grid 流，盖对话区、在侧边栏之下）。JS 最小化——展开态幂等创建遮罩、`MutationObserver` 观察 frame 的 `data-sidebar-collapsed` 属性（attributes+attributeFilter）驱动显隐、遮罩点击 `querySelector(SEL.sidebarToggle)?.click()` 走官方 toggle（翻转 layout store，不破坏 DSH 状态）；rail 态与桌面宽屏不受影响。
   - **微调 2 设置导航图标条**：纯 CSS（`SETTINGS_NAV_CSS`）——`VOzbGW_nav` 收窄 `width:52px`；`VOzbGW_navCell` `font-size:0` 隐藏直接文本节点（**可访问性取舍**：`font-size:0` 不把文字移出可访问树，BUTTON 可访问名保留，优于 display:none/clip）+ flex 居中图标；`VOzbGW_navCell:hover`（桌面）与 `VOzbGW_active`（触屏选中）恢复 `font-size:14px` + 文字在 icon 右侧展开（nowrap + 圆角背景阴影浮出，不挤压右侧设置项）；svg 显式 width/height=16 不受 font-size 影响。dialog 按需渲染 → CSS 类选择器天然惰性，无 JS 挂载，仅探针决定 CSS 块注入。
   - **微调 3 底部显示栏精简**：JS——导出纯函数 `compactStatText(text)`（5 条正则映射：`10 轮 · 19 步→10/19`、`LLM 9m28s · 工具调用 7.3s→9m28s`、`首 token 平均 2.3s · 94 tok/s→94t/s`、`缓存命中 94%→命中94%`、`输入 624K tok · 输出 49.5K tok→624K/49.5K`；未知形态原样返回）；遍历 `FJxK0a_root` 直接子元素，**`|` 分隔符元素原样不动**只改写数据段（紧凑格式天然 `10/19|9m28s|...` 无空格）；原文缓存于 `el.dataset.dshFull`（外部重渲染文本变化自动重新缓存并重应用，幂等）；交互——`mouseenter/mouseleave`（桌面 hover 临时展开）、整栏 `click` 切换紧凑↔完整（`stopPropagation` 防止冒泡触发详情面板官方行为）；uninstall/类失效恢复原文并清缓存。
   - **`apply()`/`uninstall()` 最小挂钩**：apply 末尾 `syncPhase2()`（类加删驱动微调挂载/清理）、uninstall 加 `teardownPhase2()`；`injectMobileCss()` 改为复用已注入 style 标签并保存引用（`cssTag`）供 CSS 块动态组装。

@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Session state + three-tier restore chain for the DSH remote gateway client
+// Session state + three-tier restore chain for the DSH remote-my-dsh client
 // data-plane wrapper. Extracted from src/client/transport.ts in the A1 split
 // (拆分方案.md §3 A1) — verbatim move of SessionState / restoreFromRecord /
 // resumeHandshake / refreshHandshake / restoreSession / handleRot / decodeS2c
@@ -40,7 +40,7 @@ import {
 } from '../protocol/core.js';
 import { idbGet, idbClear, idbPutRecord, idbRemoveKs } from './idb.js';
 
-const SESSION_KEY = 'dsh_remote_ks';
+const SESSION_KEY = 'remote_my_dsh_ks';
 // Rotation grace for s2c frames already in flight (PLAN §5.2, mirrors the
 // server's KEY_GRACE_MS).
 const KEY_GRACE_MS = 5 * 60 * 1000;
@@ -279,7 +279,7 @@ async function resumeHandshake(origFetch, idb) {
   // Phase two: prove possession of the remembered main Ks by AEAD-encrypting a
   // canonical plaintext that binds op + version + sessionId + tabNonce +
   // challenge + serverRandom (REMOTE_PASSIVE_MITM_PLAN §6.2) under
-  // Kp_resume = HKDF(Ks, info='dsh-remote-resume-proof-v1'). The one-shot
+  // Kp_resume = HKDF(Ks, info='remote-my-dsh-resume-proof-v1'). The one-shot
   // AEAD nonce is submitted alongside; the server verifies before it creates
   // any tab session.
   const kp = await aeadKeyFromBytes(await deriveResumeProofKey(unb64(idb.ks)));
@@ -505,7 +505,7 @@ async function restoreSession(origFetch) {
     try {
       return await restoreFromRecord(rec);
     } catch (err) {
-      console.error('[dsh-remote] corrupt session record:', err);
+      console.error('[remote-my-dsh] corrupt session record:', err);
       throw err;
     }
   }
@@ -514,7 +514,7 @@ async function restoreSession(origFetch) {
   try {
     idb = await withTimeout(idbGet(), BOOT_TIMEOUT_MS, 'IndexedDB read');
   } catch (err) {
-    console.error('[dsh-remote] IndexedDB read failed:', err);
+    console.error('[remote-my-dsh] IndexedDB read failed:', err);
     // Any ordinary IndexedDB failure is a bootstrap failure, not an empty
     // store. Falling through would downgrade a crypto-on tab to plaintext.
     throw err;
@@ -530,7 +530,7 @@ async function restoreSession(origFetch) {
     try {
       return await resumeHandshake(origFetch, idb);
     } catch (err) {
-      console.error('[dsh-remote] resume handshake failed:', err);
+      console.error('[remote-my-dsh] resume handshake failed:', err);
       // A wedged resume is a boot failure, not an absent session: do not
       // release the gates into plaintext passthrough.
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
@@ -611,17 +611,17 @@ async function restoreSession(origFetch) {
         });
       } catch (writeErr) {
         // Best-effort: a failed write only loses the next-restore convenience.
-        console.error('[dsh-remote] failed to persist device-refreshed session:', writeErr);
+        console.error('[remote-my-dsh] failed to persist device-refreshed session:', writeErr);
       }
       return refreshed;
     } catch (err) {
-      console.error('[dsh-remote] refresh handshake failed:', err);
+      console.error('[remote-my-dsh] refresh handshake failed:', err);
       // A wedged refresh is a boot failure, not an absent session.
       if (err && err.code === 'DSH_BOOT_TIMEOUT') throw err;
       if (err && err.httpStatus === 401 && err.reason === 'R_NO_DEVICE') {
         // No safe recovery exists for a legacy or malformed record: clear it
         // and fail closed to /login so the user re-logs in and re-binds a device.
-        console.warn('[dsh-remote] refresh credential is not device-bound; re-login to bind the device');
+        console.warn('[remote-my-dsh] refresh credential is not device-bound; re-login to bind the device');
         try {
           await idbClear();
         } catch {
@@ -668,12 +668,12 @@ async function restoreSession(origFetch) {
 // ---------------------------------------------------------------------------
 async function handleRot(state, p) {
   if (typeof p.serverRandom !== 'string' || typeof p.newSessionId !== 'string') {
-    throw new Error('dsh-remote: malformed rot frame');
+    throw new Error('remote-my-dsh: malformed rot frame');
   }
   const serverRandom = unb64(p.serverRandom);
   const newId = unb64(p.newSessionId);
   if (serverRandom.length !== 32 || newId.length !== 16) {
-    throw new Error('dsh-remote: rot frame carries the wrong payload sizes');
+    throw new Error('remote-my-dsh: rot frame carries the wrong payload sizes');
   }
   // Chained derivation (v6): never returns to k. v9: bytes in, bytes out —
   // the derived Ks' is held directly (no CryptoKey import).

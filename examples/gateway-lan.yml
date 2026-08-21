@@ -6,7 +6,7 @@
 #   1. 复制为 <profile>/gateway.yml
 #      （<profile> = $DSH_HOME/profiles/web，默认 ~/.dsh/profiles/web；
 #        DSH 设置面板「远程访问」分区读写的是同一文件，二选一即可）
-#   2. 重启 DSH 后 `dsh-remote enable` 启用（或 DSH 设置→远程访问面板启用）
+#   2. 重启 DSH 后 `remote-my-dsh enable` 启用（或 DSH 设置→远程访问面板启用）
 #
 # 零步骤语义（重要，P0 平台限制）：
 #   - 本机 http://localhost:3443 零安装零配置即可登录：回环地址是浏览器安全
@@ -35,7 +35,7 @@ gateway:
   crypto: auto
 
   # token: auto —— 首次启动自动生成 32B 随机令牌，仅打印一次（附二维码）；
-  # 之后用 `dsh-remote token` 查看 / `dsh-remote token --rotate` 轮换。
+  # 之后用 `remote-my-dsh token` 查看 / `remote-my-dsh token --rotate` 轮换。
   token: auto
 
   # 会话保留策略（Browser 在线，默认）：简洁时长 60s/30m/1h，0 值按 30s 兜底；

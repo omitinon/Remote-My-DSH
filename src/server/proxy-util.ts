@@ -9,7 +9,7 @@ import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:
 import type { SessionManager } from '../session/manager.js';
 import type { Audit } from '../auth/audit.js';
 
-export const SESSION_COOKIE = 'dsh_remote_session';
+export const SESSION_COOKIE = 'remote_my_dsh_session';
 
 export const MAX_BODY_BYTES = 160 * 1024 * 1024; // inner webServer cap
 // The RPC carrier wraps the inner body as base64 inside the AEAD payload, so

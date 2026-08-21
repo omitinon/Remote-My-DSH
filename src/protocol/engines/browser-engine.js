@@ -1,4 +1,4 @@
-// DSH remote gateway — browser crypto engine (noble 2.3.0).
+// DSH remote-my-dsh — browser crypto engine (noble 2.3.0).
 //
 // Unified encryption engine for the browser side (PLAN.md v9, D24/D25). The
 // gateway keeps node:crypto (node-engine.js); the browser uses this module so

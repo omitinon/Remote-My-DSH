@@ -1,4 +1,4 @@
-// DSH remote gateway — node crypto engine (node:crypto native).
+// DSH remote-my-dsh — node crypto engine (node:crypto native).
 //
 // Server-side half of the v9 unified engine contract (PLAN.md v9, D24/D25):
 // AEAD ChaCha20-Poly1305 via node:crypto's OpenSSL binding, PBKDF2/HKDF/ECDH

@@ -3,7 +3,7 @@
 // the client-module system (PLAN.md §4.5 / §4.2):
 //
 //   window.__ModuleLoader__.load({
-//     id: "@dsh1/dsh-remote-gateway",
+//     id: "remote-my-dsh",
 //     factory: (require) => {
 //       var module = { exports: {} };
 //       var exports = module.exports;
@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
-const id = '@dsh1/dsh-remote-gateway';
+const id = 'remote-my-dsh';
 
 const banner = `window.__ModuleLoader__.load({
     id: ${JSON.stringify(id)},

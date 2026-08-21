@@ -1,5 +1,5 @@
 // @ts-nocheck
-// Fetch data-plane wrapper for the DSH remote gateway client. Extracted from
+// Fetch data-plane wrapper for the DSH remote-my-dsh client. Extracted from
 // src/client/transport.ts in the A1 split (拆分方案.md §3 A1) — verbatim move
 // of wrapFetch / rebuildResponse / readRequestMeta / pickHeaders / HOP_BY_HOP /
 // isExemptPath / MAX_BODY_BYTES (plus the RPC_ENDPOINT / CARRIER_PATHS
@@ -51,7 +51,7 @@ function genRpcId() {
     : `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Paths the fetch wrapper leaves alone. /api/remote-gateway/* MUST be wrapped. */
+/** Paths the fetch wrapper leaves alone. /api/remote-my-dsh/* MUST be wrapped. */
 function isExemptPath(pathname) {
   if (CARRIER_PATHS.has(pathname)) return true;
   return !pathname.startsWith('/api/');
@@ -170,7 +170,7 @@ function wrapFetch(origFetch, state, paddingBytes) {
       // Data-plane failure: the tab session is unusable (gateway restart wipes
       // all sessions) → route to login. Non-401 → keep the remembered
       // IndexedDB key for a future resume.
-      console.error('[dsh-remote] data-plane fetch failed:', err);
+      console.error('[remote-my-dsh] data-plane fetch failed:', err);
       state.dropTab();
       location.replace('/login');
       throw err;
@@ -203,7 +203,7 @@ async function readResponseHead(frames, state, expectedRpcId) {
     if (payload.t !== 'res') {
       // Unknown frame type: fail loud instead of silently skipping — a skip
       // here was the SSE-hang bug (bootstrap.js, fixed).
-      return { error: new Error(`dsh-remote: unknown frame type "${payload.t}"`) };
+      return { error: new Error(`remote-my-dsh: unknown frame type "${payload.t}"`) };
     }
     if (expectedRpcId && payload.rpcId && payload.rpcId !== expectedRpcId) {
       candidate = await frames.next();
@@ -214,8 +214,8 @@ async function readResponseHead(frames, state, expectedRpcId) {
 }
 
 function responseFrameError(error) {
-  console.error('[dsh-remote] response frame decode failed:', error);
-  return new Response('dsh-remote: response frame failed authentication', {
+  console.error('[remote-my-dsh] response frame decode failed:', error);
+  return new Response('remote-my-dsh: response frame failed authentication', {
     status: 502,
     headers: { 'content-type': 'text/plain; charset=utf-8' },
   });
@@ -223,12 +223,12 @@ function responseFrameError(error) {
 
 function validateResponseStatus(firstP, status) {
   if (!Number.isInteger(status) || status < 200 || status > 599) {
-    throw new Error(`dsh-remote: invalid response status ${String(status)}`);
+    throw new Error(`remote-my-dsh: invalid response status ${String(status)}`);
   }
   const noBodyStatus = status === 204 || status === 205 || status === 304;
   const hasBody = firstP.body !== undefined && firstP.body !== null;
   if (noBodyStatus && (firstP.done !== true || hasBody)) {
-    throw new Error(`dsh-remote: response status ${status} cannot have a body`);
+    throw new Error(`remote-my-dsh: response status ${status} cannot have a body`);
   }
 }
 
@@ -306,7 +306,7 @@ function rebuildStreamResponse(reader, frames, state, expectedRpcId, firstP, sta
               return;
             }
             // Unknown frame type mid-stream: fail loud, never silently skip.
-            throw new Error(`dsh-remote: unknown streaming frame type "${p.t}"`);
+            throw new Error(`remote-my-dsh: unknown streaming frame type "${p.t}"`);
           }
         } catch (err) {
           finished = true;
@@ -339,8 +339,8 @@ async function rebuildResponse(rpcRes, state, expectedRpcId) {
   if (head.error) {
     // MAC failure (or unknown frame): the socket died but the session survives
     // (PLAN §5.2). Surface a 502 so the app can retry; never clear the session.
-    console.error('[dsh-remote] response frame decode failed:', head.error);
-    return new Response('dsh-remote: response frame failed authentication', {
+    console.error('[remote-my-dsh] response frame decode failed:', head.error);
+    return new Response('remote-my-dsh: response frame failed authentication', {
       status: 502,
       headers: { 'content-type': 'text/plain; charset=utf-8' },
     });

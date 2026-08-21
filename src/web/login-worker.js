@@ -1,4 +1,4 @@
-// DSH remote gateway — login KDF Web Worker (control plane, Wave 2).
+// DSH remote-my-dsh — login KDF Web Worker (control plane, Wave 2).
 //
 // Runs PBKDF2-SHA256 off the main thread so a 600k-iteration token stretch
 // (or the 300k custom-passphrase floor) never blocks UI rendering on the

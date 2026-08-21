@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-`@dsh1/dsh-remote-gateway` 是 DSH Web UI 的 Node.js/Cordis 远程访问网关插件。核心链路是：DSH `webServer` 接缝 → 网关监听器 → challenge-response 登录 → 会话密钥 → `/api/rpc` AEAD HTTP/WS 反代 → DSH 内层 Web UI。当前对接基线为 DSH `0.1.0-rc.6`，运行时要求 Node.js `>=20`。
+`remote-my-dsh` 是 DSH Web UI 的 Node.js/Cordis 远程访问网关插件。核心链路是：DSH `webServer` 接缝 → 网关监听器 → challenge-response 登录 → 会话密钥 → `/api/rpc` AEAD HTTP/WS 反代 → DSH 内层 Web UI。当前对接基线为 DSH `0.1.0-rc.6`，运行时要求 Node.js `>=20`。
 
 ## 快速结构
 
@@ -34,7 +34,7 @@ src/client/frame-io.ts       帧读取器
 src/client/i18n.ts           双语词典
 src/client/panel.ts          设置面板组件
 src/web/                     登录页、worker、样式和 DSH 设计令牌
-src/cli/                     dsh-remote 命令、配置、二维码和 token 操作
+src/cli/                     remote-my-dsh 命令、配置、二维码和 token 操作
 tests/                       单元、协议、TLS、安全、集成（tests/integration/）和包元数据测试
 scripts/                     构建、清理、资源复制和性能基准
 examples/                    LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay
@@ -69,7 +69,7 @@ archive/                     已实施的一次性方案、验收记录、历史
 - 内层 DSH `webServer` 必须绑定 `127.0.0.1`；`src/server/seam.ts` 会 fail-loud 拒绝不满足条件的宿主。
 - `crypto:on` 的启动、恢复和客户端包装失败必须 fail-closed，不能静默恢复 native fetch/WebSocket 明文通道。
 - `/api/rpc` 是当前唯一数据面载体；不要重新引入未加密的旧 WS 载体或扩大 RPC 路径匹配范围。
-- `dsh_remote_session` cookie 不能单独替代加密模式下的 `Ks`；注销必须验证当前 cookie 与 session 的绑定。
+- `remote_my_dsh_session` cookie 不能单独替代加密模式下的 `Ks`；注销必须验证当前 cookie 与 session 的绑定。
 - relay 场景只有配置了 `knownProxy` 才能信任 `X-Forwarded-For`；不要把任意 XFF 当作真实来源。
 - 远程与本地共享同一个 DSH 进程/`DSH_HOME`/启动工作目录；不新增任意路径 readFile/readdir/静态文件下载接口，远程目录选择只能通过 profile overlay 换成 browse 包（`examples/remote-browse-picker.patch.yml`），详见 `archive/REMOTE_PARITY_PLAN.md`。
 - `lib/` 是生成目录，修改 `src/` 后用构建脚本生成，不直接编辑或提交。

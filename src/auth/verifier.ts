@@ -11,7 +11,7 @@ import * as core from '../protocol/core.js';
 const PEPPER_LEN = 32;
 const VERIFIER_FILE = 'remote-verifier.json';
 const PEPPER_FILE = 'remote-pepper.key';
-const VERIFIER_NONCE_INFO = 'dsh-remote-verifier';
+const VERIFIER_NONCE_INFO = 'remote-my-dsh-verifier';
 // Refresh credential layout (REMOTE_AUTH_REFRESH_PLAN §3.2): the 88-byte blob
 // b64( rid(32) ‖ fp(32) ‖ exp_be(8) ‖ tag(16) ) is verified on the server only.
 const RID_LEN = 32;

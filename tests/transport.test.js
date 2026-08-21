@@ -94,7 +94,7 @@ async function loadTransport() {
         return globalThis.crypto.getRandomValues(bytes);
       },
     },
-    __dshRemoteWrapped: false,
+    __remoteMyDshWrapped: false,
     consoleError: [],
   };
   context.globalThis = context;
@@ -180,7 +180,7 @@ test('pending gated WebSocket close does not construct a native socket', async (
 
 test('pending receive-only event WebSocket is handed to the encrypted carrier after session restore', async () => {
   const { context, transport, getNativeCreated, getNativeUrls } = await loadTransport();
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
     v: 2,
     sessionId: Buffer.alloc(16, 7).toString('base64'),
     ks: Buffer.alloc(32, 9).toString('base64'),
@@ -219,7 +219,7 @@ async function installRpcResponse(context, transport, payloads) {
     prefix.set(frame, 4);
     wire.push(prefix);
   }
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
     v: 2,
     sessionId: core.b64(sessionId),
     ks: core.b64(ks),
@@ -267,7 +267,7 @@ test('streaming response consumes the header-only frame before exposing body byt
   await add({ t: 'res', v: 1, rpcId: 'test-rpc-id', body: core.b64(new TextEncoder().encode('hello')) }, 1);
   await add({ t: 'close', v: 1 }, 2);
 
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
     v: 2,
     sessionId: core.b64(sessionId),
     ks: core.b64(ks),
@@ -436,7 +436,7 @@ test('a remembered session rejected by resume (401) clears the record and routes
 
 async function installWrappedSession(context, transport) {
   // Session restored from sessionStorage alone → wrapper wraps WebSocket.
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
     v: 2,
     sessionId: Buffer.alloc(16, 7).toString('base64'),
     ks: Buffer.alloc(32, 9).toString('base64'),
@@ -568,7 +568,7 @@ test('visibilitychange hidden->visible transition reports a dead wrapped socket'
 test('bfcache dead-socket guard is installed exactly once per install', async () => {
   const { context, transport, getPageListeners } = await loadTransport();
   await installWrappedSession(context, transport);
-  // A second install is a no-op (global __dshRemoteWrapped guard) — the
+  // A second install is a no-op (global __remoteMyDshWrapped guard) — the
   // page listeners must not be duplicated.
   transport.installDataPlaneWrapper();
   const pageshowCount = getPageListeners().filter((l) => l.type === 'pageshow').length;

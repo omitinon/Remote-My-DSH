@@ -1,4 +1,4 @@
-/* DSH remote gateway — login page styles.
+/* DSH remote-my-dsh — login page styles.
  * Built exclusively on the DSH design tokens (tokens.css, PLAN §5.4 / D22):
  * no hand-rolled palette. The light/dark theme follows the system via the
  * body[data-ds-dark-theme] attribute + document.documentElement.style.colorScheme

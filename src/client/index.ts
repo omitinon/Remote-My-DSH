@@ -1,5 +1,5 @@
 // @ts-nocheck
-// DSH remote gateway — client plugin entry (browser, v8 dsh.client module).
+// DSH remote-my-dsh — client plugin entry (browser, v8 dsh.client module).
 // This file is the bundle's export surface (lib/client.js) and is loaded by
 // the official client-modules loader via window.__ModuleLoader__.load before
 // the application mounts (PLAN.md §4.2 / §4.3 / §4.6).
@@ -25,7 +25,7 @@
 // helpers live in panel.ts. Both are imported only from this entry (no cycles).
 // The panel is self-contained: zh/en dictionaries are bundled (zh fallback,
 // detectBrowserLocale() ?? 'zh') and the component ignores host-injected
-// props. All /api/remote-gateway/* calls ride the (possibly AEAD-wrapped)
+// props. All /api/remote-my-dsh/* calls ride the (possibly AEAD-wrapped)
 // fetch — the same security boundary as the CLI (PLAN.md §4.6).
 
 // RandomUUID shim MUST be the first import: ES modules evaluate imports in
@@ -40,7 +40,7 @@ import { installMobileAdapt } from './mobile-adapt.js';
 import { detectBrowserLocale } from './i18n.js';
 import { RemoteAccessPanel } from './panel.js';
 
-const PLUGIN_ID = '@dsh1/dsh-remote-gateway';
+const PLUGIN_ID = 'remote-my-dsh';
 
 // ---------------------------------------------------------------------------
 // Stylesheet injection (claimStyles-compatible, deduplicated)
@@ -92,11 +92,11 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
 //   'off' / read failure / no session → disabled.
 // The GET is deliberately NOT routed through the settings panel's syncConfig
 // (it is not registered in remote access mode, REMOTE_MOBILE_ADAPT_PLAN §2.3
-// 修正 2) and does NOT depend on window.__DSH_REMOTE__ (dead code, §2.3
+// 修正 2) and does NOT depend on window.__REMOTE_MY_DSH__ (dead code, §2.3
 // 修正 3). Failures degrade silently — never affect DSH startup.
 function initMobileAdapt() {
   if (typeof document === 'undefined') return;
-  fetch('/api/remote-gateway/config')
+  fetch('/api/remote-my-dsh/config')
     .then((res) => (res.ok ? res.json() : null))
     .then((data) => whenDataPlaneReady().then((state) => {
       const mode = data && data.config && data.config.mobileAdapt;
@@ -144,7 +144,7 @@ export function apply(ctx) {
   //    own backstop for the fresh-tab-resume race where apply() runs before
   //    the session probe completes.
   if (hasGatewaySession()) {
-    console.debug('[dsh-remote] gateway session detected — Remote Access settings panel is not registered (remote access mode)');
+    console.debug('[remote-my-dsh] gateway session detected — Remote Access settings panel is not registered (remote access mode)');
   } else if (ctx && ctx.slots && typeof ctx.slots.inject === 'function' && typeof ctx.slots.register === 'function') {
     try {
       ctx.slots.inject('settings.section', () =>
@@ -162,11 +162,11 @@ export function apply(ctx) {
         ),
       );
     } catch (err) {
-      console.warn('[dsh-remote] settings.section registration failed:', err);
+      console.warn('[remote-my-dsh] settings.section registration failed:', err);
     }
   } else {
     console.warn(
-      '[dsh-remote] settings slots unavailable on this host — the Remote Access settings panel is not registered (data-plane wrapper is still installed)',
+      '[remote-my-dsh] settings slots unavailable on this host — the Remote Access settings panel is not registered (data-plane wrapper is still installed)',
     );
   }
 }

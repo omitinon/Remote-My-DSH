@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// dsh-remote — companion CLI binary for the DSH remote gateway plugin
+// remote-my-dsh — companion CLI binary for the DSH remote-my-dsh plugin
 // (PLAN.md §7). Installed via package.json "bin" → lib/cli/bin.js.
 // The shebang is preserved verbatim by tsc.
 import { run, printUsage } from './commands.js';
@@ -19,7 +19,7 @@ async function main(): Promise<void> {
     await run(command, rest);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    console.error(`dsh-remote: ${msg}`);
+    console.error(`remote-my-dsh: ${msg}`);
     process.exit(1);
   }
 }

@@ -4,7 +4,7 @@
 
 | 项目 | 内容 |
 |---|---|
-| 包名 | `@dsh1/dsh-remote-gateway` |
+| 包名 | `remote-my-dsh` |
 | 当前版本 | `0.1.0` |
 | 项目类型 | DSH Web UI 的 Cordis 远程访问网关插件 |
 | 运行时 | Node.js `>=20` |
@@ -43,7 +43,7 @@
 - `/api` 请求与 WebSocket 事件流的数据面 AEAD 加密，以及统一的 `/api/rpc` 载体路径。
 - 可选 TLS：关闭、自动自签证书或用户提供的真实证书。
 - 登录失败退避、会话上限、会话轮换、token 轮换、审计和配置热重载。
-- DSH 设置页中的“远程访问”设置区与独立 `dsh-remote` CLI 共用 `gateway.yml`。
+- DSH 设置页中的“远程访问”设置区与独立 `remote-my-dsh` CLI 共用 `gateway.yml`。
 
 ### 3.2 已实现能力
 
@@ -52,7 +52,7 @@
 - **数据面**：`/api` 与 WS 事件流全量 ChaCha20-Poly1305 AEAD（协议版本 2，双引擎：浏览器 noble / 网关 node:crypto）；真实 method/路径/语义头入密文体，统一 `POST /api/rpc` 载体；客户端包装 `fetch`/`WebSocket`，恢复与 KDF 均 fail-closed。
 - **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
 - **配置与运行数据**：`crypto: auto` 仅在 `tls: <真实证书路径>` 于网关终结时让位；`allowIps`（IPv4/IPv6 精确地址与 CIDR）与 `knownProxy`（XFF 信任）可配；审计 JSONL 按 10MiB×3 轮转，不记录 token/proof/密文。
-- **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `dsh-remote` CLI 共用 `gateway.yml`，行为一致。
+- **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `remote-my-dsh` CLI 共用 `gateway.yml`，行为一致。
 - **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）。
 
 完整字段语义见 §5.1 与 README「配置参考」；协议细节见 `PLAN.md` §5。
@@ -63,7 +63,7 @@
 
 ```text
 DSH Cordis host
-  └─ @dsh1/dsh-remote-gateway
+  └─ remote-my-dsh
       ├─ seam probe：检查 DSH webServer 合约与 127.0.0.1 绑定
       ├─ gateway listener：/login、/remote/*、/api/rpc、静态资源与反代
       ├─ auth/session：challenge、验证器、限流、会话和审计
@@ -75,7 +75,7 @@ DSH Cordis host
 
 ### 4.2 DSH 对接边界
 
-`src/index.ts` 作为宿主插件入口，声明 `inject: ['webServer']`。启动时 `src/server/seam.ts` 会 fail-loud 检查 DSH `webServer` 是否提供 `register`、`registerUpgrade`、`registerFallback`、`tapIndex`、`host` 和 `port` 等能力，同时要求内层服务绑定 `127.0.0.1`。网关是唯一对外网络入口，避免内层 `/api/remote-gateway/*` 设置 API 暴露到局域网。
+`src/index.ts` 作为宿主插件入口，声明 `inject: ['webServer']`。启动时 `src/server/seam.ts` 会 fail-loud 检查 DSH `webServer` 是否提供 `register`、`registerUpgrade`、`registerFallback`、`tapIndex`、`host` 和 `port` 等能力，同时要求内层服务绑定 `127.0.0.1`。网关是唯一对外网络入口，避免内层 `/api/remote-my-dsh/*` 设置 API 暴露到局域网。
 
 客户端部分通过 `package.json` 的 `dsh.client` 元数据和 `exports["./client"]` 接入 DSH 官方 client module 机制。客户端声明 `inject: ['slots']`，在 `settings.section` 插槽注册“远程访问”分区；模块求值阶段即安装数据面 gate，避免 DSH 在 `apply()` 前创建未包装的 WebSocket。
 
@@ -135,7 +135,7 @@ DSH Cordis host
 - `tls/`：`tls: auto` 生成的根 CA、叶子证书和私钥。
 - `remote-audit.log` 及轮转文件：JSONL 审计记录。
 
-token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因此“token 不上线”只表示登录 proof 不传明文 token，不表示 token 不会落盘或不会被管理员接口读取。
+token 可以被 `remote-my-dsh token` 或 loopback/已认证设置 API 读取，因此“token 不上线”只表示登录 proof 不传明文 token，不表示 token 不会落盘或不会被管理员接口读取。
 
 ## 6. HTTP、WebSocket 与管理接口
 
@@ -157,7 +157,7 @@ token 可以被 `dsh-remote token` 或 loopback/已认证设置 API 读取，因
 
 ### CLI
 
-`dsh-remote` 由 `src/cli/bin.ts` 暴露，命令为 `enable` / `token`（`--rotate` / `--disable`）/ `status` / `ca` / `help`；命令说明与输出示例见 README「CLI」（权威用户表），实现见 `src/cli/commands.ts`，与设置面板共用 `gateway.yml` 的行为约束见 §5.2。
+`remote-my-dsh` 由 `src/cli/bin.ts` 暴露，命令为 `enable` / `token`（`--rotate` / `--disable`）/ `status` / `ca` / `help`；命令说明与输出示例见 README「CLI」（权威用户表），实现见 `src/cli/commands.ts`，与设置面板共用 `gateway.yml` 的行为约束见 §5.2。
 
 ## 7. 安全边界
 

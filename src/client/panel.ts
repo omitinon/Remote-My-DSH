@@ -1,5 +1,5 @@
 // @ts-nocheck
-// DSH remote gateway — client settings panel ("Remote Access" section).
+// DSH remote-my-dsh — client settings panel ("Remote Access" section).
 //
 // Extracted from src/client/index.ts (A2 split, 拆分方案.md §3): the plain
 // fetch helpers, the JSX helper and the RemoteAccessPanel component moved here
@@ -23,11 +23,11 @@ import { setPadding, hasGatewaySession } from './transport.js';
 // hard floor for custom-passphrase mode, raised from 100k to 300k.
 const PBKDF2_ITERATIONS_MIN = 300_000;
 
-const API_STATE = '/api/remote-gateway/state';
-const API_CONFIG = '/api/remote-gateway/config';
-const API_ENABLE = '/api/remote-gateway/enable';
-const API_TOKEN_ROTATE = '/api/remote-gateway/token/rotate';
-const API_TOKEN_DISABLE = '/api/remote-gateway/token/disable';
+const API_STATE = '/api/remote-my-dsh/state';
+const API_CONFIG = '/api/remote-my-dsh/config';
+const API_ENABLE = '/api/remote-my-dsh/enable';
+const API_TOKEN_ROTATE = '/api/remote-my-dsh/token/rotate';
+const API_TOKEN_DISABLE = '/api/remote-my-dsh/token/disable';
 
 // Front-end mirror of the server's refresh-credential TTL enumeration
 // (REMOTE_AUTH_REFRESH_PLAN §3.2). 'once' and 'permanent' both mean exp=0 —
@@ -36,7 +36,7 @@ const REFRESH_OPTIONS = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'p
 
 // ---------------------------------------------------------------------------
 // Settings API helpers — plain fetch, the transport wrapper (when a gateway
-// session exists) protects /api/remote-gateway/* automatically; direct
+// session exists) protects /api/remote-my-dsh/* automatically; direct
 // loopback leaves it unwrapped (PLAN.md §4.6 security boundary).
 // ---------------------------------------------------------------------------
 async function fetchJson(url, init) {
@@ -244,14 +244,14 @@ function CustomSelect({ id, label, openLabel, closeLabel, value, options, onChan
 
   return E(
     'div',
-    { ref: rootRef, className: 'dsh-remote-custom-select' },
+    { ref: rootRef, className: 'remote-my-dsh-custom-select' },
     E(
       'button',
       {
         ref: buttonRef,
         id,
         type: 'button',
-        className: 'dsh-remote-select',
+        className: 'remote-my-dsh-select',
         role: 'combobox',
         'aria-haspopup': 'listbox',
         'aria-expanded': open,
@@ -263,12 +263,12 @@ function CustomSelect({ id, label, openLabel, closeLabel, value, options, onChan
         onKeyDown: onButtonKeyDown,
       },
       selected ? selected.label : '',
-      E('span', { className: 'dsh-remote-select-chevron', 'aria-hidden': 'true' }, '⌄'),
+      E('span', { className: 'remote-my-dsh-select-chevron', 'aria-hidden': 'true' }, '⌄'),
     ),
     open
       ? E(
           'ul',
-          { id: listId, className: 'dsh-remote-select-menu', role: 'listbox', 'aria-labelledby': id },
+          { id: listId, className: 'remote-my-dsh-select-menu', role: 'listbox', 'aria-labelledby': id },
           options.map((option, index) =>
             E(
               'li',
@@ -276,7 +276,7 @@ function CustomSelect({ id, label, openLabel, closeLabel, value, options, onChan
                 id: `${listId}-${option.value}`,
                 key: option.value,
                 className:
-                  'dsh-remote-select-option' +
+                  'remote-my-dsh-select-option' +
                   (option.value === selected.value ? ' is-selected' : '') +
                   (index === activeIndex ? ' is-active' : ''),
                 role: 'option',
@@ -549,18 +549,18 @@ export function RemoteAccessPanel() {
   if (remoteLocked) {
     return E(
       'div',
-      { className: 'dsh-remote-panel' },
-      E('p', { className: 'dsh-remote-remote-locked' }, t('config.remoteLocked')),
+      { className: 'remote-my-dsh-panel' },
+      E('p', { className: 'remote-my-dsh-locked' }, t('config.remoteLocked')),
     );
   }
   if (loading) {
-    return E('div', { className: 'dsh-remote-panel' }, E('p', { className: 'dsh-remote-hint' }, t('state.loading')));
+    return E('div', { className: 'remote-my-dsh-panel' }, E('p', { className: 'remote-my-dsh-hint' }, t('state.loading')));
   }
   if (loadError) {
     return E(
       'div',
-      { className: 'dsh-remote-panel' },
-      E('p', { className: 'dsh-remote-error' }, `${t('state.error')}: ${loadError}`),
+      { className: 'remote-my-dsh-panel' },
+      E('p', { className: 'remote-my-dsh-error' }, `${t('state.error')}: ${loadError}`),
     );
   }
 
@@ -575,10 +575,10 @@ export function RemoteAccessPanel() {
         {
           className:
             notice.kind === 'error'
-              ? 'dsh-remote-error'
+              ? 'remote-my-dsh-error'
               : notice.kind === 'ok'
-                ? 'dsh-remote-success'
-                : 'dsh-remote-info',
+                ? 'remote-my-dsh-success'
+                : 'remote-my-dsh-info',
         },
         notice.text,
       )
@@ -586,47 +586,47 @@ export function RemoteAccessPanel() {
 
   return E(
     'div',
-    { className: 'dsh-remote-panel' },
+    { className: 'remote-my-dsh-panel' },
     noticeNode,
     // --- status row ---------------------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section dsh-remote-section--status' },
-      E('h3', { className: 'dsh-remote-section-title' }, t('state.title')),
+      { className: 'remote-my-dsh-section remote-my-dsh-section--status' },
+      E('h3', { className: 'remote-my-dsh-section-title' }, t('state.title')),
       E(
         'div',
-        { className: 'dsh-remote-row' },
-        E('span', { className: 'dsh-remote-field-label' }, t('state.listening')),
-        E('span', { className: 'dsh-remote-field-value' }, run.listeningAddress || t('misc.na')),
+        { className: 'remote-my-dsh-row' },
+        E('span', { className: 'remote-my-dsh-field-label' }, t('state.listening')),
+        E('span', { className: 'remote-my-dsh-field-value' }, run.listeningAddress || t('misc.na')),
       ),
       E(
         'div',
-        { className: 'dsh-remote-row' },
-        E('span', { className: 'dsh-remote-field-label' }, t('state.crypto')),
-        E('span', { className: 'dsh-remote-field-value' }, run.cryptoEnabled ? t('crypto.on') : t('crypto.off')),
+        { className: 'remote-my-dsh-row' },
+        E('span', { className: 'remote-my-dsh-field-label' }, t('state.crypto')),
+        E('span', { className: 'remote-my-dsh-field-value' }, run.cryptoEnabled ? t('crypto.on') : t('crypto.off')),
       ),
       E(
         'div',
-        { className: 'dsh-remote-row' },
-        E('span', { className: 'dsh-remote-field-label' }, t('state.tls')),
-        E('span', { className: 'dsh-remote-field-value' }, String(run.tls ?? t('misc.na'))),
+        { className: 'remote-my-dsh-row' },
+        E('span', { className: 'remote-my-dsh-field-label' }, t('state.tls')),
+        E('span', { className: 'remote-my-dsh-field-value' }, String(run.tls ?? t('misc.na'))),
       ),
       E(
         'div',
-        { className: 'dsh-remote-row' },
-        E('span', { className: 'dsh-remote-field-label' }, t('state.sessions')),
-        E('span', { className: 'dsh-remote-field-value' }, String(run.activeSessions ?? 0)),
+        { className: 'remote-my-dsh-row' },
+        E('span', { className: 'remote-my-dsh-field-label' }, t('state.sessions')),
+        E('span', { className: 'remote-my-dsh-field-value' }, String(run.activeSessions ?? 0)),
       ),
-      E('div', { className: 'dsh-remote-field-label' }, t('state.audit')),
+      E('div', { className: 'remote-my-dsh-field-label' }, t('state.audit')),
       audit.length === 0
-        ? E('p', { className: 'dsh-remote-hint' }, t('audit.empty'))
+        ? E('p', { className: 'remote-my-dsh-hint' }, t('audit.empty'))
         : E(
             'div',
-            { className: 'dsh-remote-audit-list' },
+            { className: 'remote-my-dsh-audit-list' },
             audit.map((a, i) =>
               E(
                 'p',
-                { key: i, className: 'dsh-remote-audit' },
+                { key: i, className: 'remote-my-dsh-audit' },
                 `${formatAuditTs(a.ts)} [${a.level}] ${a.event}`,
               ),
             ),
@@ -635,21 +635,21 @@ export function RemoteAccessPanel() {
     // --- enable / disable switch --------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section dsh-remote-section--enable' },
+      { className: 'remote-my-dsh-section remote-my-dsh-section--enable' },
       E(
         'div',
-        { className: 'dsh-remote-row' },
+        { className: 'remote-my-dsh-row' },
         E(
           'div',
-          { className: 'dsh-remote-toggle-copy' },
-          E('div', { className: 'dsh-remote-field-label' }, t('enable.title')),
-          E('div', { className: 'dsh-remote-field-desc' }, t('enable.desc')),
+          { className: 'remote-my-dsh-toggle-copy' },
+          E('div', { className: 'remote-my-dsh-field-label' }, t('enable.title')),
+          E('div', { className: 'remote-my-dsh-field-desc' }, t('enable.desc')),
         ),
         E(
           'button',
           {
             type: 'button',
-            className: 'dsh-remote-btn ' + (enabled ? 'dsh-remote-btn--danger' : 'dsh-remote-btn--primary'),
+            className: 'remote-my-dsh-btn ' + (enabled ? 'remote-my-dsh-btn--danger' : 'remote-my-dsh-btn--primary'),
             onClick: toggleEnabled,
             disabled: busy,
           },
@@ -660,49 +660,49 @@ export function RemoteAccessPanel() {
     // --- access addresses + QR + token ---------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section dsh-remote-section--access' },
-      E('h3', { className: 'dsh-remote-section-title' }, t('access.title')),
+      { className: 'remote-my-dsh-section remote-my-dsh-section--access' },
+      E('h3', { className: 'remote-my-dsh-section-title' }, t('access.title')),
       addresses.length === 0
-        ? E('p', { className: 'dsh-remote-hint' }, t('misc.na'))
+        ? E('p', { className: 'remote-my-dsh-hint' }, t('misc.na'))
         : E(
             'ul',
-            { className: 'dsh-remote-address-list' },
-            addresses.map((a) => E('li', { key: a, className: 'dsh-remote-address' }, a)),
+            { className: 'remote-my-dsh-address-list' },
+            addresses.map((a) => E('li', { key: a, className: 'remote-my-dsh-address' }, a)),
           ),
       E(
         'div',
-        { className: 'dsh-remote-qr-row' },
+        { className: 'remote-my-dsh-qr-row' },
         qrDataUrl
-          ? E('img', { className: 'dsh-remote-qr', src: qrDataUrl, alt: t('access.qr') })
+          ? E('img', { className: 'remote-my-dsh-qr', src: qrDataUrl, alt: t('access.qr') })
           : null,
         E(
           'div',
-          { className: 'dsh-remote-token-col' },
-          E('div', { className: 'dsh-remote-field-label' }, t('token.title')),
+          { className: 'remote-my-dsh-token-col' },
+          E('div', { className: 'remote-my-dsh-field-label' }, t('token.title')),
           E(
             'div',
-            { className: 'dsh-remote-token-box' },
-            E('code', { className: 'dsh-remote-token-text' }, tokenText || t('misc.na')),
+            { className: 'remote-my-dsh-token-box' },
+            E('code', { className: 'remote-my-dsh-token-text' }, tokenText || t('misc.na')),
             E(
               'button',
-              { type: 'button', className: 'dsh-remote-btn', onClick: copyToken, disabled: busy || !tokenText },
+              { type: 'button', className: 'remote-my-dsh-btn', onClick: copyToken, disabled: busy || !tokenText },
               copied ? t('token.copied') : t('token.copy'),
             ),
           ),
         ),
       ),
-      E('div', { className: 'dsh-remote-field-desc' }, t('access.qr')),
+      E('div', { className: 'remote-my-dsh-field-desc' }, t('access.qr')),
       E(
         'div',
-        { className: 'dsh-remote-actions' },
+        { className: 'remote-my-dsh-actions' },
         E(
           'button',
-          { type: 'button', className: 'dsh-remote-btn dsh-remote-btn--danger', onClick: rotateToken, disabled: busy || !enabled },
+          { type: 'button', className: 'remote-my-dsh-btn remote-my-dsh-btn--danger', onClick: rotateToken, disabled: busy || !enabled },
           t('token.rotate'),
         ),
         E(
           'button',
-          { type: 'button', className: 'dsh-remote-btn dsh-remote-btn--danger', onClick: disableToken, disabled: busy },
+          { type: 'button', className: 'remote-my-dsh-btn remote-my-dsh-btn--danger', onClick: disableToken, disabled: busy },
           t('token.disable'),
         ),
       ),
@@ -710,18 +710,18 @@ export function RemoteAccessPanel() {
     // --- config form ---------------------------------------------------------
     E(
       'section',
-      { className: 'dsh-remote-section dsh-remote-section--config' },
-      E('h3', { className: 'dsh-remote-section-title' }, t('config.title')),
+      { className: 'remote-my-dsh-section remote-my-dsh-section--config' },
+      E('h3', { className: 'remote-my-dsh-section-title' }, t('config.title')),
       E(
         'form',
-        { className: 'dsh-remote-form', onSubmit: saveConfig },
+        { className: 'remote-my-dsh-form', onSubmit: saveConfig },
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-port' }, t('config.port')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-port' }, t('config.port')),
           E('input', {
-            id: 'dsh-remote-port',
-            className: 'dsh-remote-input',
+            id: 'remote-my-dsh-port',
+            className: 'remote-my-dsh-input',
             type: 'number',
             min: 1,
             max: 65535,
@@ -731,10 +731,10 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-crypto' }, t('config.crypto')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-crypto' }, t('config.crypto')),
           E(CustomSelect, {
-            id: 'dsh-remote-crypto',
+            id: 'remote-my-dsh-crypto',
             label: t('config.crypto'),
             openLabel: t('select.open'),
             closeLabel: t('select.close'),
@@ -749,10 +749,10 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-tls' }, t('config.tls')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-tls' }, t('config.tls')),
           E(CustomSelect, {
-            id: 'dsh-remote-tls',
+            id: 'remote-my-dsh-tls',
             label: t('config.tls'),
             openLabel: t('select.open'),
             closeLabel: t('select.close'),
@@ -768,11 +768,11 @@ export function RemoteAccessPanel() {
         form.tlsMode === 'path'
           ? E(
               'div',
-              { className: 'dsh-remote-form-row' },
-              E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-tls-path' }, t('config.tls.pathHint')),
+              { className: 'remote-my-dsh-form-row' },
+              E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-tls-path' }, t('config.tls.pathHint')),
               E('input', {
-                id: 'dsh-remote-tls-path',
-                className: 'dsh-remote-input',
+                id: 'remote-my-dsh-tls-path',
+                className: 'remote-my-dsh-input',
                 type: 'text',
                 value: form.tlsPath,
                 onChange: setField('tlsPath'),
@@ -782,36 +782,36 @@ export function RemoteAccessPanel() {
           : null,
         E(
           'div',
-          { className: 'dsh-remote-form-row dsh-remote-form-row--session' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-session' }, t('config.session')),
+          { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--session' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-session' }, t('config.session')),
           E(
             'div',
-            { className: 'dsh-remote-form-control' },
+            { className: 'remote-my-dsh-form-control' },
             E('input', {
-              id: 'dsh-remote-session',
-              className: 'dsh-remote-input',
+              id: 'remote-my-dsh-session',
+              className: 'remote-my-dsh-input',
               type: 'text',
               inputMode: 'text',
               value: form.session,
               onChange: setField('session'),
               placeholder: '30m',
-              'aria-describedby': 'dsh-remote-session-hint',
+              'aria-describedby': 'remote-my-dsh-session-hint',
             }),
-            E('div', { id: 'dsh-remote-session-hint', className: 'dsh-remote-field-desc' }, t('config.sessionHint')),
+            E('div', { id: 'remote-my-dsh-session-hint', className: 'remote-my-dsh-field-desc' }, t('config.sessionHint')),
             /^0(?:s|m|h)?$/.test(String(form.session || '').trim())
-              ? E('div', { className: 'dsh-remote-field-warning' }, t('config.sessionZeroHint'))
+              ? E('div', { className: 'remote-my-dsh-field-warning' }, t('config.sessionZeroHint'))
               : null,
           ),
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row dsh-remote-form-row--with-hint' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-refresh' }, t('config.refresh')),
+          { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--with-hint' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-refresh' }, t('config.refresh')),
           E(
             'div',
-            { className: 'dsh-remote-form-control' },
+            { className: 'remote-my-dsh-form-control' },
             E(CustomSelect, {
-              id: 'dsh-remote-refresh',
+              id: 'remote-my-dsh-refresh',
               label: t('config.refresh'),
               openLabel: t('select.open'),
               closeLabel: t('select.close'),
@@ -819,15 +819,15 @@ export function RemoteAccessPanel() {
               onChange: setField('refresh'),
               options: REFRESH_OPTIONS.map((value) => ({ value, label: t(`config.refresh.${value}`) })),
             }),
-            E('div', { className: 'dsh-remote-field-desc' }, t('config.refreshHint')),
+            E('div', { className: 'remote-my-dsh-field-desc' }, t('config.refreshHint')),
           ),
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-padding' }, t('config.padding')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-padding' }, t('config.padding')),
           E(CustomSelect, {
-            id: 'dsh-remote-padding',
+            id: 'remote-my-dsh-padding',
             label: t('config.padding'),
             openLabel: t('select.open'),
             closeLabel: t('select.close'),
@@ -842,13 +842,13 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row dsh-remote-form-row--with-hint' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-mobileadapt' }, t('config.mobileAdapt')),
+          { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--with-hint' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-mobileadapt' }, t('config.mobileAdapt')),
           E(
             'div',
-            { className: 'dsh-remote-form-control' },
+            { className: 'remote-my-dsh-form-control' },
             E(CustomSelect, {
-              id: 'dsh-remote-mobileadapt',
+              id: 'remote-my-dsh-mobileadapt',
               label: t('config.mobileAdapt'),
               openLabel: t('select.open'),
               closeLabel: t('select.close'),
@@ -860,16 +860,16 @@ export function RemoteAccessPanel() {
                 { value: 'on', label: t('config.mobileAdapt.on') },
               ],
             }),
-            E('div', { className: 'dsh-remote-field-desc' }, t('config.mobileAdaptHint')),
+            E('div', { className: 'remote-my-dsh-field-desc' }, t('config.mobileAdaptHint')),
           ),
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-allowips' }, t('config.allowIps')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-allowips' }, t('config.allowIps')),
           E('input', {
-            id: 'dsh-remote-allowips',
-            className: 'dsh-remote-input',
+            id: 'remote-my-dsh-allowips',
+            className: 'remote-my-dsh-input',
             type: 'text',
             value: form.allowIps,
             onChange: setField('allowIps'),
@@ -878,11 +878,11 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-knownproxy' }, t('config.knownProxy')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-knownproxy' }, t('config.knownProxy')),
           E('input', {
-            id: 'dsh-remote-knownproxy',
-            className: 'dsh-remote-input',
+            id: 'remote-my-dsh-knownproxy',
+            className: 'remote-my-dsh-input',
             type: 'text',
             value: form.knownProxy,
             onChange: setField('knownProxy'),
@@ -891,11 +891,11 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-form-row' },
-          E('label', { className: 'dsh-remote-form-label', htmlFor: 'dsh-remote-iterations' }, t('config.iterations')),
+          { className: 'remote-my-dsh-form-row' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-iterations' }, t('config.iterations')),
           E('input', {
-            id: 'dsh-remote-iterations',
-            className: 'dsh-remote-input',
+            id: 'remote-my-dsh-iterations',
+            className: 'remote-my-dsh-input',
             type: 'number',
             min: PBKDF2_ITERATIONS_MIN,
             step: 10000,
@@ -905,10 +905,10 @@ export function RemoteAccessPanel() {
         ),
         E(
           'div',
-          { className: 'dsh-remote-actions' },
+          { className: 'remote-my-dsh-actions' },
           E(
             'button',
-            { type: 'submit', className: 'dsh-remote-btn dsh-remote-btn--primary', disabled: busy || !cfg },
+            { type: 'submit', className: 'remote-my-dsh-btn remote-my-dsh-btn--primary', disabled: busy || !cfg },
             busy ? t('config.saving') : t('config.save'),
           ),
         ),

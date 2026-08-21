@@ -1,4 +1,4 @@
-// DSH remote gateway — login page logic (browser, ES module, control plane).
+// DSH remote-my-dsh — login page logic (browser, ES module, control plane).
 // Plaintext page: it never touches the encrypted data plane. Flow (PLAN §5.1):
 //   GET /remote/login-params -> { salt, challenge, preSessionId, serverPub, cryptoOff, iterations }
 //   k = PBKDF2(token, salt) ; kp = HKDF(k, 'proof')
@@ -57,8 +57,8 @@ import {
 // core's dynamic import resolves to, so noble is inlined exactly once.
 import { pbkdf2 as pbkdf2Engine } from '../protocol/engines/browser-engine.js';
 
-const SESSION_KEY = 'dsh_remote_ks';
-const IDB_NAME = 'dsh-remote';
+const SESSION_KEY = 'remote_my_dsh_ks';
+const IDB_NAME = 'remote-my-dsh';
 const IDB_STORE = 'ks';
 const IDB_KEY = 'persist';
 
@@ -94,7 +94,7 @@ const I18N = {
     errGeneric: '登录失败，请重试。',
   },
   en: {
-    title: 'DSH Remote Gateway · Sign in',
+    title: 'DSH Remote My DSH · Sign in',
     lang: 'en',
     wordmark: 'Remote Access',
     subtitle: 'Enter your access token to connect to the remote workspace',
@@ -305,7 +305,7 @@ function workerPbkdf2(password, salt, iterations) {
     } catch (err) {
       // Worker unavailable (CSP block, platform without Worker): the engine is
       // already inlined in this bundle — just run it on the main thread.
-      console.warn('[dsh-remote] Worker unavailable, PBKDF2 on the main thread:', err);
+      console.warn('[remote-my-dsh] Worker unavailable, PBKDF2 on the main thread:', err);
       resolve(pbkdf2Engine(password, salt, iterations));
       return;
     }
@@ -330,12 +330,12 @@ function workerPbkdf2(password, salt, iterations) {
         settle(msg.out);
       } else {
         // Worker reported an error — fall back to the main-thread engine.
-        console.warn('[dsh-remote] login worker failed, PBKDF2 on the main thread:', msg.error);
+        console.warn('[remote-my-dsh] login worker failed, PBKDF2 on the main thread:', msg.error);
         settle(pbkdf2Engine(password, salt, iterations));
       }
     };
     worker.onerror = (ev) => {
-      console.warn('[dsh-remote] login worker error, PBKDF2 on the main thread:', ev && ev.message);
+      console.warn('[remote-my-dsh] login worker error, PBKDF2 on the main thread:', ev && ev.message);
       settle(pbkdf2Engine(password, salt, iterations));
     };
     worker.postMessage({ id, password, salt, iterations });
@@ -566,12 +566,12 @@ async function doLogin(token, remember) {
           // Device already bound to this session, or the session was rejected —
           // best-effort; the key pair is still persisted so the next restore
           // retries registration through the control layer.
-          console.warn('[dsh-remote] device registration control frame rejected:', regRes.status);
+          console.warn('[remote-my-dsh] device registration control frame rejected:', regRes.status);
         }
       } catch (err) {
         // Best-effort: a failed registration only loses the device-proof path;
         // the Ks record (sessionStorage + idb) still enables resume.
-        console.error('[dsh-remote] device registration control frame failed:', err);
+        console.error('[remote-my-dsh] device registration control frame failed:', err);
       }
     }
   }
@@ -598,7 +598,7 @@ async function doLogin(token, remember) {
   try {
     sessionStorage.setItem(SESSION_KEY, JSON.stringify(record));
   } catch (err) {
-    console.error('[dsh-remote] sessionStorage write failed:', err);
+    console.error('[remote-my-dsh] sessionStorage write failed:', err);
   }
 
   // Remember-this-device: persist the Ks bytes (b64) so a fresh tab can run
@@ -623,7 +623,7 @@ async function doLogin(token, remember) {
     try {
       await idbPut(persisted);
     } catch (err) {
-      console.error('[dsh-remote] failed to persist remembered key:', err);
+      console.error('[remote-my-dsh] failed to persist remembered key:', err);
       throw new LoginError('记住此设备保存失败，请重试', 'storage');
     }
   }

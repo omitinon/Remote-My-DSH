@@ -1,12 +1,12 @@
-/* DSH remote gateway — settings panel stylesheet.
+/* DSH remote-my-dsh — settings panel stylesheet.
  *
  * All colors/spacing come from the official design tokens (src/web/tokens.css,
  * injected into the app as a <style data-plugin> tag by the client module).
  * The panel lives inside the DSH application, so the theme is managed by the
  * app (body[data-ds-dark-theme]): this sheet never flips a theme itself.
- * Class names are prefixed with `dsh-remote-` to avoid clashing with host CSS.
+ * Class names are prefixed with `remote-my-dsh-` to avoid clashing with host CSS.
  */
-.dsh-remote-panel {
+.remote-my-dsh-panel {
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -18,13 +18,13 @@
   box-sizing: border-box;
 }
 
-.dsh-remote-panel *,
-.dsh-remote-panel *::before,
-.dsh-remote-panel *::after {
+.remote-my-dsh-panel *,
+.remote-my-dsh-panel *::before,
+.remote-my-dsh-panel *::after {
   box-sizing: border-box;
 }
 
-.dsh-remote-section {
+.remote-my-dsh-section {
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -35,24 +35,24 @@
   box-shadow: 0 1px 2px rgb(0 0 0 / 4%);
 }
 
-.dsh-remote-section--status {
+.remote-my-dsh-section--status {
   border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, var(--dsw-alias-border-l2));
 }
 
-.dsh-remote-section--access {
+.remote-my-dsh-section--access {
   background: var(--dsw-specific-login-input, var(--dsw-alias-bg-module-platform));
 }
 
-.dsh-remote-section--config {
+.remote-my-dsh-section--config {
   background: var(--dsw-alias-bg-layer-1, transparent);
 }
 
-.dsh-remote-section:last-child {
+.remote-my-dsh-section:last-child {
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   padding-bottom: 18px;
 }
 
-.dsh-remote-section-title {
+.remote-my-dsh-section-title {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
@@ -60,28 +60,28 @@
   color: var(--dsw-alias-label-primary);
 }
 
-.dsh-remote-row {
+.remote-my-dsh-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
 }
 
-.dsh-remote-toggle-copy {
+.remote-my-dsh-toggle-copy {
   display: flex;
   flex-direction: column;
   gap: 4px;
   flex: 1;
 }
 
-.dsh-remote-field-label {
+.remote-my-dsh-field-label {
   font-size: 13px;
   line-height: 22px;
   color: var(--dsw-alias-label-secondary);
   flex: none;
 }
 
-.dsh-remote-field-value {
+.remote-my-dsh-field-value {
   max-width: 70%;
   font-size: 13px;
   line-height: 22px;
@@ -90,30 +90,30 @@
   word-break: break-all;
 }
 
-.dsh-remote-section--status .dsh-remote-row {
+.remote-my-dsh-section--status .remote-my-dsh-row {
   min-height: 30px;
   padding: 5px 0;
   border-bottom: 1px solid var(--dsw-alias-border-l3, var(--dsw-alias-border-l2));
 }
 
-.dsh-remote-section--status .dsh-remote-row:last-of-type {
+.remote-my-dsh-section--status .remote-my-dsh-row:last-of-type {
   border-bottom: none;
 }
 
-.dsh-remote-field-desc {
+.remote-my-dsh-field-desc {
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
 
-.dsh-remote-hint {
+.remote-my-dsh-hint {
   margin: 0;
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-tertiary);
 }
 
-.dsh-remote-remote-locked {
+.remote-my-dsh-locked {
   margin: 0;
   font-size: 13px;
   line-height: 20px;
@@ -121,7 +121,7 @@
   opacity: 0.85;
 }
 
-.dsh-remote-error {
+.remote-my-dsh-error {
   margin: 0;
   font-size: 12px;
   line-height: 18px;
@@ -130,7 +130,7 @@
   word-break: break-word;
 }
 
-.dsh-remote-success {
+.remote-my-dsh-success {
   margin: 0;
   font-size: 12px;
   line-height: 18px;
@@ -138,7 +138,7 @@
   word-break: break-word;
 }
 
-.dsh-remote-info {
+.remote-my-dsh-info {
   margin: 0;
   font-size: 12px;
   line-height: 18px;
@@ -146,7 +146,7 @@
   word-break: break-word;
 }
 
-.dsh-remote-address-list {
+.remote-my-dsh-address-list {
   margin: 0;
   padding: 0;
   list-style: none;
@@ -155,7 +155,7 @@
   gap: 6px;
 }
 
-.dsh-remote-address {
+.remote-my-dsh-address {
   font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
   font-size: 13px;
   line-height: 22px;
@@ -167,14 +167,14 @@
   padding: 6px 12px;
 }
 
-.dsh-remote-qr-row {
+.remote-my-dsh-qr-row {
   display: flex;
   gap: 16px;
   align-items: flex-start;
   padding: 4px 0;
 }
 
-.dsh-remote-qr {
+.remote-my-dsh-qr {
   width: 168px;
   height: 168px;
   flex: none;
@@ -184,7 +184,7 @@
   background: var(--dsw-alias-bg-module-platform);
 }
 
-.dsh-remote-token-col {
+.remote-my-dsh-token-col {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -192,13 +192,13 @@
   min-width: 0;
 }
 
-.dsh-remote-token-box {
+.remote-my-dsh-token-box {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.dsh-remote-token-text {
+.remote-my-dsh-token-text {
   flex: 1;
   min-width: 0;
   font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
@@ -213,13 +213,13 @@
   user-select: all;
 }
 
-.dsh-remote-actions {
+.remote-my-dsh-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.dsh-remote-btn {
+.remote-my-dsh-btn {
   font: inherit;
   font-size: 13px;
   line-height: 20px;
@@ -233,62 +233,62 @@
   transition: background var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
 }
 
-.dsh-remote-btn:hover:not(:disabled) {
+.remote-my-dsh-btn:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.dsh-remote-btn:disabled {
+.remote-my-dsh-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.dsh-remote-btn--primary {
+.remote-my-dsh-btn--primary {
   background: var(--dsw-alias-button-primary-fill);
   border-color: transparent;
   color: var(--dsw-alias-label-primary-foreground);
 }
 
-.dsh-remote-btn--primary:hover:not(:disabled) {
+.remote-my-dsh-btn--primary:hover:not(:disabled) {
   background: var(--dsw-alias-button-primary-hover);
 }
 
-.dsh-remote-btn--danger {
+.remote-my-dsh-btn--danger {
   color: var(--dsw-alias-state-error-primary);
 }
 
-.dsh-remote-btn--danger:hover:not(:disabled) {
+.remote-my-dsh-btn--danger:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-danger);
 }
 
-.dsh-remote-form {
+.remote-my-dsh-form {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
-.dsh-remote-form-row {
+.remote-my-dsh-form-row {
   display: grid;
   grid-template-columns: minmax(132px, 160px) minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 
-.dsh-remote-form-label {
+.remote-my-dsh-form-label {
   padding-top: 7px;
   font-size: 13px;
   line-height: 22px;
   color: var(--dsw-alias-label-secondary);
 }
 
-.dsh-remote-form-control {
+.remote-my-dsh-form-control {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
 }
 
-.dsh-remote-input,
-.dsh-remote-select {
+.remote-my-dsh-input,
+.remote-my-dsh-select {
   font: inherit;
   font-size: 13px;
   line-height: 20px;
@@ -303,24 +303,24 @@
     box-shadow var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
 }
 
-.dsh-remote-input:focus,
-.dsh-remote-select:focus-visible {
+.remote-my-dsh-input:focus,
+.remote-my-dsh-select:focus-visible {
   outline: none;
   border-color: var(--dsw-static-deepseek-500, var(--dsw-alias-brand-primary));
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-brand-primary) 16%, transparent);
 }
 
-.dsh-remote-input::placeholder {
+.remote-my-dsh-input::placeholder {
   color: var(--dsw-alias-label-tertiary);
 }
 
-.dsh-remote-custom-select {
+.remote-my-dsh-custom-select {
   position: relative;
   width: 100%;
   min-width: 0;
 }
 
-.dsh-remote-select {
+.remote-my-dsh-select {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -330,11 +330,11 @@
   appearance: none;
 }
 
-.dsh-remote-select:disabled {
+.remote-my-dsh-select:disabled {
   cursor: not-allowed;
 }
 
-.dsh-remote-select-chevron {
+.remote-my-dsh-select-chevron {
   flex: none;
   font-size: 18px;
   line-height: 14px;
@@ -342,7 +342,7 @@
   transform: translateY(-1px);
 }
 
-.dsh-remote-select-menu {
+.remote-my-dsh-select-menu {
   position: absolute;
   z-index: 20;
   top: calc(100% + 6px);
@@ -359,7 +359,7 @@
   box-shadow: 0 8px 24px rgb(0 0 0 / 16%);
 }
 
-.dsh-remote-select-option {
+.remote-my-dsh-select-option {
   min-height: 34px;
   display: flex;
   align-items: center;
@@ -369,44 +369,44 @@
   cursor: pointer;
 }
 
-.dsh-remote-select-option:hover,
-.dsh-remote-select-option.is-active {
+.remote-my-dsh-select-option:hover,
+.remote-my-dsh-select-option.is-active {
   background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.dsh-remote-select-option.is-selected {
+.remote-my-dsh-select-option.is-selected {
   color: var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary));
   font-weight: 600;
 }
 
-.dsh-remote-select-option[aria-disabled='true'] {
+.remote-my-dsh-select-option[aria-disabled='true'] {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-.dsh-remote-field-warning {
+.remote-my-dsh-field-warning {
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-state-warn-primary);
 }
 
-.dsh-remote-form-row--session,
-.dsh-remote-form-row--with-hint {
+.remote-my-dsh-form-row--session,
+.remote-my-dsh-form-row--with-hint {
   align-items: start;
 }
 
-.dsh-remote-form-row--session .dsh-remote-form-label,
-.dsh-remote-form-row--with-hint .dsh-remote-form-label {
+.remote-my-dsh-form-row--session .remote-my-dsh-form-label,
+.remote-my-dsh-form-row--with-hint .remote-my-dsh-form-label {
   padding-top: 7px;
 }
 
-.dsh-remote-audit-list {
+.remote-my-dsh-audit-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
 }
 
-.dsh-remote-audit {
+.remote-my-dsh-audit {
   margin: 0;
   font-family: var(--ds-font-family-code, 'SF Mono', Consolas, monospace);
   font-size: 12px;
@@ -416,49 +416,49 @@
 }
 
 @media (max-width: 560px) {
-  .dsh-remote-panel {
+  .remote-my-dsh-panel {
     gap: 14px;
   }
 
-  .dsh-remote-section {
+  .remote-my-dsh-section {
     padding: 14px;
     border-radius: 14px;
   }
 
-  .dsh-remote-row,
-  .dsh-remote-qr-row {
+  .remote-my-dsh-row,
+  .remote-my-dsh-qr-row {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .dsh-remote-field-value {
+  .remote-my-dsh-field-value {
     max-width: none;
     text-align: left;
   }
 
-  .dsh-remote-form-row {
+  .remote-my-dsh-form-row {
     grid-template-columns: 1fr;
     gap: 5px;
   }
 
-  .dsh-remote-form-label,
-  .dsh-remote-form-row--session .dsh-remote-form-label,
-  .dsh-remote-form-row--with-hint .dsh-remote-form-label {
+  .remote-my-dsh-form-label,
+  .remote-my-dsh-form-row--session .remote-my-dsh-form-label,
+  .remote-my-dsh-form-row--with-hint .remote-my-dsh-form-label {
     padding-top: 0;
   }
 
-  .dsh-remote-qr {
+  .remote-my-dsh-qr {
     width: min(168px, 100%);
     height: auto;
     align-self: center;
   }
 
-  .dsh-remote-token-box {
+  .remote-my-dsh-token-box {
     align-items: stretch;
     flex-direction: column;
   }
 
-  .dsh-remote-actions .dsh-remote-btn {
+  .remote-my-dsh-actions .remote-my-dsh-btn {
     flex: 1 1 auto;
   }
 }

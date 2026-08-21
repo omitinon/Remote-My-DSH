@@ -1,7 +1,7 @@
 {
-  "name": "@dsh1/dsh-remote-gateway",
+  "name": "remote-my-dsh",
   "version": "0.1.0",
-  "description": "DSH Web UI remote-access gateway: token challenge-response auth + AEAD self-encryption + optional TLS",
+  "description": "remote-my-dsh: DSH Web UI remote-access gateway — token challenge-response auth + AEAD self-encryption + optional TLS",
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
@@ -26,7 +26,7 @@
     }
   },
   "bin": {
-    "dsh-remote": "./lib/cli/bin.js"
+    "remote-my-dsh": "./lib/cli/bin.js"
   },
   "files": [
     "lib"

@@ -1,5 +1,5 @@
 # DSH web profile overlay for an instance that is reachable through the
-# remote gateway. The inner web server stays loopback-only by design, which
+# remote-my-dsh. The inner web server stays loopback-only by design, which
 # makes dsh-host-directory-picker-auto choose the Windows native dialog.
 # A remote browser cannot operate that host-local dialog, so pin the paired
 # in-app browse implementation instead.

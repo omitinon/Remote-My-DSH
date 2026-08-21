@@ -1,4 +1,4 @@
-// DSH remote gateway — Cordis plugin entry (PLAN.md §4.3/§4.6/§7/§8, v8).
+// DSH remote-my-dsh — Cordis plugin entry (PLAN.md §4.3/§4.6/§7/§8, v8).
 //
 // Responsibilities (thin shell since batch B2):
 //   1. seam-probe (startup self-check) — assert the webServer service contract
@@ -9,7 +9,7 @@
 //   3. Runtime assembly: GatewayListener (src/server/listener.ts) owns the
 //      gateway's own node:http/https listener lifecycle incl. hot-reload
 //      rollback; SettingsApi (src/server/settings-api.ts) serves the settings
-//      panel API /api/remote-gateway/* on the inner webServer (§4.6 table).
+//      panel API /api/remote-my-dsh/* on the inner webServer (§4.6 table).
 //   4. Control plane served by the gateway itself (/login + /remote/*):
 //      handleRequest / handleUpgrade plus the /remote/login-params per-IP
 //      quota (paramsPullAllowed); everything else goes through the proxy seam
@@ -17,7 +17,7 @@
 //      read at runtime.
 //   5. Token rotation (unified CLI/API/`once`/auto-timer semantics) and the
 //      optional read-only control endpoint on 127.0.0.1:<controlPort> for the
-//      `dsh-remote status` CLI (token never leaves the process on that path).
+//      `remote-my-dsh status` CLI (token never leaves the process on that path).
 //
 // Verifier-fingerprint watching is provided by SessionManager (30s sweep) — a
 // fingerprint change is audited only, never fatal. Token rotation (CLI / API /
@@ -78,7 +78,7 @@ import {
   type RuntimeState,
 } from './server/settings-api.js';
 
-export const name = '@dsh1/dsh-remote-gateway';
+export const name = 'remote-my-dsh';
 export const inject = ['webServer'];
 
 // m1: light per-IP quota for GET /remote/login-params — an anonymous client
@@ -90,7 +90,7 @@ const PARAMS_QUOTA_WINDOW_MS = 60_000;
 const PARAMS_QUOTA_MAX = 60;
 
 export async function apply(ctx: Context): Promise<void> {
-  const logger = ctx.logger('remote-gateway');
+  const logger = ctx.logger('remote-my-dsh');
   // Fail-loud seam probe: incompatible DSH -> refuse to start (PLAN.md §4.4).
   probeSeam(ctx);
 
@@ -110,7 +110,7 @@ export async function apply(ctx: Context): Promise<void> {
     if (cfg.token === 'auto') cfg.token = core.b64(core.randomBytes(32));
     saveGatewayConfigFile(cfg);
     firstEnable = true;
-    logger.info('remote-gateway: first run — generated access token and created gateway.yml');
+    logger.info('remote-my-dsh: first run — generated access token and created gateway.yml');
   }
 
   // --- runtime components ---------------------------------------------------
@@ -304,7 +304,7 @@ export async function apply(ctx: Context): Promise<void> {
 
   // --- runtime assembly (batch B2 split) ------------------------------------
   // GatewayListener owns the http(s) listener lifecycle (incl. hot-reload
-  // rollback); SettingsApi owns /api/remote-gateway/* plus the shared http
+  // rollback); SettingsApi owns /api/remote-my-dsh/* plus the shared http
   // helpers. Both receive their closures as explicit constructor deps.
 
   const listener = new GatewayListener(
@@ -469,11 +469,11 @@ export async function apply(ctx: Context): Promise<void> {
         // gateway config/token through the inner webServer. GET /state and
         // GET /config stay reachable (read-only); PUT /config and the POST
         // mutation endpoints are refused here before the proxy seam is hit.
-        if (pathname.startsWith('/api/remote-gateway/') && req.method !== 'GET') {
+        if (pathname.startsWith('/api/remote-my-dsh/') && req.method !== 'GET') {
           settingsApi.writeJson(res, 403, { ok: false, error: 'remote-mutations-disabled' });
           return;
         }
-        // Everything else (data plane, /api/remote-gateway/* proxied to the
+        // Everything else (data plane, /api/remote-my-dsh/* proxied to the
         // inner webServer, static reverse proxy, SPA) -> proxy seam.
         const proxyCtx = buildProxyContext(c);
         const decision = decideAuth(req, proxyCtx, pathname);
@@ -568,13 +568,13 @@ export async function apply(ctx: Context): Promise<void> {
     if (c.crypto !== 'off' || c.tls !== 'off' || isLoopbackHost(bound.host)) return;
     if (!c.allowInsecureRemote) {
       throw new Error(
-        `remote-gateway: refusing to run a plaintext (crypto:off) data plane on non-loopback host ` +
+        `remote-my-dsh: refusing to run a plaintext (crypto:off) data plane on non-loopback host ` +
           `"${bound.host}" (${bound.host}:${bound.port}); set crypto: auto/on, bind a loopback host, ` +
           `or explicitly allow it with allowInsecureRemote: true`,
       );
     }
     logger.warn(
-      'remote-gateway: plaintext remote data plane explicitly allowed on %s:%d (allowInsecureRemote=true)',
+      'remote-my-dsh: plaintext remote data plane explicitly allowed on %s:%d (allowInsecureRemote=true)',
       bound.host,
       bound.port,
     );
@@ -614,7 +614,7 @@ export async function apply(ctx: Context): Promise<void> {
         // Immediate apply. The current actual bound address must be checked when
         // allowInsecureRemote changes even though no socket rebuild is needed.
         const bound = listener.currentBound;
-        if (!bound) throw new Error('remote-gateway: enabled gateway has no bound listener');
+        if (!bound) throw new Error('remote-my-dsh: enabled gateway has no bound listener');
         assertCryptoAllowedForHost(next, bound);
         syncManagerOpts(next);
         limiter.setMaxBackoffMs(next.maxBackoffMs);
@@ -757,7 +757,7 @@ export async function apply(ctx: Context): Promise<void> {
   function logAccess(c: GatewayConfig, bound: { host: string; port: number }): void {
     const scheme = c.tls !== 'off' ? 'https' : 'http';
     const hostLabel = bound.host === '::' ? '[::]' : bound.host;
-    logger.info(`remote-gateway listening on ${scheme}://${hostLabel}:${bound.port}`);
+    logger.info(`remote-my-dsh listening on ${scheme}://${hostLabel}:${bound.port}`);
     for (const addr of accessAddresses(c)) logger.info(`  ${addr}`);
     logger.info('Windows 防火墙: 首次监听局域网口会触发系统询问，请放行一次（D11）。');
     // P0 hint: plaintext HTTP is usable on LAN; TLS is optional when the user
@@ -772,7 +772,7 @@ export async function apply(ctx: Context): Promise<void> {
   // --- registration & startup ------------------------------------------------
   const unregisterApi = ctx.webServer.register({
     kind: 'prefix',
-    path: '/api/remote-gateway',
+    path: '/api/remote-my-dsh',
     handler: (req, res) => {
       void settingsApi.handleApi(req, res);
     },
@@ -811,7 +811,7 @@ export async function apply(ctx: Context): Promise<void> {
       saveGatewayConfigFile(fresh);
       await writeVerifier(verifier, fresh.token, iterations);
       state = { cfg: fresh, enabled: true, login: makeLogin(fresh) };
-      logger.info('remote-gateway: enabled with no token — generated a new one');
+      logger.info('remote-my-dsh: enabled with no token — generated a new one');
     } else {
       const rec = await verifier.load();
       if (!rec) {

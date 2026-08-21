@@ -1,5 +1,5 @@
 // @ts-nocheck
-// DSH remote gateway — client data-plane wrapper (browser, v8 dsh.client module).
+// DSH remote-my-dsh — client data-plane wrapper (browser, v8 dsh.client module).
 //
 // Ported from src/web/bootstrap.js (the v7 contract baseline) with the v8
 // changes required by PLAN.md §4.3/§5.2/§4.6:
@@ -51,8 +51,8 @@ export function whenDataPlaneReady() {
 }
 
 // Frame padding (off|4k|16k). The client reads it from an injected
-// window.__DSH_REMOTE__ (gateway/transition era), defaults to off, and the
-// settings panel updates it after reading /api/remote-gateway/state. Padding is
+// window.__REMOTE_MY_DSH__ (gateway/transition era), defaults to off, and the
+// settings panel updates it after reading /api/remote-my-dsh/state. Padding is
 // length-masking only — decode is padding-agnostic, so a temporary mismatch is
 // never a correctness or security boundary violation.
 let currentPadding = 0;
@@ -69,8 +69,8 @@ export function setPadding(p) {
 }
 
 function injectedConfig() {
-  return globalThis.__DSH_REMOTE__ && typeof globalThis.__DSH_REMOTE__ === 'object'
-    ? globalThis.__DSH_REMOTE__
+  return globalThis.__REMOTE_MY_DSH__ && typeof globalThis.__REMOTE_MY_DSH__ === 'object'
+    ? globalThis.__REMOTE_MY_DSH__
     : {};
 }
 
@@ -117,7 +117,7 @@ export function installDataPlaneWrapper() {
   // Re-entrancy guard: this module is the only fetch/WebSocket wrapper today
   // (v8 ships no injected bootstrap script), so a second install means the
   // bundle was re-evaluated — returning here prevents double-wrapping.
-  if (globalThis.__dshRemoteWrapped === true) return;
+  if (globalThis.__remoteMyDshWrapped === true) return;
 
   // Session probe (v8): sessionStorage Ks record = gateway session present.
   // Absent → direct loopback / crypto:off → leave fetch/WebSocket untouched.
@@ -305,7 +305,7 @@ export function installDataPlaneWrapper() {
   // async session restore is running.
   globalThis.fetch = gatedFetch;
   globalThis.WebSocket = gatedWebSocket;
-  globalThis.__dshRemoteWrapped = true;
+  globalThis.__remoteMyDshWrapped = true;
 
   const config = injectedConfig();
   const paddingBytes = normalizePadding(
@@ -318,7 +318,7 @@ export function installDataPlaneWrapper() {
       globalThis.fetch = finalFetch;
       finalWebSocketCtor = wrapWebSocket(state, paddingBytes, OrigWebSocket);
       globalThis.WebSocket = finalWebSocketCtor;
-      globalThis.__dshRemoteLogout = () => logout(origFetch, state);
+      globalThis.__remoteMyDshLogout = () => logout(origFetch, state);
     } else {
       // No gateway session on this origin: pure passthrough (direct loopback).
       finalFetch = origFetch;
@@ -337,7 +337,7 @@ export function installDataPlaneWrapper() {
   // close (code 1006 triggers the DSH app's official exponential-backoff
   // reconnect). They only *report*; they never invent heartbeats or rebuild
   // the session — Ks survives bfcache (REMOTE_SESSION_TOKEN_POLICY_PLAN §3.8 /
-  // §5.2 note 2). Idempotent per install; the outer __dshRemoteWrapped guard
+  // §5.2 note 2). Idempotent per install; the outer __remoteMyDshWrapped guard
   // already makes the whole install one-shot.
   let guardInstalled = false;
   const installResumeGuard = () => {
@@ -381,7 +381,7 @@ export function installDataPlaneWrapper() {
       try {
         return await restoreSession(origFetch);
       } catch (err) {
-        console.error('[dsh-remote] session restore failed:', err);
+        console.error('[remote-my-dsh] session restore failed:', err);
         // A recognized crypto session must never become plaintext because
         // restoration stalled or failed unexpectedly.
         throw err;
@@ -403,7 +403,7 @@ export function installDataPlaneWrapper() {
       bootResolve();
     })
     .catch((err) => {
-      console.error('[dsh-remote] data-plane boot failed:', err);
+      console.error('[remote-my-dsh] data-plane boot failed:', err);
       // Fail closed: keep the gates installed so fetch/WebSocket cannot fall
       // back to native plaintext while the application is redirected. Keep
       // the sessionStorage record: transient network/bootstrap failures must

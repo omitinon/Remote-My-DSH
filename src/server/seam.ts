@@ -10,7 +10,7 @@ export const DSH_VERSION = '0.1.0-rc.6';
 export function probeSeam(ctx: Context): void {
   const fail = (reason: string): never => {
     throw new Error(
-      `remote-gateway: incompatible with DSH ${DSH_VERSION} (seam-probe: ${reason})`,
+      `remote-my-dsh: incompatible with DSH ${DSH_VERSION} (seam-probe: ${reason})`,
     );
   };
   const ws = ctx.webServer;
@@ -28,13 +28,13 @@ export function probeSeam(ctx: Context): void {
   if (typeof ws.host !== 'string') fail('webServer.host missing');
   // The inner web server must stay loopback-only: the gateway is the only
   // network-facing entry, everything else is the fence the proxy rewrites for.
-  // This also guards the settings API (/api/remote-gateway/*, registered on
+  // This also guards the settings API (/api/remote-my-dsh/*, registered on
   // webServer) — the /api trust fence treats a loopback Host as trusted, so a
   // 0.0.0.0-bound inner server would expose the settings API to the LAN.
   // PLAN.md §4.4/§4.6, risk 19.
   if (ws.host !== '127.0.0.1') {
     throw new Error(
-      `remote-gateway: inner webServer is bound to ${ws.host}, not 127.0.0.1; ` +
+      `remote-my-dsh: inner webServer is bound to ${ws.host}, not 127.0.0.1; ` +
         'the gateway must be the only network entry (set the inner host to 127.0.0.1)',
     );
   }

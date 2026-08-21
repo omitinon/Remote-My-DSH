@@ -1,4 +1,4 @@
-// dsh-remote CLI commands (PLAN.md §7). All commands read/write the config and
+// remote-my-dsh CLI commands (PLAN.md §7). All commands read/write the config and
 // verifier files on disk; they never talk to a running gateway process — edits
 // take effect on the next gateway start.
 import os from 'node:os';
@@ -36,16 +36,16 @@ export async function run(command: string, args: string[]): Promise<void> {
 }
 
 export function printUsage(): void {
-  console.log(`dsh-remote — DSH 远程网关 CLI
+  console.log(`remote-my-dsh — DSH 远程网关 CLI
 
 用法:
-  dsh-remote enable              一键启用：生成 token、写入 gateway.yml、生成验证器、打印访问地址与二维码
-  dsh-remote token               查看当前 token
-  dsh-remote token --rotate      轮换 token（新验证器落盘；已保持会话与 2 小时恢复窗口保留，R 刷新凭据与旧 token 登录失效）
-  dsh-remote token --disable     禁用 token（删除验证器与 pepper，关闭网关认证入口）
-  dsh-remote status              运行状态：监听地址、加密模式、会话策略、最近审计
-  dsh-remote ca                  导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装说明
-  dsh-remote help                显示本帮助`);
+  remote-my-dsh enable              一键启用：生成 token、写入 gateway.yml、生成验证器、打印访问地址与二维码
+  remote-my-dsh token               查看当前 token
+  remote-my-dsh token --rotate      轮换 token（新验证器落盘；已保持会话与 2 小时恢复窗口保留，R 刷新凭据与旧 token 登录失效）
+  remote-my-dsh token --disable     禁用 token（删除验证器与 pepper，关闭网关认证入口）
+  remote-my-dsh status              运行状态：监听地址、加密模式、会话策略、最近审计
+  remote-my-dsh ca                  导出自签根证书（tls: auto）：PEM 打印 + 落盘路径 + 安装说明
+  remote-my-dsh help                显示本帮助`);
 }
 
 // --- enable ----------------------------------------------------------------
@@ -97,7 +97,7 @@ async function cmdEnable(): Promise<void> {
     token = cfg.token;
     await saveGatewayConfigFile(cfg);
     console.log('检测到已物化的随机 token，沿用现有令牌（TOKEN 档 100k 迭代）。');
-    console.log('  如需新令牌，请运行 `dsh-remote token --rotate`。');
+    console.log('  如需新令牌，请运行 `remote-my-dsh token --rotate`。');
   }
 
   await generateVerifier(token, iterations);
@@ -113,7 +113,7 @@ async function cmdEnable(): Promise<void> {
   }
   console.log(`  访问令牌:  ${token}`);
   printQr(token);
-  console.log('  令牌仅在首次启用时完整显示；以后可用 `dsh-remote token` 查看');
+  console.log('  令牌仅在首次启用时完整显示；以后可用 `remote-my-dsh token` 查看');
 }
 
 // --- token -----------------------------------------------------------------
@@ -139,13 +139,13 @@ async function cmdToken(args: string[]): Promise<void> {
     await saveGatewayConfigFile(cfg);
     console.log('令牌已禁用 (token: auto, enabled: false)');
     console.log('  验证器与 pepper 文件已删除，网关认证入口已关闭。');
-    console.log('  如需重新启用，请运行 `dsh-remote enable`。');
+    console.log('  如需重新启用，请运行 `remote-my-dsh enable`。');
     return;
   }
 
   if (rotate) {
     if (cfg.token === 'auto') {
-      throw new Error('网关尚未启用（token 为 auto 占位）。请先运行 `dsh-remote enable`');
+      throw new Error('网关尚未启用（token 为 auto 占位）。请先运行 `remote-my-dsh enable`');
     }
     await ensureProfileDir();
     const token = core.b64(core.randomBytes(32));
@@ -161,10 +161,10 @@ async function cmdToken(args: string[]): Promise<void> {
   }
 
   if (cfg.token === 'auto') {
-    throw new Error('网关尚未启用（token 为 auto 占位）。请先运行 `dsh-remote enable`');
+    throw new Error('网关尚未启用（token 为 auto 占位）。请先运行 `remote-my-dsh enable`');
   }
   console.log(`  访问令牌:  ${cfg.token}`);
-  console.log('  登录时输入此令牌（可用 `dsh-remote token --rotate` 轮换）。');
+  console.log('  登录时输入此令牌（可用 `remote-my-dsh token --rotate` 轮换）。');
 }
 
 // --- status ----------------------------------------------------------------
@@ -225,7 +225,7 @@ async function printStatusFromConfig(cfg: GatewayConfig): Promise<void> {
 // --- ca --------------------------------------------------------------------
 
 /**
- * `dsh-remote ca` (PLAN.md §7): export the tls:auto root CA for optional
+ * `remote-my-dsh ca` (PLAN.md §7): export the tls:auto root CA for optional
  * installation on the client. Prints the PEM to stdout and the on-disk path,
  * plus install instructions and the §7 note that once installed TLS becomes a
  * verifiable layer and the user may explicitly drop the self-encryption layer
@@ -262,7 +262,7 @@ async function cmdCa(): Promise<void> {
   console.log('  Windows: 双击证书文件 -> 安装证书 -> 本地计算机 -> 手动选择存储区 -> "受信任的根证书颁发机构"；');
   console.log('           或 Win+R 运行 certmgr.msc 手动导入。');
   console.log('  macOS:   双击证书 -> 钥匙串访问 -> 系统 -> 证书 -> 信任 -> 选择"始终信任"。');
-  console.log('  Linux:   sudo cp <证书文件> /usr/local/share/ca-certificates/dsh-remote-ca.crt');
+  console.log('  Linux:   sudo cp <证书文件> /usr/local/share/ca-certificates/remote-my-dsh-ca.crt');
   console.log('           && sudo update-ca-certificates');
   console.log('');
   console.log('安装后 TLS 成为可验证层（浏览器不再告警）；需要减层时再显式配置 crypto: off。');

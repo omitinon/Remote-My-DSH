@@ -1,4 +1,4 @@
-// DSH remote gateway — protocol core.
+// DSH remote-my-dsh — protocol core.
 // Single source of the wire protocol, shared verbatim by the node gateway
 // (import), the browser bootstrap/login scripts, and the test suite.
 //
@@ -61,19 +61,19 @@ export const DIR_C2S = 0x63; // 'c'
 export const DIR_S2C = 0x73; // 's'
 
 export const INFO = {
-  proof: 'dsh-remote-login-proof', // kp, separates login proof from Ks
-  session: 'dsh-remote-session', // Ks = HKDF(k ‖ ss, info=session, salt=server-salt)
-  c2s: 'dsh-remote-c2s', // Ks_c2s
-  s2c: 'dsh-remote-s2c', // Ks_s2c
-  tab: 'dsh-remote-tab', // Ks_tab = HKDF(Ks, info=tab ‖ tab_nonce ‖ server_random)
-  refresh: 'dsh-remote-refresh', // Ks = HKDF(rid, info='refresh' ‖ server_random)
-  rotate: 'dsh-remote-rotate', // Ks' = HKDF(Ks, salt=server_random) chained, never back to k
-  resumeProof: 'dsh-remote-resume-proof-v1', // Kp_resume = HKDF(Ks, info=resumeProof)
-  deviceProof: 'dsh-remote-device-proof-v1', // Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
-  deviceProofResponse: 'dsh-remote-device-proof-response-v1', // refreshEnvelope response key; separate from the request proof key
-  refreshEnvelope: 'dsh-remote-refresh-envelope-v1', // login refreshEnvelope key; separate from Ks/data-plane keys
-  refreshProof: 'dsh-remote-refresh-proof-v1', // (client-compat only, F2) Kp_refresh = HKDF(rid, info=refreshProof) — the AEAD control-layer refresh was REMOVED from the server; the in-repo client migrated to the device-proof flow (session-state.ts no longer references it), the export survives only for already-shipped browser bundles. Don't revive the control-layer refresh.
-  ridProof: 'dsh-remote-rid-proof-v1', // Kp_rid = HKDF(rid, info=ridProof) (register-device possession proof, 审查修复 F4)
+  proof: 'remote-my-dsh-login-proof', // kp, separates login proof from Ks
+  session: 'remote-my-dsh-session', // Ks = HKDF(k ‖ ss, info=session, salt=server-salt)
+  c2s: 'remote-my-dsh-c2s', // Ks_c2s
+  s2c: 'remote-my-dsh-s2c', // Ks_s2c
+  tab: 'remote-my-dsh-tab', // Ks_tab = HKDF(Ks, info=tab ‖ tab_nonce ‖ server_random)
+  refresh: 'remote-my-dsh-refresh', // Ks = HKDF(rid, info='refresh' ‖ server_random)
+  rotate: 'remote-my-dsh-rotate', // Ks' = HKDF(Ks, salt=server_random) chained, never back to k
+  resumeProof: 'remote-my-dsh-resume-proof-v1', // Kp_resume = HKDF(Ks, info=resumeProof)
+  deviceProof: 'remote-my-dsh-device-proof-v1', // Kp_device = HKDF(ECDH(devicePriv, serverEphemeralPub), info=deviceProof)
+  deviceProofResponse: 'remote-my-dsh-device-proof-response-v1', // refreshEnvelope response key; separate from the request proof key
+  refreshEnvelope: 'remote-my-dsh-refresh-envelope-v1', // login refreshEnvelope key; separate from Ks/data-plane keys
+  refreshProof: 'remote-my-dsh-refresh-proof-v1', // (client-compat only, F2) Kp_refresh = HKDF(rid, info=refreshProof) — the AEAD control-layer refresh was REMOVED from the server; the in-repo client migrated to the device-proof flow (session-state.ts no longer references it), the export survives only for already-shipped browser bundles. Don't revive the control-layer refresh.
+  ridProof: 'remote-my-dsh-rid-proof-v1', // Kp_rid = HKDF(rid, info=ridProof) (register-device possession proof, 审查修复 F4)
 };
 
 const te = new TextEncoder();

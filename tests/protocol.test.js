@@ -317,7 +317,7 @@ test('rotation: never returns to k nor to a plain HKDF of k', async () => {
   assert.ok(!bytesEqual(rotated, k));
   assert.ok(!bytesEqual(rotated, Ks));
   // not equal to HKDF(k, rotate-info, salt=sr) taken directly on k
-  const directK = await hkdf(k, te.encode('dsh-remote-rotate'), sr);
+  const directK = await hkdf(k, te.encode('remote-my-dsh-rotate'), sr);
   assert.ok(!bytesEqual(rotated, directK));
 });
 
@@ -392,7 +392,7 @@ test('deriveSessionKey: different salt -> different Ks for the same k/ss (v6: tw
 
 test('hkdf: length parameter takes effect; salt changes the output', async () => {
   const ikm = randomBytes(KEY_LEN);
-  const info = te.encode('dsh-remote-session');
+  const info = te.encode('remote-my-dsh-session');
   const out = await hkdf(ikm, info, null, 48);
   assert.equal(out.length, 48);
   assert.equal((await hkdf(ikm, info)).length, KEY_LEN);

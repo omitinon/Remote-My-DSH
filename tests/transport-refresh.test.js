@@ -150,7 +150,7 @@ async function loadTransport(idbStore = null, options = {}) {
         return globalThis.crypto.getRandomValues(bytes);
       },
     },
-    __dshRemoteWrapped: false,
+    __remoteMyDshWrapped: false,
   };
   context.globalThis = context;
   context.window = context;
@@ -283,7 +283,7 @@ function makeResumeMock(core, sessionId, ksB64, challenges = new Map()) {
 test('hasGatewaySession reflects the sessionStorage Ks record', async () => {
   const { transport, context } = await loadTransport();
   assert.equal(transport.hasGatewaySession(), false);
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
     v: 2,
     sessionId: 'AAAA',
     ks: 'AAAA',
@@ -293,13 +293,13 @@ test('hasGatewaySession reflects the sessionStorage Ks record', async () => {
   }));
   assert.equal(transport.hasGatewaySession(), true);
   // v1 records qualify too (b64-byte shape).
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({ v: 1, sessionId: 'AAAA', ks: 'AAAA' }));
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({ v: 1, sessionId: 'AAAA', ks: 'AAAA' }));
   assert.equal(transport.hasGatewaySession(), true);
   // A record without a string ks (e.g. a crypto:off R-only record) is not a
   // gateway session.
-  context.sessionStorage.setItem('dsh_remote_ks', JSON.stringify({ v: 2, r: 'AAAA', remember: true }));
+  context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({ v: 2, r: 'AAAA', remember: true }));
   assert.equal(transport.hasGatewaySession(), false);
-  context.sessionStorage.removeItem('dsh_remote_ks');
+  context.sessionStorage.removeItem('remote_my_dsh_ks');
   assert.equal(transport.hasGatewaySession(), false);
 });
 
@@ -331,7 +331,7 @@ test('IDB record with only an R credential (no ks) fails closed without HTTP', a
   await new Promise((resolve) => setTimeout(resolve, 50));
   assert.deepEqual(calls, [], 'R-only records must not issue a legacy refresh request');
   assert.deepEqual(replaced, ['/login']);
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined');
   assert.equal(getStore(), null, 'deprecated R-only record is cleared');
 });
 
@@ -374,7 +374,7 @@ test('C4: resume 401 on a crypto:on v2 record (ks + r, no device fields) refuses
   // closed to /login instead of minting from a bare R.
   assert.ok(!calls.some((u) => u.includes('/remote/refresh')), 'no legacy bare-R refresh for a no-device Ks record');
   assert.deepEqual(replaced, ['/login'], 'boot must route to /login (fail closed, no bare R)');
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport');
   // The Ks part is stripped (R removed) so the dead credential is not replayed.
   assert.equal(getStore(), null, 'the no-device Ks record is cleared');
 });
@@ -382,7 +382,7 @@ test('C4: resume 401 on a crypto:on v2 record (ks + r, no device fields) refuses
 test('corrupt sessionStorage record fails closed without installing wrappers', async () => {
   const { context, transport } = await loadTransport();
   const raw = '{not-json';
-  context.sessionStorage.setItem('dsh_remote_ks', raw);
+  context.sessionStorage.setItem('remote_my_dsh_ks', raw);
   const calls = [];
   context.fetch = async (input) => {
     calls.push(String(input));
@@ -395,9 +395,9 @@ test('corrupt sessionStorage record fails closed without installing wrappers', a
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.deepEqual(calls, [], 'corrupt session must not attempt refresh');
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after corruption');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport after corruption');
   assert.deepEqual(replaced, ['/login'], 'corrupt session must route to login');
-  assert.equal(context.sessionStorage.getItem('dsh_remote_ks'), raw, 'corrupt record remains available for diagnosis');
+  assert.equal(context.sessionStorage.getItem('remote_my_dsh_ks'), raw, 'corrupt record remains available for diagnosis');
 });
 
 test('resume network failure fails closed without refresh and preserves the remembered record', async () => {
@@ -423,7 +423,7 @@ test('resume network failure fails closed without refresh and preserves the reme
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.deepEqual(calls, ['/remote/resume']);
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined');
   assert.deepEqual(replaced, ['/login']);
   assert.deepEqual(getStore(), remembered, 'network failure must not clear remembered record');
 });
@@ -439,7 +439,7 @@ test('IndexedDB ordinary read failure fails closed without refresh or wrapper', 
   await new Promise((resolve) => setTimeout(resolve, 50));
 
   assert.deepEqual(calls, []);
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined');
   assert.deepEqual(replaced, ['/login']);
 });
 
@@ -480,7 +480,7 @@ test('sessionStorage access exception is not corruption: IDB resume still recove
   assert.ok(!calls.some((u) => u.includes('/remote/refresh')), 'no refresh on a successful resume');
   assert.deepEqual(replaced, [], 'a recovered session must not route to /login');
   // A recovered session installs the wrapped transport (finalize sets logout).
-  assert.equal(typeof context.__dshRemoteLogout, 'function', 'data plane must be wrapped after IDB resume');
+  assert.equal(typeof context.__remoteMyDshLogout, 'function', 'data plane must be wrapped after IDB resume');
   assert.ok(challenges.size >= 1, 'a resume challenge must have been issued');
 });
 
@@ -509,7 +509,7 @@ test('crypto:off record (no ks): naked R is cleared and routes to /login without
   // Fail-closed: a rejected refresh leaves the data plane gated, never wrapped
   // into a plaintext passthrough (finalize(state) is what installs the AEAD
   // wrappers + logout hook; it must not have run).
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a rejected refresh');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport after a rejected refresh');
 });
 
 // --- two-phase resume error semantics (REMOTE_PASSIVE_MITM_PLAN §6.3) --------
@@ -552,7 +552,7 @@ test('resume no-challenge (401) fails closed: keeps Ks, no refresh fallback, no 
   const { context, getStore, calls, replaced } = await loadResumeErrorScenario({ ok: false, error: 'no-challenge' });
   assert.equal(calls.length, 1, 'only the resume challenge request is attempted');
   assert.deepEqual(replaced, ['/login'], 'a rejected proof must route to /login (fail closed)');
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a rejected proof');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport after a rejected proof');
   const stored = getStore();
   assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive a no-challenge rejection');
 });
@@ -561,7 +561,7 @@ test('resume bad-proof (401) fails closed: keeps Ks, no refresh fallback, no idb
   const { context, getStore, calls, replaced } = await loadResumeErrorScenario({ ok: false, error: 'bad-proof' });
   assert.equal(calls.length, 1, 'only the resume challenge request is attempted');
   assert.deepEqual(replaced, ['/login'], 'a bad proof must route to /login (fail closed)');
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport after a bad proof');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport after a bad proof');
   const stored = getStore();
   assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive a bad-proof rejection');
 });
@@ -569,7 +569,7 @@ test('resume bad-proof (401) fails closed: keeps Ks, no refresh fallback, no idb
 test('resume 401 with no reason code fails closed: keeps Ks (never assumes the session died)', async () => {
   const { context, getStore, replaced } = await loadResumeErrorScenario({ ok: false });
   assert.deepEqual(replaced, ['/login'], 'an unclassified resume 401 must fail closed to /login');
-  assert.equal(typeof context.__dshRemoteLogout, 'undefined', 'no wrapped transport');
+  assert.equal(typeof context.__remoteMyDshLogout, 'undefined', 'no wrapped transport');
   const stored = getStore();
   assert.ok(stored && typeof stored.ks === 'string', 'remembered Ks must survive an unclassified 401');
 });

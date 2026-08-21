@@ -35,7 +35,7 @@ export interface Session {
   dirKeys: { c2s: Uint8Array; s2c: Uint8Array } | null;
   c2sSeq: SeqState;
   s2cSeq: SeqState;
-  /** dsh_remote_session cookie value; guidance marker in crypto:on, identity in crypto:off. */
+  /** remote_my_dsh_session cookie value; guidance marker in crypto:on, identity in crypto:off. */
   cookieValue: string | null;
   createdAt: number;
   /** Current disconnect grace deadline. Online sessions are protected by connections. */

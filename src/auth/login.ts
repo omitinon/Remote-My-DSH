@@ -5,7 +5,7 @@
 // success: Ks = HKDF(k ‖ ECDH, salt) with a fresh server-random salt, a fresh
 // >=128-bit sessionId (anti fixation), and the response carries the first
 // Ks_s2c confirmation frame (v7). crypto:off mode authenticates the data plane
-// with the dsh_remote_session cookie.
+// with the remote_my_dsh_session cookie.
 import type { IncomingMessage } from 'node:http';
 import * as core from '../protocol/core.js';
 import { DIR_S2C, NONCE_LEN } from '../protocol/core.js';
@@ -25,7 +25,7 @@ const MAX_CONCURRENT_LOGINS = 8;
 const ECDH_PUB_LEN = 65; // P-256 raw uncompressed public key
 const SESSION_SALT_LEN = 16;
 const DEVICE_ID_LEN = 32;
-/** dsh_remote_session cookie persistence (REMOTE_AUTH_REFRESH_PLAN §3.1):
+/** remote_my_dsh_session cookie persistence (REMOTE_AUTH_REFRESH_PLAN §3.1):
  * 2h so a closed-and-reopened browser skips re-login without carrying the
  * data-plane identity past the R TTL. Applied uniformly to login/resume/refresh. */
 const COOKIE_PERSIST_S = 2 * 60 * 60;
@@ -466,7 +466,7 @@ export class LoginHandler {
         serverRandom: core.b64(serverRandom),
         frame: core.b64(frame),
       },
-      // Same dsh_remote_session cookie as a normal login: in crypto:off it
+      // Same remote_my_dsh_session cookie as a normal login: in crypto:off it
       // carries the data-plane identity, in crypto:on it gates static assets —
       // without it the resumed tab's asset requests get 302'd back to /login.
       setCookie: this.cookieHeader(tabCookie, this.cookieSecure(req)),
@@ -959,7 +959,7 @@ export class LoginHandler {
 
   private cookieHeader(value: string, secure: boolean): string {
     const parts = [
-      `dsh_remote_session=${value}`,
+      `remote_my_dsh_session=${value}`,
       `Max-Age=${COOKIE_PERSIST_S}`,
       'HttpOnly',
       'SameSite=Strict',
@@ -984,7 +984,7 @@ function sessionCookie(req: IncomingMessage): string | null {
   if (!raw) return null;
   for (const part of raw.split(';')) {
     const i = part.indexOf('=');
-    if (i > 0 && part.slice(0, i).trim() === 'dsh_remote_session') {
+    if (i > 0 && part.slice(0, i).trim() === 'remote_my_dsh_session') {
       const value = part.slice(i + 1).trim();
       return value || null;
     }

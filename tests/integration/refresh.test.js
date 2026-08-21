@@ -1,4 +1,4 @@
-// DSH remote gateway — real device-proof refresh integration coverage.
+// DSH remote-my-dsh — real device-proof refresh integration coverage.
 // The current contract deliberately has no anonymous `{ r }` refresh path:
 // complete R values stay inside encrypted login/refresh envelopes.
 import { test, describe, before, after } from 'node:test';
@@ -205,7 +205,7 @@ describe('remote refresh device-proof integration', () => {
     assert.equal(missing.status, 400);
     assert.equal(missing.json.error, 'bad-request');
 
-    const state = await httpJson(innerBase, '/api/remote-gateway/state');
+    const state = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(state.status, 200);
     assert.equal(state.json.cryptoEnabled, true);
   });

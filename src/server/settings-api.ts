@@ -1,4 +1,4 @@
-// Settings API (/api/remote-gateway/*, PLAN.md §4.6) — split out of
+// Settings API (/api/remote-my-dsh/*, PLAN.md §4.6) — split out of
 // src/index.ts (batch B2). Serves the DSH web UI settings panel: GET state /
 // GET config / PUT config / enable / token rotate / token disable / logout-all,
 // plus the shared http helpers (writeJson / readBody / serveFile /
@@ -297,33 +297,33 @@ export class SettingsApi {
     void (async () => {
       try {
         const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
-        if (pathname === '/api/remote-gateway/state' && req.method === 'GET') {
+        if (pathname === '/api/remote-my-dsh/state' && req.method === 'GET') {
           this.deps.audit.audit('info', 'config-read', {});
           this.writeJson(res, 200, this.stateData());
           return;
         }
-        if (pathname === '/api/remote-gateway/config' && req.method === 'GET') {
+        if (pathname === '/api/remote-my-dsh/config' && req.method === 'GET') {
           this.deps.audit.audit('info', 'config-read', {});
           this.writeJson(res, 200, { ok: true, config: this.deps.stateRef.read().cfg });
           return;
         }
-        if (pathname === '/api/remote-gateway/config' && req.method === 'PUT') {
+        if (pathname === '/api/remote-my-dsh/config' && req.method === 'PUT') {
           await this.serializeMutation(() => this.handlePutConfig(req, res));
           return;
         }
-        if (pathname === '/api/remote-gateway/enable' && req.method === 'POST') {
+        if (pathname === '/api/remote-my-dsh/enable' && req.method === 'POST') {
           await this.serializeMutation(() => this.handleEnable(req, res));
           return;
         }
-        if (pathname === '/api/remote-gateway/token/rotate' && req.method === 'POST') {
+        if (pathname === '/api/remote-my-dsh/token/rotate' && req.method === 'POST') {
           await this.serializeMutation(() => this.handleTokenRotate(req, res));
           return;
         }
-        if (pathname === '/api/remote-gateway/token/disable' && req.method === 'POST') {
+        if (pathname === '/api/remote-my-dsh/token/disable' && req.method === 'POST') {
           await this.serializeMutation(() => this.handleTokenDisable(req, res));
           return;
         }
-        if (pathname === '/api/remote-gateway/logout-all' && req.method === 'POST') {
+        if (pathname === '/api/remote-my-dsh/logout-all' && req.method === 'POST') {
           this.deps.sessions.killAll('admin-logout');
           this.deps.audit.audit('info', 'logout-all', {});
           this.writeJson(res, 200, { ok: true });

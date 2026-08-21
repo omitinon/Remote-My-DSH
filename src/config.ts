@@ -61,7 +61,7 @@ export interface GatewayConfig {
    * during the testing phase; switch to '12h' before release (plan §6).
    */
   tokenLifetime: string;
-  /** Optional read-only control endpoint on 127.0.0.1 for `dsh-remote status`. */
+  /** Optional read-only control endpoint on 127.0.0.1 for `remote-my-dsh status`. */
   controlPort: number | null;
   /**
    * Explicit downgrade switch (REMOTE_PASSIVE_MITM_PLAN §2.1): when false
@@ -331,7 +331,7 @@ export function parseTokenLifetimeExp(lt: string, now: number): number {
   return now + ms;
 }
 
-// --- gateway.yml file helpers (used by index.ts startup and the dsh-remote CLI) ----
+// --- gateway.yml file helpers (used by index.ts startup and the remote-my-dsh CLI) ----
 
 /** `$DSH_HOME/profiles/web`, defaulting to `~/.dsh/profiles/web`. */
 export function profileDir(): string {

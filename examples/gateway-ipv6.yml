@@ -4,8 +4,8 @@
 #
 # 用法：
 #   1. 复制为 <profile>/gateway.yml（$DSH_HOME/profiles/web，默认 ~/.dsh/profiles/web）
-#   2. `dsh-remote enable` 启用（或 DSH 设置→远程访问面板启用）
-#   3. `dsh-remote ca` 导出自签根证书，按输出指引安装（可选，一次性：
+#   2. `remote-my-dsh enable` 启用（或 DSH 设置→远程访问面板启用）
+#   3. `remote-my-dsh ca` 导出自签根证书，按输出指引安装（可选，一次性：
 #      安装后浏览器无告警；不安装则首次访问点一次「继续访问」即可，
 #      HTTPS 本身就是安全上下文，加密功能完整可用）
 #   4. 在外网用 https://<本机IPv6地址>:<port> 访问
@@ -32,7 +32,7 @@ gateway:
   # 可显式 crypto: off 或改用 tls: <证书路径>。
   crypto: auto
 
-  # token: auto —— 首启自动生成 32B 随机令牌；`dsh-remote token` 可查看/轮换
+  # token: auto —— 首启自动生成 32B 随机令牌；`remote-my-dsh token` 可查看/轮换
   token: auto
 
   # 会话保留策略（Browser 在线，默认）：简洁时长 60s/30m/1h，0 值按 30s 兜底；

@@ -1,4 +1,4 @@
-// DSH remote gateway — security regression tests (B1/M1/M2/M3/M4 + m1).
+// DSH remote-my-dsh — security regression tests (B1/M1/M2/M3/M4 + m1).
 //
 // Runs against the BUILT plugin (../lib/index.js), exactly like
 // tests/integration.test.js: a fake Cordis ctx + a real inner node:http server
@@ -155,7 +155,7 @@ async function startInnerServer() {
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://x').pathname;
     rec.requests.push({ path: req.url ?? '/', host: req.headers.host, method: req.method });
-    if (pathname.startsWith('/api/remote-gateway/')) {
+    if (pathname.startsWith('/api/remote-my-dsh/')) {
       for (const r of routes) {
         if (r.kind === 'prefix' && pathname.startsWith(r.path)) {
           try {
@@ -273,7 +273,7 @@ async function bootEnv({ crypto: cryptoMode = 'on', extra = {} } = {}) {
   const plugin = (await import('../lib/index.js')).default;
   await plugin.apply(ctx);
 
-  const state = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-gateway/state');
+  const state = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-my-dsh/state');
   assert.equal(state.status, 200, 'gateway state reachable on loopback right after apply');
   const gwPort = Number(String(state.json.listeningAddress ?? '').split(':').pop());
   assert.ok(Number.isFinite(gwPort) && gwPort > 0, `gateway listening (${state.json.listeningAddress})`);
@@ -378,7 +378,7 @@ async function sessionFromLogin(lg) {
 /**
  * Two-phase resume helper (REMOTE_PASSIVE_MITM_PLAN §6): phase one requests a
  * one-shot challenge bound to (sessionId, tabNonce); phase two submits an AEAD
- * proof under Kp_resume = HKDF(Ks, info='dsh-remote-resume-proof-v1') binding
+ * proof under Kp_resume = HKDF(Ks, info='remote-my-dsh-resume-proof-v1') binding
  * op/version/sessionId/tabNonce/challenge/serverRandom. Returns both request
  * results plus the raw challenge so tests can forge replay/binding cases.
  *
@@ -742,7 +742,7 @@ describe('H1 crypto:off 精确 /api/rpc 禁止明文代理', () => {
       const validCookie = (await sessionFromLogin(loginResult)).cookieValue;
       const cases = [
         {},
-        { headers: { cookie: 'dsh_remote_session=forged' } },
+        { headers: { cookie: 'remote_my_dsh_session=forged' } },
         { headers: { cookie: validCookie } },
       ];
       for (const method of ['GET', 'POST']) {

@@ -12,7 +12,7 @@
 // directory explicitly.
 //
 // File layout (dir is e.g. <profile>/tls):
-//   root-ca.pem      self-signed root CA   -> exported by `dsh-remote ca`
+//   root-ca.pem      self-signed root CA   -> exported by `remote-my-dsh ca`
 //   server-cert.pem  leaf cert chained with the root CA (what the HTTPS
 //                    listener presents; clients that installed the root CA can
 //                    verify the chain)
@@ -29,7 +29,7 @@ export interface SelfSignedResult {
   rootCaPath: string;
   certPath: string;
   keyPath: string;
-  /** Root CA PEM — installed by the user; printed by `dsh-remote ca`. */
+  /** Root CA PEM — installed by the user; printed by `remote-my-dsh ca`. */
   rootCaPem: string;
   /** Leaf + root chain PEM — what the HTTPS listener presents. */
   certPem: string;
@@ -46,9 +46,9 @@ export interface SanSet {
   dns: string[];
 }
 
-export const ROOT_CN = 'DSH Remote Gateway Root CA';
-export const LEAF_CN = 'DSH Remote Gateway';
-const ORG = 'DSH Remote Gateway';
+export const ROOT_CN = 'DSH Remote My DSH Root CA';
+export const LEAF_CN = 'DSH Remote My DSH';
+const ORG = 'DSH Remote My DSH';
 /** RSA modulus. forge has no pure-JS P-256 generator; RSA 2048 is the audited
  * default and is universally accepted by browsers. */
 const KEY_BITS = 2048;
@@ -131,7 +131,7 @@ export function ensureSelfSigned(dir: string): SelfSignedResult {
 
 /**
  * (Re)generate the root CA + leaf pair and persist the three PEM files.
- * Exposed for `dsh-remote ca` and tests; `dir` is explicit so callers can use
+ * Exposed for `remote-my-dsh ca` and tests; `dir` is explicit so callers can use
  * an arbitrary target directory.
  */
 export function generateSelfSignedTls(dir: string): SelfSignedResult {

@@ -1,5 +1,5 @@
 // @ts-nocheck
-// IndexedDB storage layer for the DSH remote gateway client data-plane wrapper
+// IndexedDB storage layer for the DSH remote-my-dsh client data-plane wrapper
 // (remember-this-device persistent Ks + device-bound refresh credential).
 // Extracted from src/client/transport.ts in the A1 split (拆分方案.md §3 A1) —
 // verbatim move of openIdb / idbGet / idbClear / idbPutRecord / idbRemoveKs,
@@ -19,7 +19,7 @@
 // session-state.ts (restore chain) — dependency direction idb ← session-state,
 // no cycles.
 
-const IDB_NAME = 'dsh-remote';
+const IDB_NAME = 'remote-my-dsh';
 const IDB_STORE = 'ks';
 const IDB_KEY = 'persist';
 

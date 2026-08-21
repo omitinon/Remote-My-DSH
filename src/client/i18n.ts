@@ -1,5 +1,5 @@
 // @ts-nocheck
-// DSH remote gateway — client i18n (bundled dictionaries; zh default fallback,
+// DSH remote-my-dsh — client i18n (bundled dictionaries; zh default fallback,
 // same rule as DSH locales).
 //
 // Extracted from src/client/index.ts (A2 split, 拆分方案.md §3): the zh/en

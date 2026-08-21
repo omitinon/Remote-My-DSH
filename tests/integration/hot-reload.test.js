@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: 热重载 (v8 D23)
+// DSH remote-my-dsh — integration tests: 热重载 (v8 D23)
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
@@ -29,9 +29,9 @@ describe('热重载 (v8 D23)', () => {
   test('PUT config with a new port -> reloaded:true, new port listens, old released', async () => {
     const oldPort = env.gwPort;
     const newPort = await freePort();
-    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+    const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
     assert.equal(g.json.config.port, oldPort);
-    const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+    const put = await httpJson(innerBase, '/api/remote-my-dsh/config', {
       method: 'PUT',
       json: { ...g.json.config, port: newPort },
     });
@@ -40,7 +40,7 @@ describe('热重载 (v8 D23)', () => {
     assert.equal(put.json.reloaded, true);
 
     // state reflects the new listener
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(Number(String(st.json.listeningAddress).split(':').pop()), newPort);
 
     // new port serves the login page
@@ -54,20 +54,20 @@ describe('热重载 (v8 D23)', () => {
   });
 
   test('PUT host only -> reloaded:true, same port moves to the new host', async () => {
-    const g = await httpJson(innerBase, '/api/remote-gateway/config');
+    const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
     const port = g.json.config.port;
-    const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+    const put = await httpJson(innerBase, '/api/remote-my-dsh/config', {
       method: 'PUT',
       json: { ...g.json.config, host: '0.0.0.0' },
     });
     assert.equal(put.status, 200);
     assert.equal(put.json.reloaded, true);
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(st.json.listeningAddress, `0.0.0.0:${port}`);
     assert.equal((await httpRequest(`http://127.0.0.1:${port}`, '/login')).status, 200);
 
-    const back = await httpJson(innerBase, '/api/remote-gateway/config');
-    const restore = await httpJson(innerBase, '/api/remote-gateway/config', {
+    const back = await httpJson(innerBase, '/api/remote-my-dsh/config');
+    const restore = await httpJson(innerBase, '/api/remote-my-dsh/config', {
       method: 'PUT',
       json: { ...back.json.config, host: '127.0.0.1' },
     });
@@ -81,10 +81,10 @@ describe('热重载 (v8 D23)', () => {
     await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve));
     const busyPort = blocker.address().port;
     try {
-      const g = await httpJson(innerBase, '/api/remote-gateway/config');
+      const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
       const oldPort = g.json.config.port;
       assert.equal(oldPort, env.gwPort);
-      const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+      const put = await httpJson(innerBase, '/api/remote-my-dsh/config', {
         method: 'PUT',
         json: { ...g.json.config, port: busyPort },
       });
@@ -93,9 +93,9 @@ describe('热重载 (v8 D23)', () => {
       assert.equal(put.json.reloaded, false);
 
       // config rolled back on disk + runtime
-      const g2 = await httpJson(innerBase, '/api/remote-gateway/config');
+      const g2 = await httpJson(innerBase, '/api/remote-my-dsh/config');
       assert.equal(g2.json.config.port, oldPort);
-      const st = await httpJson(innerBase, '/api/remote-gateway/state');
+      const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
       assert.equal(Number(String(st.json.listeningAddress).split(':').pop()), oldPort);
 
       // the old listener is still serving (no silent degradation)

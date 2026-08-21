@@ -1,5 +1,5 @@
 // @ts-nocheck
-// WebSocket data-plane wrapper for the DSH remote gateway client — DshWebSocket
+// WebSocket data-plane wrapper for the DSH remote-my-dsh client — DshWebSocket
 // (downlink-only encrypted event stream) + the live-socket registry used by the
 // bfcache dead-socket guard. Extracted from src/client/transport.ts in the A1
 // split (拆分方案.md §3 A1) — verbatim move of wrapWebSocket / DshWebSocket /
@@ -105,7 +105,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         this._msgChain = this._msgChain
           .then(() => (this._closed ? undefined : this._handleRawMessage(ev)))
           .catch((err) => {
-            console.error('[dsh-remote] ws frame processing failed:', err);
+            console.error('[remote-my-dsh] ws frame processing failed:', err);
             if (!this._closed) {
               this._failRawSocket('frame processing failed');
             }
@@ -157,7 +157,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
       if (this._wrapped) {
         // Downlink-only carrier: upstream traffic stays on HTTP (host enforces
         // the same rule with close(1008)). Applications never call this.
-        console.warn('[dsh-remote] downstream WebSocket is receive-only; send() ignored');
+        console.warn('[remote-my-dsh] downstream WebSocket is receive-only; send() ignored');
         return;
       }
       this._raw.send(data);
@@ -240,7 +240,7 @@ function wrapWebSocket(state, paddingBytes, OrigWebSocket) {
         state.commitC2s();
         if (!this._closed) this._emit('open', new Event('open'));
       } catch (err) {
-        console.error('[dsh-remote] ws connect frame failed:', err);
+        console.error('[remote-my-dsh] ws connect frame failed:', err);
         if (!this._closed) {
           this._closed = true;
           this._teardown();
@@ -412,7 +412,7 @@ export function checkDeadSockets() {
     try {
       sock._emit('close', new CloseEvent('close', { code: 1006, reason: 'bfcache-freeze', wasClean: false }));
     } catch (err) {
-      console.error('[dsh-remote] bfcache close report failed:', err);
+      console.error('[remote-my-dsh] bfcache close report failed:', err);
     }
     try {
       raw.close();

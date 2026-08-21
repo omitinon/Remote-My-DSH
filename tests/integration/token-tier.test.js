@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: token 档位与毒配置 (M1/M2/M3 回归)
+// DSH remote-my-dsh — integration tests: token 档位与毒配置 (M1/M2/M3 回归)
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
@@ -40,9 +40,9 @@ describe('token 档位与毒配置 (M1/M2/M3 回归)', () => {
     assert.equal(p1.status, 200);
     assert.equal(p1.json.iterations, core.PBKDF2_ITERATIONS_TOKEN, 'TOKEN tier before cycle');
 
-    const dis = await httpJson(innerBase, '/api/remote-gateway/token/disable', { method: 'POST' });
+    const dis = await httpJson(innerBase, '/api/remote-my-dsh/token/disable', { method: 'POST' });
     assert.equal(dis.status, 200);
-    const en = await httpJson(innerBase, '/api/remote-gateway/enable', { method: 'POST' });
+    const en = await httpJson(innerBase, '/api/remote-my-dsh/enable', { method: 'POST' });
     assert.equal(en.status, 200);
     assert.ok(en.json.token && en.json.token !== env.token, 'fresh random token on re-enable');
 
@@ -82,21 +82,21 @@ describe('token 档位与毒配置 (M1/M2/M3 回归)', () => {
       const pBefore = fs.readFileSync(pepperPath);
       assert.ok(pBefore.length > 0, 'pepper file present in a fresh boot');
 
-      const g = await httpJson(cycleInner, '/api/remote-gateway/config');
-      const put = await httpJson(cycleInner, '/api/remote-gateway/config', {
+      const g = await httpJson(cycleInner, '/api/remote-my-dsh/config');
+      const put = await httpJson(cycleInner, '/api/remote-my-dsh/config', {
         method: 'PUT',
         json: { ...g.json.config, enabled: false },
       });
       assert.equal(put.status, 200);
-      const stOff = await httpJson(cycleInner, '/api/remote-gateway/state');
+      const stOff = await httpJson(cycleInner, '/api/remote-my-dsh/state');
       assert.equal(stOff.json.enabled, false);
       assert.equal(stOff.json.listening, false);
 
-      const en = await httpJson(cycleInner, '/api/remote-gateway/enable', { method: 'POST' });
+      const en = await httpJson(cycleInner, '/api/remote-my-dsh/enable', { method: 'POST' });
       assert.equal(en.status, 200);
 
       // Same token retained (no rotation), verifier + pepper byte-identical.
-      const stOn = await httpJson(cycleInner, '/api/remote-gateway/state');
+      const stOn = await httpJson(cycleInner, '/api/remote-my-dsh/state');
       assert.equal(stOn.json.token, token, 'enable retains the materialised token (no rotate)');
       assert.deepEqual(fs.readFileSync(verifierPath), vBefore, 'verifier file unchanged by enable');
       assert.deepEqual(fs.readFileSync(pepperPath), pBefore, 'pepper file unchanged by enable');
@@ -118,8 +118,8 @@ describe('token 档位与毒配置 (M1/M2/M3 回归)', () => {
     // M2 corollary on the settings-panel path: cfg.iterations carries no
     // security meaning in random-token mode, so a low value persists without a
     // 400 — the verifier stays on the TOKEN tier regardless.
-    const g = await httpJson(innerBase, '/api/remote-gateway/config');
-    const put = await httpJson(innerBase, '/api/remote-gateway/config', {
+    const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
+    const put = await httpJson(innerBase, '/api/remote-my-dsh/config', {
       method: 'PUT',
       json: { ...g.json.config, iterations: 1 },
     });
@@ -190,7 +190,7 @@ describe('token 档位与毒配置 (M1/M2/M3 回归)', () => {
       ctx = makeFakeCtx(inner);
       await plugin.apply(ctx); // must not throw on the materialised poison config
 
-      const st = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-gateway/state');
+      const st = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-my-dsh/state');
       assert.equal(st.status, 200);
       assert.equal(st.json.ok, true);
       assert.equal(st.json.enabled, true);

@@ -1,4 +1,4 @@
-// DSH remote gateway — integration tests: tokenLifetime: 'once' — first login rotates the token; session survives
+// DSH remote-my-dsh — integration tests: tokenLifetime: 'once' — first login rotates the token; session survives
 //
 // Split from tests/integration.test.js (A4) — assertions unchanged.
 // Shared fixtures (fake Cordis ctx, inner DSH webServer, login/data-plane
@@ -61,7 +61,7 @@ describe("tokenLifetime: 'once' — first login rotates the token; session survi
     assert.ok(rotatedToken !== bootToken, 'gateway.yml carries a rotated token after login');
     const saltAfter = verifierSalt();
     assert.ok(saltAfter !== saltBefore, 'verifier file salt (hence fingerprint) changed');
-    const st = await httpJson(innerBase, '/api/remote-gateway/state');
+    const st = await httpJson(innerBase, '/api/remote-my-dsh/state');
     assert.equal(st.json.token, rotatedToken, 'runtime config reflects the rotated token');
 
     // The session created by that login survives the rotation — no killAll.

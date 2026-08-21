@@ -84,7 +84,7 @@ test('engine: pbkdf2 output is byte-identical across node & noble (100k)', async
 test('engine: hkdf output is byte-identical across node & noble', async () => {
   const ikm = crypto.getRandomValues(new Uint8Array(32));
   const salt = crypto.getRandomValues(new Uint8Array(16));
-  const info = te.encode('dsh-remote-session');
+  const info = te.encode('remote-my-dsh-session');
   const a = await nodeEngine.hkdf(ikm, info, salt, 48);
   const b = await browserEngine.hkdf(ikm, info, salt, 48);
   assert.deepEqual(a, b);

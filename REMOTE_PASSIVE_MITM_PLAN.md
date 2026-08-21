@@ -115,9 +115,9 @@ Cookie 只能帮助服务端定位 session，不能单独：
 新增用途使用独立 HKDF 信息，建议为：
 
 ```text
-dsh-remote-resume-proof-v1
-dsh-remote-device-proof-v1
-dsh-remote-refresh-proof-v1
+remote-my-dsh-resume-proof-v1
+remote-my-dsh-device-proof-v1
+remote-my-dsh-refresh-proof-v1
 ```
 
 不能直接复用 c2s/s2c 方向密钥，也不能把新 proof 混入正常业务帧、SeqState 或 rotation frame。
@@ -174,7 +174,7 @@ HTTP → 现有加密 carrier → AEAD 控制消息 → refresh/R
 2. 服务端查找设备记录，生成一次性 challenge 和临时 P-256 ECDH 密钥对；
 3. 服务端返回 `deviceId`、challenge、临时公钥和短期过期时间；
 4. 客户端使用设备私钥与服务端临时公钥计算 ECDH shared secret；
-5. 双方使用 HKDF 信息 `dsh-remote-device-proof-v1` 派生 proof key；
+5. 双方使用 HKDF 信息 `remote-my-dsh-device-proof-v1` 派生 proof key；
 6. 客户端用现有 ChaCha20-Poly1305 AEAD 加密证明内容；
 7. 服务端验证 proof、设备公钥、challenge、设备状态和 R 状态；
 8. 验证成功后才创建新 session，并生成新的设备绑定 R；新 R 只放入加密的 `refreshEnvelope` response 密文，不能作为普通 JSON 字段返回。
@@ -232,7 +232,7 @@ refresh registry 必须持久化，复用项目现有文件存储方式，不引
 
 ### 6.2 使用 `Ks` 证明
 
-客户端使用现有 main `Ks`，通过 HKDF 信息 `dsh-remote-resume-proof-v1` 派生 proof key，并用 AEAD 保护：
+客户端使用现有 main `Ks`，通过 HKDF 信息 `remote-my-dsh-resume-proof-v1` 派生 proof key，并用 AEAD 保护：
 
 ```text
 操作类型 resume

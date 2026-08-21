@@ -6,7 +6,7 @@
 // contract surface the seam probe requires (register/registerUpgrade/
 // registerFallback/tapIndex/applyIndexTaps/port/host) plus effect()/
 // logger(), and the inner "DSH webServer" is a real node:http server bound
-// to 127.0.0.1 (registered /api/remote-gateway/* routes are served there,
+// to 127.0.0.1 (registered /api/remote-my-dsh/* routes are served there,
 // everything else answers as a tiny app). The profile lives in a temp
 // `$DSH_HOME` so the first-run token + verifier bootstrap take real paths.
 // All protocol crypto (login proof, AEAD frames, key confirmation) is
@@ -262,7 +262,7 @@ export async function startInnerServer() {
       secFetchSite: req.headers['sec-fetch-site'],
       method: req.method,
     });
-    if (pathname.startsWith('/api/remote-gateway/')) {
+    if (pathname.startsWith('/api/remote-my-dsh/')) {
       for (const r of routes) {
         if (r.kind === 'prefix' && pathname.startsWith(r.path)) {
           try {
@@ -422,7 +422,7 @@ export function makeFakeCtx(inner) {
  * Pre-writes gateway.yml (so the token/verifier first-run bootstrap still runs
  * against real files but on a chosen random port and low-ish iterations),
  * starts the inner server, applies the plugin, and reads back the bound
- * gateway address + auto-generated token from /api/remote-gateway/state.
+ * gateway address + auto-generated token from /api/remote-my-dsh/state.
  */
 export async function bootEnv({ crypto: cryptoMode = 'on', extra = {} } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-gateway-'));
@@ -449,7 +449,7 @@ export async function bootEnv({ crypto: cryptoMode = 'on', extra = {} } = {}) {
   const plugin = (await import('../../lib/index.js')).default;
   await plugin.apply(ctx);
 
-  const state = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-gateway/state');
+  const state = await httpJson(`http://127.0.0.1:${inner.port}`, '/api/remote-my-dsh/state');
   assert.equal(state.status, 200, 'gateway state reachable on loopback right after apply');
   const gwPort = Number(String(state.json.listeningAddress ?? '').split(':').pop());
   assert.ok(Number.isFinite(gwPort) && gwPort > 0, `gateway listening (${state.json.listeningAddress})`);

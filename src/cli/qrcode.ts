@@ -1,4 +1,4 @@
-// QR code printing for the CLI (PLAN.md §7: `dsh-remote enable` prints the
+// QR code printing for the CLI (PLAN.md §7: `remote-my-dsh enable` prints the
 // token as a QR for phone scanning).
 // Uses the `qrcode-terminal` package — a CommonJS module; with esModuleInterop
 // the default import resolves to its module.exports object.

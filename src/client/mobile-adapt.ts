@@ -1,13 +1,13 @@
 // @ts-nocheck
-// DSH remote gateway — mobile adaptation layer (browser).
+// DSH remote-my-dsh — mobile adaptation layer (browser).
 //
 // Phase-1 (REMOTE_MOBILE_ADAPT_PLAN.md §3): remote-only staircase scaling —
 // when installed (enabled=true) the layer detects portrait/narrow viewports,
-// applies `zoom` on <html> plus the `dsh-remote-mobile` class, and restores
+// applies `zoom` on <html> plus the `remote-my-dsh-mobile` class, and restores
 // both on landscape / wide (>= 800 CSS px) / disabled.
 //
 // Phase-2 (§3.1 graceful-injection principles / §4.1): three presentation
-// tweaks on top of the same `html.dsh-remote-mobile` scope:
+// tweaks on top of the same `html.remote-my-dsh-mobile` scope:
 //   1. sidebar overlay — the sidebar floats above a full-width conversation,
 //      closed through the official toggle (CSS + a minimal mask element);
 //   2. settings-nav icon rail — labels collapse to the 16px SVG icons,
@@ -22,13 +22,13 @@
 // SEL is the single point of update for DSH's CSS-module hashes.
 //
 // installMobileAdapt(enabled) is this file's stable contract (index.ts drives
-// it from the remote-gateway config). The <style> tag reuses the data-plugin /
+// it from the remote-my-dsh config). The <style> tag reuses the data-plugin /
 // data-plugin-css pattern of index.ts injectStyles. The document guard keeps
 // vm tests / non-browser requires safe.
 
-const PLUGIN_ID = '@dsh1/dsh-remote-gateway';
-const CSS_TAG_ID = '@dsh1/dsh-remote-gateway/mobile-adapt.css';
-const MOBILE_CLASS = 'dsh-remote-mobile';
+const PLUGIN_ID = 'remote-my-dsh';
+const CSS_TAG_ID = 'remote-my-dsh/mobile-adapt.css';
+const MOBILE_CLASS = 'remote-my-dsh-mobile';
 const DEBOUNCE_MS = 150;
 
 // Phase-2 anchor map (REMOTE_MOBILE_ADAPT_PLAN §3.1 principle 4): every DSH
@@ -48,13 +48,13 @@ const SEL = {
   statsBar: '.FJxK0a_root',
 };
 
-const SIDEBAR_MASK_CLASS = 'dsh-remote-sidebar-mask';
-const STATS_TIP_CLASS = 'dsh-remote-stats-tip';
+const SIDEBAR_MASK_CLASS = 'remote-my-dsh-sidebar-mask';
+const STATS_TIP_CLASS = 'remote-my-dsh-stats-tip';
 
 // Base styles for the remote-mobile scope (phase-1).
 const MOBILE_CSS = `
 /* Remote mobile layout scope (REMOTE_MOBILE_ADAPT_PLAN §3 / §4.1). */
-html.dsh-remote-mobile {
+html.remote-my-dsh-mobile {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
 }
@@ -86,25 +86,25 @@ html.dsh-remote-mobile {
 // never reflows or shifts the conversation. Single point of update — bump here
 // if a DSH upgrade changes the rail constant (same SEL-hash-constant style).
 const SIDEBAR_CSS = `
-html.dsh-remote-mobile ${SEL.sidebarFrame} {
+html.remote-my-dsh-mobile ${SEL.sidebarFrame} {
   position: relative;
   transition: none !important;
 }
-html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) {
+html.remote-my-dsh-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) {
   grid-template-columns: 56px minmax(0, 1fr) 0px !important;
 }
-html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.sidebarCol} {
+html.remote-my-dsh-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.sidebarCol} {
   position: absolute; left: 0; top: 0; bottom: 0;
   width: min(280px, 84vw); z-index: 30;
   box-shadow: 0 0 24px rgba(0, 0, 0, 0.35);
 }
-html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.centerCol} {
+html.remote-my-dsh-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.centerCol} {
   grid-column: 2;
 }
-html.dsh-remote-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.detailsCol} {
+html.remote-my-dsh-mobile ${SEL.sidebarFrame}:not([data-sidebar-collapsed]) ${SEL.detailsCol} {
   grid-column: 3;
 }
-html.dsh-remote-mobile .${SIDEBAR_MASK_CLASS} {
+html.remote-my-dsh-mobile .${SIDEBAR_MASK_CLASS} {
   position: absolute; inset: 0; z-index: 25;
   background: rgba(0, 0, 0, 0.35);
 }
@@ -121,26 +121,26 @@ html.dsh-remote-mobile .${SIDEBAR_MASK_CLASS} {
 // by the same body observer that lazily mounts the dialog), so the CSS
 // tooltip has content to render. The rail stays a narrow icon column.
 const SETTINGS_NAV_CSS = `
-html.dsh-remote-mobile ${SEL.settingsNav} { width: 80px; }
-html.dsh-remote-mobile ${SEL.settingsNavCell} {
+html.remote-my-dsh-mobile ${SEL.settingsNav} { width: 80px; }
+html.remote-my-dsh-mobile ${SEL.settingsNavCell} {
   position: relative;
   display: flex; align-items: center; justify-content: center;
   width: 100%; gap: 0; padding: 0;
 }
-html.dsh-remote-mobile ${SEL.settingsNavCell} ${SEL.settingsNavIcon} {
+html.remote-my-dsh-mobile ${SEL.settingsNavCell} ${SEL.settingsNavIcon} {
   flex: none; margin: 0 auto; font-size: 16px;
 }
-html.dsh-remote-mobile ${SEL.settingsNavCell} ${SEL.settingsNavLabel} {
+html.remote-my-dsh-mobile ${SEL.settingsNavCell} ${SEL.settingsNavLabel} {
   display: none;
 }
-html.dsh-remote-mobile ${SEL.settingsNavCell}:hover,
-html.dsh-remote-mobile ${SEL.settingsNavCell}${SEL.settingsNavActive} {
+html.remote-my-dsh-mobile ${SEL.settingsNavCell}:hover,
+html.remote-my-dsh-mobile ${SEL.settingsNavCell}${SEL.settingsNavActive} {
   border-radius: 8px;
   background: var(--dsw-alias-bg-layer-1, #fff);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
 }
-html.dsh-remote-mobile ${SEL.settingsNavCell}:hover::after,
-html.dsh-remote-mobile ${SEL.settingsNavCell}${SEL.settingsNavActive}::after {
+html.remote-my-dsh-mobile ${SEL.settingsNavCell}:hover::after,
+html.remote-my-dsh-mobile ${SEL.settingsNavCell}${SEL.settingsNavActive}::after {
   content: attr(data-label);
   position: absolute; bottom: calc(100% + 6px); left: 50%;
   transform: translateX(-50%);
@@ -156,16 +156,16 @@ html.dsh-remote-mobile ${SEL.settingsNavCell}${SEL.settingsNavActive}::after {
 // (zoom shrinks the layout box too — html 0.8 × panel 0.8 ≈ 0.64 left a
 // 56%-wide centered blob on a phone), enlarge the layout box so the VISUAL
 // result exactly fills the screen while the content stays dense.
-// --dsh-remote-zoom is the active page zoom tier (set on <html> in apply());
+// --remote-my-dsh-zoom is the active page zoom tier (set on <html> in apply());
 // the panel's own zoom compounds with it, so the layout width must be
 // 100vw / (pageZoom × panelZoom) to visually fill the viewport. Both zoom
 // and the variable come from the same tier, so this stays adaptive on
 // resize / tier changes.
 const SETTINGS_PANEL_CSS = `
-html.dsh-remote-mobile ${SEL.settingsPanel} {
-  width: calc(100vw / (var(--dsh-remote-zoom) * 0.8));
+html.remote-my-dsh-mobile ${SEL.settingsPanel} {
+  width: calc(100vw / (var(--remote-my-dsh-zoom) * 0.8));
   max-width: none;
-  height: calc(100vh / (var(--dsh-remote-zoom) * 0.8));
+  height: calc(100vh / (var(--remote-my-dsh-zoom) * 0.8));
   max-height: none;
   zoom: 0.8;
 }
@@ -176,8 +176,8 @@ html.dsh-remote-mobile ${SEL.settingsPanel} {
 // small floating bubble anchored above the bar. The bar needs `position:
 // relative` for the absolute bubble.
 const STATS_TIP_CSS = `
-html.dsh-remote-mobile ${SEL.statsBar} { position: relative; }
-html.dsh-remote-mobile .${STATS_TIP_CLASS} {
+html.remote-my-dsh-mobile ${SEL.statsBar} { position: relative; }
+html.remote-my-dsh-mobile .${STATS_TIP_CLASS} {
   position: absolute; bottom: calc(100% + 6px); left: 0; right: 0;
   z-index: 50;
   box-sizing: border-box;
@@ -237,11 +237,11 @@ function apply() {
   const root = document.documentElement;
   if (zoom === null || zoom === 1) {
     root.classList.remove(MOBILE_CLASS);
-    root.style.removeProperty('--dsh-remote-zoom');
+    root.style.removeProperty('--remote-my-dsh-zoom');
     if (root.style.zoom) root.style.zoom = '';
   } else {
     root.classList.add(MOBILE_CLASS);
-    root.style.setProperty('--dsh-remote-zoom', String(zoom));
+    root.style.setProperty('--remote-my-dsh-zoom', String(zoom));
     root.style.zoom = String(zoom);
   }
   // Phase-2: mount/unmount the tweaks to follow the mobile scope class.
@@ -273,7 +273,7 @@ function injectMobileCss() {
 function resetState() {
   const root = document.documentElement;
   root.classList.remove(MOBILE_CLASS);
-  root.style.removeProperty('--dsh-remote-zoom');
+  root.style.removeProperty('--remote-my-dsh-zoom');
   if (root.style.zoom) root.style.zoom = '';
 }
 
@@ -336,7 +336,7 @@ function probe(selector) {
 function warnOnce(key, selector) {
   if (phase2Warned.has(key)) return;
   phase2Warned.add(key);
-  console.warn(`[dsh-remote] mobile-adapt: ${key} 未生效（锚点缺失 ${selector}）`);
+  console.warn(`[remote-my-dsh] mobile-adapt: ${key} 未生效（锚点缺失 ${selector}）`);
 }
 
 // Phase-2 CSS blocks are appended to the injected <style> only when their
@@ -354,7 +354,7 @@ function syncCssBlocks() {
     MOBILE_CSS +
     (sidebar ? SIDEBAR_CSS : '') +
     // SETTINGS_NAV_CSS is always included (not gated on the nav anchor): every
-    // selector is scoped by html.dsh-remote-mobile, so it never leaks into the
+    // selector is scoped by html.remote-my-dsh-mobile, so it never leaks into the
     // non-mobile view, and if DSH renames the hash classes the rules simply
     // match nothing (official layout, zero breakage). Gating it on the
     // lazily-rendered dialog delayed the rule until the first open, which made
@@ -363,7 +363,7 @@ function syncCssBlocks() {
     SETTINGS_NAV_CSS +
     // The settings-panel fill rule is always included (not gated on the panel
     // anchor): it only applies inside the mobile scope and depends on the
-    // --dsh-remote-zoom variable already set on <html>. Gating it on the
+    // --remote-my-dsh-zoom variable already set on <html>. Gating it on the
     // lazily-rendered dialog delayed the rule until the first open, which made
     // the dialog flash at its official size before snapping to full-bleed.
     SETTINGS_PANEL_CSS +

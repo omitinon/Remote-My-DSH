@@ -72,6 +72,30 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
     }
   });
 
+  test('special-character token (+/=) completes login-params, PBKDF2/proof, and POST /login', async () => {
+    const token = 'integration+token/with=markers';
+    const specialEnv = await bootEnv({
+      crypto: 'on',
+      extra: { token, iterations: 300_000 },
+    });
+    try {
+      const specialGw = `http://127.0.0.1:${specialEnv.gwPort}`;
+      const params = await httpJson(specialGw, '/remote/login-params');
+      assert.equal(params.status, 200);
+      assert.equal(params.json.iterations, 300_000);
+
+      // login() performs the browser-equivalent PBKDF2, proof-key derivation,
+      // ECDH proof, and real POST /login against this isolated temp profile.
+      const lg = await login(specialGw, token);
+      assert.equal(lg.res.status, 200);
+      assert.equal(lg.res.json.ok, true);
+      assert.equal(lg.res.json.cryptoOff, false);
+      await sessionFromLogin(lg);
+    } finally {
+      await specialEnv.close();
+    }
+  });
+
   test('POST /login returns a verifiable Ks conf frame + HttpOnly cookie', async () => {
     const lg = await login(gw, env.token);
     assert.equal(lg.res.status, 200);

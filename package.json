@@ -58,7 +58,6 @@
     "@noble/hashes": "^2.3.0",
     "js-yaml": "^4.1.0",
     "node-forge": "^1.4.0",
-    "qrcode": "^1.5.4",
     "qrcode-terminal": "^0.12.0"
   },
   "peerDependencies": {

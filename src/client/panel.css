@@ -167,23 +167,6 @@
   padding: 6px 12px;
 }
 
-.remote-my-dsh-qr-row {
-  display: flex;
-  gap: 16px;
-  align-items: flex-start;
-  padding: 4px 0;
-}
-
-.remote-my-dsh-qr {
-  width: 168px;
-  height: 168px;
-  flex: none;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 12px;
-  padding: 8px;
-  background: var(--dsw-alias-bg-module-platform);
-}
-
 .remote-my-dsh-token-col {
   display: flex;
   flex-direction: column;
@@ -391,13 +374,59 @@
 }
 
 .remote-my-dsh-form-row--session,
-.remote-my-dsh-form-row--with-hint {
+.remote-my-dsh-form-row--with-hint,
+.remote-my-dsh-form-row--tls,
+.remote-my-dsh-form-row--tls-ca {
   align-items: start;
 }
 
 .remote-my-dsh-form-row--session .remote-my-dsh-form-label,
-.remote-my-dsh-form-row--with-hint .remote-my-dsh-form-label {
+.remote-my-dsh-form-row--with-hint .remote-my-dsh-form-label,
+.remote-my-dsh-form-row--tls .remote-my-dsh-form-label,
+.remote-my-dsh-form-row--tls-ca .remote-my-dsh-form-label {
   padding-top: 7px;
+}
+
+.remote-my-dsh-tls-import {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px dashed var(--dsw-alias-border-l2);
+  border-radius: 10px;
+}
+
+.remote-my-dsh-tls-import-separator {
+  font-size: 12px;
+  color: var(--dsw-alias-label-tertiary);
+  text-align: center;
+}
+
+.remote-my-dsh-tls-file-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.remote-my-dsh-file-label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.remote-my-dsh-file-label input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  font-size: 12px;
+  color: var(--dsw-alias-label-primary);
+}
+
+.remote-my-dsh-tls-meta {
+  word-break: break-word;
 }
 
 .remote-my-dsh-audit-list {
@@ -425,8 +454,7 @@
     border-radius: 14px;
   }
 
-  .remote-my-dsh-row,
-  .remote-my-dsh-qr-row {
+  .remote-my-dsh-row {
     align-items: stretch;
     flex-direction: column;
   }
@@ -447,10 +475,8 @@
     padding-top: 0;
   }
 
-  .remote-my-dsh-qr {
-    width: min(168px, 100%);
-    height: auto;
-    align-self: center;
+  .remote-my-dsh-tls-file-pair {
+    grid-template-columns: 1fr;
   }
 
   .remote-my-dsh-token-box {

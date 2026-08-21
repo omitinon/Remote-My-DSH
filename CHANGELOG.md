@@ -2,6 +2,36 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：二维码入口暂时禁用（2026-08-22）｜⏳ 未同步
+
+#### Changed
+
+- **`src/client/panel.ts` / `src/client/panel.css` / `src/client/i18n.ts`**：移除设置页二维码生成、展示和相关布局，仅保留访问地址、令牌复制；二维码登录改为中英文“将要实现”提示。
+- **`src/web/login.html` / `src/web/login.js` / `src/web/style.css`**：移除登录页扫码按钮、摄像头扫描状态机、BarcodeDetector/jsQR fallback 及 URL 令牌预填；保留手动输入令牌登录，并显示二维码功能待实现提示。
+- **`package.json` / `package-lock.json`**：删除设置页不再使用的 `qrcode` 依赖，保留 CLI 使用的 `qrcode-terminal`。
+- **`tests/login-page.test.js`**：删除扫码实现断言，新增二维码入口不存在与待实现文案回归。
+
+（来源：用户要求禁用当前设置页与登录页二维码功能，并将其标记为将要实现。）
+
+### 本批次：TLS 证书引导、登录页扫码与令牌兼容修复（2026-08-21）｜⏳ 未同步
+
+#### Changed
+
+- **`src/server/tls.ts` / `src/server/settings-api.ts`**：新增受控自签 Root CA 下载接口；新增证书 bundle 或 cert/key PEM 导入接口，校验证书用途、有效期和密钥匹配后以 0600、临时文件 + 备份交换保存到 profile 专用 TLS 目录，支持 Windows 重复替换、RSA/EC 公钥匹配和非 leaf-first bundle，并通过强制 listener 热重载事务处理失败回滚；不返回私钥、不提供任意路径下载，导入请求拒绝未知字段。
+- **`src/client/panel.ts` / `src/client/i18n.ts` / `src/client/panel.css`**：远程访问设置页增加自签 CA 导出、自有证书上传和服务器路径两种配置入口，展示非敏感证书 metadata，并补充中英文安全提示与窄屏样式。
+- **`src/web/login.html` / `src/web/login.js` / `src/web/style.css`**：登录页品牌改为 `Remote My DSH`；“记住此设备”说明改为令牌轮换周期内可直接登录；删除 notice 中的后果括号；增加本地摄像头二维码扫描，支持原有纯令牌二维码及当前同源 URL，加入参数请求去重、扫描取消保护和可选本地 Canvas/jsQR fallback，扫码后自动提交登录。
+- **令牌兼容修复**：登录提交继续逐字节保留用户输入，不执行 `trim()`；二维码 URL 参数采用手动提取和 `decodeURIComponent`，避免 Base64 令牌中的 `+` 被解析为空格。因此 `93vlRrKP+C+BWB8qpD+04E7LjMf3bB85bFxQqyoBRuw=` 会按原始内容进入 PBKDF2/proof 链路。
+- **`tests/login-page.test.js`**：新增品牌、安全文案、摄像头生命周期、扫码来源限制和 Base64 令牌字符保留回归。
+
+#### Verification
+
+- `npm test`：**294/295**（19 suites，1 skipped，0 failed）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过。
+
+（来源：用户要求改善自签 CA/自有证书引导、登录页品牌与扫码体验，以及反馈复制含 `+`、`/`、`=` 的访问令牌后显示错误。）
+
 ### 本批次：修复记住此设备的注册响应判定（2026-08-21）｜⏳ 未同步
 
 #### Changed

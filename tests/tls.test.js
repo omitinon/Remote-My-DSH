@@ -21,6 +21,7 @@ import {
   ensureSelfSigned,
   LEAF_CN,
 } from '../src/server/selfsigned.ts';
+import { validateTlsImport, writeCustomTlsFiles } from '../lib/server/tls.js';
 
 const DAY_MS = 24 * 3600 * 1000;
 
@@ -114,6 +115,21 @@ test('ensureSelfSigned: cached pair is reused until it drifts', () => {
   assert.equal(second.rootCaPath, first.rootCaPath);
   assert.equal(second.rootCaPem, first.rootCaPem);
   assert.equal(second.keyPem, first.keyPem);
+});
+
+test('validateTlsImport: matches the private key with the leaf and emits leaf-first chain', () => {
+  const imported = validateTlsImport(pair.certPem, pair.keyPem);
+  assert.match(imported.certPem, /^-----BEGIN CERTIFICATE-----/);
+  assert.equal(imported.metadata.subject, LEAF_CN);
+  assert.equal(imported.metadata.issuer, 'DSH Remote My DSH Root CA');
+});
+
+test('writeCustomTlsFiles: replacing an existing pair leaves both new files', () => {
+  const dir = path.join(tmpDir, 'custom-import');
+  writeCustomTlsFiles(dir, 'old-cert', 'old-key');
+  writeCustomTlsFiles(dir, pair.certPem, pair.keyPem);
+  assert.equal(fs.readFileSync(path.join(dir, 'custom-cert.pem'), 'utf8'), pair.certPem);
+  assert.equal(fs.readFileSync(path.join(dir, 'custom-key.pem'), 'utf8'), pair.keyPem);
 });
 
 // ---------------------------------------------------------------------------

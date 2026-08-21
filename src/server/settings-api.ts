@@ -25,6 +25,7 @@ import type { SessionManager } from '../session/manager.js';
 import type { Audit } from '../auth/audit.js';
 import type { LoginHandler } from '../auth/login.js';
 import { readReqBody, secureResponseHeaders } from './proxy-util.js';
+import { ensureSelfSigned, tlsDir, validateTlsImport, writeCustomTlsFiles } from './tls.js';
 
 const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
 
@@ -87,7 +88,7 @@ export interface SettingsApiDeps {
   /** Persist gateway.yml. */
   saveGatewayConfigFile: (c: GatewayConfig) => void;
   /** Full config apply (persist + listener hot reload + session policy sync). */
-  applyConfig: (next: GatewayConfig) => Promise<{ reloaded: boolean }>;
+  applyConfig: (next: GatewayConfig, forceReload?: boolean) => Promise<{ reloaded: boolean }>;
   /** Rebuild a LoginHandler for a config (state writes). */
   makeLogin: (c: GatewayConfig) => LoginHandler;
   /** Stop the gateway listener (token-disable path). */
@@ -297,6 +298,29 @@ export class SettingsApi {
     void (async () => {
       try {
         const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
+        if (pathname === '/api/remote-my-dsh/tls/ca' && req.method === 'GET') {
+          const cfg = this.deps.stateRef.read().cfg;
+          if (cfg.tls !== 'auto') { this.writeJson(res, 409, { ok: false, error: 'CA download requires tls:auto' }); return; }
+          const rootPath = path.join(tlsDir(), 'root-ca.pem');
+          let ca: string;
+          if (fs.existsSync(rootPath)) {
+            ca = fs.readFileSync(rootPath, 'utf8');
+          } else {
+            // Do not silently create a CA which differs from the pair currently
+            // served by the listener. ensureSelfSigned() reports renewal; when
+            // it had to generate material, applyConfig reloads the listener.
+            const generated = ensureSelfSigned(tlsDir());
+            if (generated.renewed) await this.deps.applyConfig(cfg, true);
+            ca = fs.readFileSync(rootPath, 'utf8');
+          }
+          res.writeHead(200, secureResponseHeaders({ 'content-type': 'application/x-pem-file', 'content-disposition': 'attachment; filename="remote-my-dsh-root-ca.pem"', 'cache-control': 'no-store' }));
+          res.end(ca);
+          return;
+        }
+        if (pathname === '/api/remote-my-dsh/tls/import' && req.method === 'POST') {
+          await this.serializeMutation(() => this.handleTlsImport(req, res));
+          return;
+        }
         if (pathname === '/api/remote-my-dsh/state' && req.method === 'GET') {
           this.deps.audit.audit('info', 'config-read', {});
           this.writeJson(res, 200, this.stateData());
@@ -335,6 +359,38 @@ export class SettingsApi {
         this.writeJson(res, 500, { ok: false, error: (err as Error).message });
       }
     })();
+  }
+
+  private async handleTlsImport(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const prev = this.deps.stateRef.read();
+    let parsed: { certPem?: unknown; keyPem?: unknown; bundlePem?: unknown };
+    try {
+      parsed = JSON.parse(await this.readBody(req, 256 * 1024)) as typeof parsed;
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('certificate import body must be an object');
+      const keys = Object.keys(parsed);
+      if (keys.some((key) => key !== 'certPem' && key !== 'keyPem' && key !== 'bundlePem')) {
+        throw new Error('certificate import body contains unknown fields');
+      }
+    }
+    catch (err) { this.writeJson(res, 400, { ok: false, error: (err as Error).message }); return; }
+    let imported;
+    try { imported = validateTlsImport(parsed.certPem, parsed.keyPem, parsed.bundlePem); }
+    catch (err) { this.writeJson(res, 400, { ok: false, error: (err as Error).message }); return; }
+    const dir = tlsDir();
+    const certPath = path.join(dir, 'custom-cert.pem'), keyPath = path.join(dir, 'custom-key.pem');
+    const old = new Map<string, Buffer | null>();
+    for (const p of [certPath, keyPath]) { try { old.set(p, fs.existsSync(p) ? fs.readFileSync(p) : null); } catch { old.set(p, null); } }
+    try {
+      writeCustomTlsFiles(dir, imported.certPem, imported.keyPem);
+      const next = { ...prev.cfg, tls: dir, enabled: prev.cfg.enabled };
+      const result = await this.deps.applyConfig(next);
+      this.deps.audit.audit('info', 'config-write', { reason: 'tls-import', subject: imported.metadata.subject, validTo: imported.metadata.validTo });
+      this.writeJson(res, 200, { ok: true, reloaded: result.reloaded, metadata: imported.metadata });
+    } catch (err) {
+      for (const p of [certPath, keyPath]) { const data = old.get(p); try { if (data === null) fs.rmSync(p, { force: true }); else if (data) fs.writeFileSync(p, data, { mode: 0o600 }); } catch { /* best effort */ } }
+      try { await this.deps.applyConfig(prev.cfg); } catch { /* best effort */ }
+      this.writeJson(res, 409, { ok: false, error: (err as Error).message });
+    }
   }
 
   private async handlePutConfig(req: IncomingMessage, res: ServerResponse): Promise<void> {

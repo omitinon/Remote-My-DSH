@@ -65,14 +65,15 @@ const IDB_KEY = 'persist';
 // --- i18n (zh/en, zh fallback; DSH locale rule, PLAN §5.4) -------------------
 const I18N = {
   zh: {
-    title: 'DSH 远程网关 · 登录',
+    title: 'Remote My DSH · 登录',
     lang: 'zh-CN',
-    wordmark: '远程访问',
+    wordmark: 'Remote My DSH',
     subtitle: '输入访问令牌以连接远程工作区',
     tokenLabel: '访问令牌',
     tokenPlaceholder: '粘贴访问令牌',
     rememberLabel: '记住此设备',
-    rememberHint: '（浏览器重开仍可恢复会话；持久化密钥存于本机浏览器存储）',
+    rememberHint: '令牌轮换周期内可以直接登录',
+    qrPlanned: '二维码登录功能将要实现；当前请手动输入访问令牌。',
     submit: '登录',
     submitting: '登录中…',
     connecting: '连接中…',
@@ -80,8 +81,7 @@ const I18N = {
     waitSec: (n) => `请等待 ${n} 秒`,
     notice:
       '请核对地址：确认浏览器地址栏中的主机名与端口与本网关的访问地址一致。' +
-      '登录页与登录过程为明文，页面可被在途攻击者替换（后果仅限骗取本次输入的令牌）；数据面传输采用端到端加密。' +
-      '如需抵御页面级篡改，请启用 TLS。',
+      '数据面传输采用端到端加密；如需抵御页面级篡改，请启用 TLS。',
     errParamsIncomplete: '参数不完整',
     errLoadParams: '无法获取登录参数。请确认已连接到网关地址，然后点「重试」。',
     errTokenRequired: '请输入访问令牌。',
@@ -94,14 +94,15 @@ const I18N = {
     errGeneric: '登录失败，请重试。',
   },
   en: {
-    title: 'DSH Remote My DSH · Sign in',
+    title: 'Remote My DSH · Sign in',
     lang: 'en',
-    wordmark: 'Remote Access',
+    wordmark: 'Remote My DSH',
     subtitle: 'Enter your access token to connect to the remote workspace',
     tokenLabel: 'Access token',
     tokenPlaceholder: 'Paste your access token',
     rememberLabel: 'Remember this device',
-    rememberHint: '(session restorable after a browser restart; a persistent key is stored in this browser)',
+    rememberHint: 'Sign in directly during the token rotation period',
+    qrPlanned: 'QR-code sign-in is planned; for now, enter the access token manually.',
     submit: 'Sign in',
     submitting: 'Signing in…',
     connecting: 'Connecting…',
@@ -109,9 +110,7 @@ const I18N = {
     waitSec: (n) => `Wait ${n}s`,
     notice:
       'Verify the address: confirm the hostname and port in your address bar match this gateway\'s access address. ' +
-      'This page and the sign-in exchange travel in plaintext; an on-path attacker could replace the page ' +
-      '(limited to tricking you out of the token you type now). The data plane is end-to-end encrypted. ' +
-      'Enable TLS to resist page-level tampering.',
+      'The data plane is end-to-end encrypted. Enable TLS to resist page-level tampering.',
     errParamsIncomplete: 'Incomplete parameters',
     errLoadParams: 'Could not fetch login parameters. Make sure you are connected to the gateway address, then click "Retry".',
     errTokenRequired: 'Please enter your access token.',
@@ -172,9 +171,9 @@ const tokenInput = document.getElementById('token');
 const rememberInput = document.getElementById('remember');
 const submitBtn = document.getElementById('submit');
 const errorEl = document.getElementById('error');
-
 let params = null;
 let loadFailed = false;
+let loadParamsInFlight = null;
 let countdownTimer = null;
 
 // --- IndexedDB (remember-this-device persistent Ks) -------------------------
@@ -271,30 +270,37 @@ function countdown(ms) {
 }
 
 // --- challenge loading ------------------------------------------------------
-async function loadParams() {
+function loadParams() {
+  if (loadParamsInFlight) return loadParamsInFlight;
   clearError();
   setButtonLabel(t.connecting, true);
   loadFailed = false;
-  try {
-    const res = await fetch('/remote/login-params', { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    params = await res.json();
-    if (
-      !params ||
-      typeof params.salt !== 'string' ||
-      typeof params.challenge !== 'string' ||
-      typeof params.preSessionId !== 'string'
-    ) {
-      throw new Error(t.errParamsIncomplete);
+  loadParamsInFlight = (async () => {
+    try {
+      const res = await fetch('/remote/login-params', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const nextParams = await res.json();
+      if (
+        !nextParams ||
+        typeof nextParams.salt !== 'string' ||
+        typeof nextParams.challenge !== 'string' ||
+        typeof nextParams.preSessionId !== 'string'
+      ) {
+        throw new Error(t.errParamsIncomplete);
+      }
+      params = nextParams;
+      setButtonLabel(t.submit, false);
+      tokenInput.focus();
+    } catch (err) {
+      params = null;
+      loadFailed = true;
+      showError(t.errLoadParams);
+      setButtonLabel(t.retry, false);
+    } finally {
+      loadParamsInFlight = null;
     }
-    setButtonLabel(t.submit, false);
-    tokenInput.focus();
-  } catch (err) {
-    params = null;
-    loadFailed = true;
-    showError(t.errLoadParams);
-    setButtonLabel(t.retry, false);
-  }
+  })();
+  return loadParamsInFlight;
 }
 
 // --- PBKDF2 via a one-shot Web Worker (Wave 2) -------------------------------
@@ -662,8 +668,10 @@ form.addEventListener('submit', async (ev) => {
   }
   if (submitBtn.disabled) return;
 
+  // Preserve the token exactly as entered. Leading/trailing spaces may be
+  // meaningful for configured passphrases, so never trim before PBKDF2.
   const token = tokenInput.value;
-  if (!token) {
+  if (token.length === 0) {
     showError(t.errTokenRequired);
     tokenInput.focus();
     return;

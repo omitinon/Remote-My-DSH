@@ -15,7 +15,6 @@
 // batch does not touch TS strictness or add type annotations (拆分方案.md §7).
 import { jsx as h, jsxs as hs } from 'react/jsx-runtime';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import QRCode from 'qrcode';
 import { useI18n } from './i18n.js';
 import { setPadding, hasGatewaySession } from './transport.js';
 
@@ -28,6 +27,8 @@ const API_CONFIG = '/api/remote-my-dsh/config';
 const API_ENABLE = '/api/remote-my-dsh/enable';
 const API_TOKEN_ROTATE = '/api/remote-my-dsh/token/rotate';
 const API_TOKEN_DISABLE = '/api/remote-my-dsh/token/disable';
+const API_TLS_CA = '/api/remote-my-dsh/tls/ca';
+const API_TLS_IMPORT = '/api/remote-my-dsh/tls/import';
 
 // Front-end mirror of the server's refresh-credential TTL enumeration
 // (REMOTE_AUTH_REFRESH_PLAN §3.2). 'once' and 'permanent' both mean exp=0 —
@@ -60,6 +61,11 @@ function putJson(url, body) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(body),
   });
+}
+
+async function readSelectedFile(file) {
+  if (!file) return '';
+  return file.text();
 }
 
 function splitList(value) {
@@ -320,9 +326,12 @@ export function RemoteAccessPanel() {
   const [loadError, setLoadError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null); // {kind:'ok'|'error'|'info', text}
-  const [qrToken, setQrToken] = useState(null);
-  const [qrDataUrl, setQrDataUrl] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [tlsImportMeta, setTlsImportMeta] = useState(null);
+  const [tlsImportBusy, setTlsImportBusy] = useState(false);
+  const tlsCertRef = useRef(null);
+  const tlsKeyRef = useRef(null);
+  const tlsBundleRef = useRef(null);
 
   const syncConfig = useCallback((config) => {
     setCfg(config);
@@ -342,10 +351,8 @@ export function RemoteAccessPanel() {
     const sOk = s.ok && s.data;
     const cOk = c.ok && c.data && c.data.config;
     if (sOk) setRun(s.data);
-    if (cOk) {
-      syncConfig(c.data.config);
-      if (sOk) setQrToken(s.data.qrcodeData || s.data.token || null);
-    }
+    if (cOk) syncConfig(c.data.config);
+
     return { state: s, config: c, stateOk: sOk, configOk: cOk };
   }, [syncConfig]);
 
@@ -374,25 +381,6 @@ export function RemoteAccessPanel() {
       cancelled = true;
     };
   }, [loadPanelData, t]);
-
-  // --- QR code rendering ----------------------------------------------------
-  useEffect(() => {
-    if (!qrToken) {
-      setQrDataUrl(null);
-      return;
-    }
-    let cancelled = false;
-    QRCode.toDataURL(qrToken, { margin: 1, width: 168, errorCorrectionLevel: 'M' })
-      .then((url) => {
-        if (!cancelled) setQrDataUrl(url);
-      })
-      .catch(() => {
-        if (!cancelled) setQrDataUrl(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [qrToken]);
 
   const setField = (key) => (e) => {
     const value = e && e.target && e.target.value !== undefined ? e.target.value : '';
@@ -545,6 +533,81 @@ export function RemoteAccessPanel() {
     }
   };
 
+  // --- TLS certificate helpers ----------------------------------------------
+  const downloadTlsCa = async () => {
+    if (busy || tlsImportBusy) return;
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await fetch(API_TLS_CA);
+      if (!res.ok) {
+        let data = null;
+        try { data = await res.json(); } catch { /* non-JSON body */ }
+        throw new Error((data && data.error) || `${t('tls.caFailed')} (${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = 'remote-my-dsh-ca.pem';
+      anchor.click();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+      setNotice({ kind: 'ok', text: t('tls.caDone') });
+    } catch (err) {
+      setNotice({ kind: 'error', text: (err && err.message) || String(err) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const importTlsCertificate = async () => {
+    if (busy || tlsImportBusy) return;
+    const bundle = tlsBundleRef.current?.files?.[0];
+    const cert = tlsCertRef.current?.files?.[0];
+    const key = tlsKeyRef.current?.files?.[0];
+    if (!bundle && (!cert || !key)) {
+      setNotice({ kind: 'error', text: t('tls.importRequired') });
+      return;
+    }
+    setTlsImportBusy(true);
+    setNotice(null);
+    setTlsImportMeta(null);
+    try {
+      const body = bundle
+        ? { bundlePem: await readSelectedFile(bundle) }
+        : { certPem: await readSelectedFile(cert), keyPem: await readSelectedFile(key) };
+      const res = await fetchJson(API_TLS_IMPORT, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const error = res.data && res.data.error;
+        const suffix = res.status === 409 ? t('tls.importBusy') : (error || t('tls.importFailed'));
+        setNotice({ kind: 'error', text: suffix });
+        return;
+      }
+      // Only retain non-sensitive server metadata; never retain PEM or key text.
+      const metadata = res.data && (res.data.metadata || res.data);
+      if (metadata && typeof metadata === 'object') {
+        const safe = {};
+        for (const keyName of ['subject', 'issuer', 'validTo', 'expiresAt', 'reloaded', 'needsRestart']) {
+          if (metadata[keyName] !== undefined) safe[keyName] = metadata[keyName];
+        }
+        setTlsImportMeta(safe);
+      }
+      setNotice({ kind: 'ok', text: t('tls.importDone') });
+      await refresh();
+    } catch (err) {
+      setNotice({ kind: 'error', text: `${t('tls.importFailed')}: ${(err && err.message) || String(err)}` });
+    } finally {
+      setTlsImportBusy(false);
+      if (tlsCertRef.current) tlsCertRef.current.value = '';
+      if (tlsKeyRef.current) tlsKeyRef.current.value = '';
+      if (tlsBundleRef.current) tlsBundleRef.current.value = '';
+    }
+  };
+
   // --- render ---------------------------------------------------------------
   if (remoteLocked) {
     return E(
@@ -657,7 +720,7 @@ export function RemoteAccessPanel() {
         ),
       ),
     ),
-    // --- access addresses + QR + token ---------------------------------------
+    // --- access addresses + token ---------------------------------------------
     E(
       'section',
       { className: 'remote-my-dsh-section remote-my-dsh-section--access' },
@@ -671,23 +734,16 @@ export function RemoteAccessPanel() {
           ),
       E(
         'div',
-        { className: 'remote-my-dsh-qr-row' },
-        qrDataUrl
-          ? E('img', { className: 'remote-my-dsh-qr', src: qrDataUrl, alt: t('access.qr') })
-          : null,
+        { className: 'remote-my-dsh-token-col' },
+        E('div', { className: 'remote-my-dsh-field-label' }, t('token.title')),
         E(
           'div',
-          { className: 'remote-my-dsh-token-col' },
-          E('div', { className: 'remote-my-dsh-field-label' }, t('token.title')),
+          { className: 'remote-my-dsh-token-box' },
+          E('code', { className: 'remote-my-dsh-token-text' }, tokenText || t('misc.na')),
           E(
-            'div',
-            { className: 'remote-my-dsh-token-box' },
-            E('code', { className: 'remote-my-dsh-token-text' }, tokenText || t('misc.na')),
-            E(
-              'button',
-              { type: 'button', className: 'remote-my-dsh-btn', onClick: copyToken, disabled: busy || !tokenText },
-              copied ? t('token.copied') : t('token.copy'),
-            ),
+            'button',
+            { type: 'button', className: 'remote-my-dsh-btn', onClick: copyToken, disabled: busy || !tokenText },
+            copied ? t('token.copied') : t('token.copy'),
           ),
         ),
       ),
@@ -768,18 +824,52 @@ export function RemoteAccessPanel() {
         form.tlsMode === 'path'
           ? E(
               'div',
-              { className: 'remote-my-dsh-form-row' },
+              { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--tls' },
               E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-tls-path' }, t('config.tls.pathHint')),
-              E('input', {
-                id: 'remote-my-dsh-tls-path',
-                className: 'remote-my-dsh-input',
-                type: 'text',
-                value: form.tlsPath,
-                onChange: setField('tlsPath'),
-                placeholder: '/path/to/cert.pem',
-              }),
+              E(
+                'div',
+                { className: 'remote-my-dsh-form-control' },
+                E('input', {
+                  id: 'remote-my-dsh-tls-path',
+                  className: 'remote-my-dsh-input',
+                  type: 'text',
+                  value: form.tlsPath,
+                  onChange: setField('tlsPath'),
+                  placeholder: '/path/to/cert.pem',
+                }),
+                E('div', { className: 'remote-my-dsh-field-desc' }, t('config.tls.pathHintDesc')),
+                E(
+                  'div',
+                  { className: 'remote-my-dsh-tls-import' },
+                  E('div', { className: 'remote-my-dsh-field-label' }, t('config.tls.importTitle')),
+                  E('div', { className: 'remote-my-dsh-field-desc' }, t('config.tls.importHint')),
+                  E('input', { ref: tlsBundleRef, className: 'remote-my-dsh-input', type: 'file', accept: '.pem,.crt,.key,application/x-pem-file,text/plain', 'aria-label': t('config.tls.bundle') }),
+                  E('div', { className: 'remote-my-dsh-tls-import-separator' }, t('config.tls.orPair')),
+                  E(
+                    'div',
+                    { className: 'remote-my-dsh-tls-file-pair' },
+                    E('label', { className: 'remote-my-dsh-file-label' }, t('config.tls.certFile'), E('input', { ref: tlsCertRef, type: 'file', accept: '.pem,.crt,application/x-pem-file,text/plain' })),
+                    E('label', { className: 'remote-my-dsh-file-label' }, t('config.tls.keyFile'), E('input', { ref: tlsKeyRef, type: 'file', accept: '.pem,.key,application/x-pem-file,text/plain' })),
+                  ),
+                  E('button', { type: 'button', className: 'remote-my-dsh-btn', onClick: importTlsCertificate, disabled: busy || tlsImportBusy }, tlsImportBusy ? t('config.tls.importing') : t('config.tls.import')),
+                  tlsImportMeta
+                    ? E('div', { className: 'remote-my-dsh-field-desc remote-my-dsh-tls-meta' }, t('config.tls.importMetadata'), Object.entries(tlsImportMeta).map(([keyName, value]) => ` ${keyName}: ${Array.isArray(value) ? value.join(', ') : String(value)}` ).join(' · '))
+                    : null,
+                ),
+              ),
             )
           : null,
+        E(
+          'div',
+          { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--tls-ca' },
+          E('label', { className: 'remote-my-dsh-form-label' }, t('config.tls.ca')),
+          E(
+            'div',
+            { className: 'remote-my-dsh-form-control' },
+            E('button', { type: 'button', className: 'remote-my-dsh-btn', onClick: downloadTlsCa, disabled: busy || tlsImportBusy || form.tlsMode !== 'auto' }, t('config.tls.downloadCa')),
+            E('div', { className: 'remote-my-dsh-field-desc' }, t('config.tls.caHint')),
+          ),
+        ),
         E(
           'div',
           { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--session' },

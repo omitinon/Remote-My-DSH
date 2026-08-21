@@ -586,10 +586,10 @@ export async function apply(ctx: Context): Promise<void> {
    * side effects. Listener changes cover host/port/tls/crypto; everything else
    * applies without rebuilding. Any failure restores runtime and disk state.
    */
-  async function applyConfig(next: GatewayConfig): Promise<{ reloaded: boolean }> {
+  async function applyConfig(next: GatewayConfig, forceReload = false): Promise<{ reloaded: boolean }> {
     const prev = state;
     const modeSwitch = next.crypto !== prev.cfg.crypto || next.tls !== prev.cfg.tls;
-    const listenerChange =
+    const listenerChange = forceReload ||
       next.host !== prev.cfg.host ||
       next.port !== prev.cfg.port ||
       next.tls !== prev.cfg.tls ||

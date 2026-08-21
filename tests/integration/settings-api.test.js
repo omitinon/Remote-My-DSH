@@ -175,6 +175,14 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(oldLogin.res.status, 401, 'old token login rejected after rotation');
     assert.equal(oldLogin.res.json.error, 'bad-token', 'old token receives an explicit failure response');
 
+    // The token returned by rotation is the exact credential persisted in
+    // gateway.yml and used to rewrite the verifier. Exercise the complete
+    // browser challenge-response path with the fresh Base64 token; checking
+    // only the old-token rejection would miss a config/verifier desync.
+    const freshLogin = await login(gw, rot.json.token);
+    assert.equal(freshLogin.res.status, 200, 'rotated token logs in immediately');
+    assert.equal(freshLogin.res.json.ok, true);
+
     // The current refresh contract never accepts a bare R. Use the device-proof
     // flow so the pre-rotation credential is actually checked after rotation.
     const staleRefresh = await deviceProofRefresh(gw, device, loginEnvelope.ridHex);

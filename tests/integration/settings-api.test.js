@@ -132,18 +132,24 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(g2.json.config.session, 'fixed:4h');
   });
 
-  test('concurrent PUT config requests are applied serially', async () => {
+  test('concurrent PUT config requests are serialized in enqueue order', async () => {
     const g = await httpJson(innerBase, '/api/remote-my-dsh/config');
-    const first = { ...g.json.config, session: '60s' };
-    const second = { ...g.json.config, session: '30m' };
-    const [a, b] = await Promise.all([
-      httpJson(innerBase, '/api/remote-my-dsh/config', { method: 'PUT', json: first }),
-      httpJson(innerBase, '/api/remote-my-dsh/config', { method: 'PUT', json: second }),
-    ]);
-    assert.equal(a.status, 200);
-    assert.equal(b.status, 200);
+    const requests = [
+      { session: '60s', config: { ...g.json.config, session: '60s' } },
+      { session: '30m', config: { ...g.json.config, session: '30m' } },
+    ];
+    let completion = 0;
+    const results = await Promise.all(requests.map(async ({ session, config }) => {
+      const response = await httpJson(innerBase, '/api/remote-my-dsh/config', { method: 'PUT', json: config });
+      return { session, response, completedAt: ++completion };
+    }));
+    for (const result of results) assert.equal(result.response.status, 200);
+    // serializeMutation promises only to serialize requests after they enter
+    // the queue; Promise.all does not establish which request entered first.
+    // The final response is the mutation that completed last in that queue.
+    const last = results.reduce((a, b) => (a.completedAt > b.completedAt ? a : b));
     const final = await httpJson(innerBase, '/api/remote-my-dsh/config');
-    assert.equal(final.json.config.session, '30m', 'the queued second mutation wins deterministically');
+    assert.equal(final.json.config.session, last.session, 'final config matches the last queued mutation');
   });
 
   test('PUT weak PBKDF2 iterations in custom-passphrase mode -> 400, config untouched on disk', async () => {

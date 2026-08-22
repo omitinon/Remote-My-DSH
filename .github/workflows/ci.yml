@@ -8,8 +8,8 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
-    # 测试直接 import src/*.ts，依赖 Node 22.6+ 的 type stripping；
-    # Node 20 无法运行测试基建，故 CI 质量门只跑 Node 22（运行时仍支持 >=20）。
+    # Tests directly import src/*.ts and require Node 22.6+ type stripping.
+    # The published runtime remains compatible with Node >=20.
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

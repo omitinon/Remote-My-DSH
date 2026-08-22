@@ -172,14 +172,28 @@ export class SettingsApi {
   /**
    * Return a coherent tls:auto artifact set. ensureSelfSigned owns generation
    * and renewal; validateTlsImport is the existing chain/key validator, so the
-   * settings API does not grow a second certificate policy. If a cached set is
-   * internally inconsistent (for example, a stale root beside a valid leaf),
-   * discard the controlled trio and let the normal generator repair it.
+   * settings API does not grow a second certificate policy. Keep an exact
+   * snapshot until generation and validation have both succeeded: a damaged
+   * cache must never become an irrecoverable missing cache when regeneration
+   * fails.
    */
   private async ensureAutoTlsSnapshot(cfg: GatewayConfig): Promise<string> {
     const dir = tlsDir();
     const paths = ['root-ca.pem', 'server-cert.pem', 'server-key.pem'].map((name) => path.join(dir, name));
-    let generated = ensureSelfSigned(dir);
+    const old = new Map<string, Buffer | null>();
+    for (const file of paths) {
+      try { old.set(file, fs.existsSync(file) ? fs.readFileSync(file) : null); }
+      catch { old.set(file, null); }
+    }
+    const restore = (): void => {
+      for (const file of paths) {
+        const data = old.get(file) ?? null;
+        try {
+          if (data === null) fs.rmSync(file, { force: true });
+          else fs.writeFileSync(file, data, { mode: 0o600 });
+        } catch { /* preserve the original generation/validation error */ }
+      }
+    };
     const validate = (): void => {
       // This also exercises the public leaf/key resolution contract used by the
       // listener, while validateTlsImport verifies that the exported root signs
@@ -190,18 +204,19 @@ export class SettingsApi {
       const rootCaPem = fs.readFileSync(paths[0], 'utf8');
       validateTlsImport(undefined, undefined, `${keyPem}\n${certPem}\n${rootCaPem}`);
     };
+    let generated;
     try {
-      validate();
-    } catch (firstError) {
-      for (const file of paths) {
-        try { fs.rmSync(file, { force: true }); } catch { /* let regeneration/final error decide */ }
-      }
       generated = ensureSelfSigned(dir);
       try {
         validate();
-      } catch {
-        throw firstError;
+      } catch (firstError) {
+        generated = ensureSelfSigned(dir);
+        try { validate(); }
+        catch { throw firstError; }
       }
+    } catch (err) {
+      restore();
+      throw err;
     }
     if (generated.renewed) await this.deps.applyConfig(cfg, true);
     return generated.rootCaPem;

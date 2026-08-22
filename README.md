@@ -28,12 +28,17 @@
 ### 快速开始
 
 ```bash
-npm run build && npm pack                                  # 构建打包
-dsh plugin --profile web add remote-my-dsh-0.1.0.tgz       # 装进 web profile
+# 方式一：从 npm 安装（推荐）
+dsh plugin --profile web add remote-my-dsh
 remote-my-dsh enable                                       # 开启网关（或 DSH 设置里点启用）
+
+# 方式二：从 GitHub Release 下载安装
+# 在 https://github.com/OneCat2015/Remote-My-DSH/releases 下载 remote-my-dsh-0.1.0.tgz
+dsh plugin --profile web add remote-my-dsh-0.1.0.tgz
+remote-my-dsh enable
 ```
 
-首次启用会自动生成随机 token、验证器与 pepper，并打印访问地址。两点说明：同版本 tgz 重装时 pnpm 可能复用缓存，需先 `remove` 再 `add`；首次监听局域网口会触发 Windows 防火墙询问，放行一次即可。
+首次启用会自动生成随机 token、验证器与 pepper，并打印访问地址。几点说明：同版本 tgz 重装时 pnpm 可能复用缓存，需先 `remove` 再 `add`；首次监听局域网口会触发 Windows 防火墙询问，放行一次即可；`dsh plugin --profile web add remote-my-dsh` 会从 npm registry 拉取最新版，升级时同样先 `remove` 再 `add`。
 
 ### CLI
 

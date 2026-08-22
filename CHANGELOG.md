@@ -2,6 +2,17 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：总审查跟进修复（2026-08-23）｜✅ 已同步
+
+#### Changed
+
+- **`src/web/style.css`**：移动端 `.fingerprint` 静态化块补 `padding-bottom: max(10px, env(safe-area-inset-bottom))`，避免 iPhone 底部 home 指示区贴近信息块。
+- **`README.md`**：「浏览器端加密依赖 crypto.subtle」措辞精确化为「登录参数 **Ed25519 验签**依赖浏览器安全上下文的 WebCrypto `crypto.subtle`」（中英四处，与 `src/web/login.js` 实际调用点一致）。
+- **`AGENTS.md`**：验证入口测试数 `316/317` → `324`（与实测一致，上批已过期）。
+- **`pnpm-workspace.yaml`**：`allowBuilds.esbuild` 模板占位符 `set this to true or false` → `esbuild: true`。
+
+（来源：总审查子代理对 commit `426b661` 的 P2 跟进项（审查结论：CSS 无回归、文档与测试数字属实、无凭据泄露；核心发现「明文 HTTP 非 localhost 登录不可用」为代码级缺陷——`src/web/login.js` Ed25519 验签依赖 `crypto.subtle` 无纯 JS 回退，noble 回退方案另行决策）。全量 `npm test` 324 条（19 套件：323 通过 0 失败 1 跳过）+ `npm run build` 通过。Git 提交含 `src/web/style.css`、`README.md`、`AGENTS.md`、`CHANGELOG.md`、`pnpm-workspace.yaml`。）
+
 ### 本批次：移动端登录页指纹块遮挡修复（2026-08-23）｜✅ 已同步
 
 #### Changed

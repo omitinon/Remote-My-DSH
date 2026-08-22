@@ -286,10 +286,12 @@ button.primary:disabled {
     padding-bottom: max(22px, env(safe-area-inset-bottom));
   }
   /* The fixed bottom fingerprint panel overlapped the login button on narrow
-   * screens; on phones make it part of the document flow instead. */
+   * screens; on phones make it part of the document flow instead. safe-area
+   * padding keeps the block clear of the iPhone home indicator. */
   .fingerprint {
     position: static;
     margin: 12px auto 0;
     width: min(720px, calc(100% - 24px));
+    padding-bottom: max(10px, env(safe-area-inset-bottom));
   }
 }

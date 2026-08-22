@@ -1,6 +1,6 @@
 # Remote-My-DSH
 
-[![CI](https://github.com/OneCat2015/Remote-My-DSH/actions/workflows/ci.yml/badge.svg)](https://github.com/OneCat2015/Remote-My-DSH/actions/workflows/ci.yml)
+[![CI](https://github.com/OneCat2015/Remote-My-DSH/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OneCat2015/Remote-My-DSH/actions/workflows/ci.yml?query=branch%3Amain)
 
 不，我不想让 DSH 只能运行在 localhost！
 于是就有了这个…… 一个 DSH 的登录门禁：可以自己通过 HTTP 自加密传输 DSH 内容，或者被安全地包进 HTTPS 里。  

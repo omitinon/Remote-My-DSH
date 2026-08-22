@@ -2,6 +2,14 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：README CI badge 固定主分支（2026-08-22）｜⏳ 未同步
+
+#### Changed
+
+- **`README.md`**：CI badge 图片与跳转链接显式绑定 GitHub `main` 分支，避免默认 workflow 页面展示其他分支或历史运行状态。
+
+（来源：用户反馈 GitHub README 中 CI 状态显示不正确；仅调整 badge 链接，不修改 workflow 或构建逻辑。）
+
 ### 本批次：TLS 证书事务与低版本 Node 测试兼容（2026-08-22）｜⏳ 未同步
 
 #### Changed

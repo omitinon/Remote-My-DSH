@@ -1,7 +1,7 @@
 // TLS resolution and certificate import helpers.
 import fs from 'node:fs';
 import path from 'node:path';
-import { createPrivateKey, createPublicKey, X509Certificate } from 'node:crypto';
+import { createHash, createPrivateKey, createPublicKey, X509Certificate } from 'node:crypto';
 import { profileDir } from '../config.js';
 import type { GatewayConfig } from '../config.js';
 import { ensureSelfSigned } from './selfsigned.js';
@@ -12,6 +12,14 @@ export { probeSans, generateSelfSignedTls, ensureSelfSigned } from './selfsigned
 
 export interface TlsResolution { https: boolean; options?: { key: string; cert: string } }
 export interface ImportedTlsMetadata { subject: string; issuer: string; validFrom: string; validTo: string; san: string[] }
+
+/** Metadata for the leaf certificate actually presented by the gateway. */
+export interface ServerFingerprint {
+  sha256: string;
+  algorithm: 'sha256';
+  san: string[];
+  notAfter: string;
+}
 
 export function tlsDir(): string { return path.join(profileDir(), 'tls'); }
 export function customTlsDir(profile: string): string { return path.join(profile, 'tls'); }
@@ -24,6 +32,51 @@ export function resolveTlsOptions(cfg: GatewayConfig): TlsResolution {
   }
   const { key, cert } = readKeyCert(cfg.tls);
   return { https: true, options: { key, cert } };
+}
+
+/**
+ * Calculate metadata for the leaf certificate served by the configured TLS
+ * mode. This is read-only and never binds or rebuilds a listener. For tls:auto
+ * the controlled profile files are used; generation is only attempted when the
+ * pair is absent, matching the normal bootstrap location.
+ */
+export function serverFingerprint(cfg: GatewayConfig): ServerFingerprint | null {
+  if (cfg.tls === 'off') return null;
+  let keyPem: string;
+  let certPem: string;
+  if (cfg.tls === 'auto') {
+    const dir = tlsDir();
+    const certPath = path.join(dir, 'server-cert.pem');
+    const keyPath = path.join(dir, 'server-key.pem');
+    if (!fs.existsSync(certPath) || !fs.existsSync(keyPath)) throw new Error('gateway: tls:auto certificate pair is not available');
+    certPem = readText(certPath);
+    keyPem = readText(keyPath);
+  } else {
+    ({ key: keyPem, cert: certPem } = readKeyCert(cfg.tls));
+  }
+  const certs = extractPem(certPem, (h) => h === 'CERTIFICATE');
+  const leafPem = certs.find((pem) => { try { return matchingPublicKey(keyPem, pem); } catch { return false; } });
+  if (!leafPem) throw new Error('gateway: TLS certificate does not match its private key');
+  return fingerprintCertificate(new X509Certificate(leafPem));
+}
+
+/** Pure certificate metadata calculation from a Node X509Certificate. */
+export function fingerprintCertificate(cert: X509Certificate): ServerFingerprint {
+  const sans: string[] = [];
+  for (const item of (cert.subjectAltName ?? '').split(/,\s*/)) {
+    const m = item.match(/^DNS:\s*(.+)$/i);
+    if (m) sans.push(`dns:${m[1]}`);
+    else {
+      const ip = item.match(/^(?:IP Address|IP):\s*(.+)$/i);
+      if (ip) sans.push(`ip:${ip[1]}`);
+    }
+  }
+  return {
+    sha256: createHash('sha256').update(cert.raw).digest('hex').match(/../g)!.join(':').toUpperCase(),
+    algorithm: 'sha256',
+    san: sans,
+    notAfter: new Date(cert.validTo).toISOString(),
+  };
 }
 
 function readKeyCert(p: string): { key: string; cert: string } {

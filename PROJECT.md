@@ -23,7 +23,7 @@
 - `AGENTS.md`：面向 Agent 的精简索引，帮助快速定位代码和选择验证入口。
 - `PLAN.md`：设计决策、协议规格、风险和阶段规划（章节编号为代码引用锚点，保持稳定）。
 - `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
-- `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数签名 + TLS 证书指纹核对实现计划（已拍板，未实施）。
+- `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数 Ed25519 签名 + TLS 叶证书指纹核对契约（已批准并实施）。
 - `archive/THREAT_MODEL_REMOTE_HTTP.md`：HTTP 层威胁模型只读评估（2026-08-20，只读评估不改码）——内容镜像回传校验收益≈0不建议、固定 serverPub 与前向安全冲突慎用、证书指纹核对推荐、HTTPS + 官方 bootstrap 是正统路线；含分层风险评级表与代码事实索引（归档冻结，仅作指针）。
 - `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`，含已归档的 `REMOTE_MOBILE_ADAPT_PLAN.md` 远程手机适配与 `REMOTE_PASSIVE_MITM_PLAN.md` HTTP 被动中间人加固）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、一次性审查记录（`round1-*.md`/`round2-review.md`/`round3-review.md`/`final-review.md`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
@@ -53,7 +53,7 @@
 - **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
 - **配置与运行数据**：`crypto: auto` 仅在 `tls: <真实证书路径>` 于网关终结时让位；`allowIps`（IPv4/IPv6 精确地址与 CIDR）与 `knownProxy`（XFF 信任）可配；审计 JSONL 按 10MiB×3 轮转，不记录 token/proof/密文。
 - **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `remote-my-dsh` CLI 共用 `gateway.yml`，行为一致。
-- **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）。
+- **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）；登录参数由 profile 持久化 Ed25519 身份签名，登录页在签名完整且有效时验签，兼容旧网关缺失签名字段的降级路径；登录页可显示 TLS 叶证书 SHA-256 指纹/SAN/签名公钥 ID，指纹异常返回 503，不泄露内部错误。
 
 完整字段语义见 §5.1；协议细节见 `PLAN.md` §5。
 

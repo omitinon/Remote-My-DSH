@@ -343,6 +343,7 @@ export function RemoteAccessPanel() {
   const tlsCertRef = useRef(null);
   const tlsKeyRef = useRef(null);
   const tlsBundleRef = useRef(null);
+  const [pickedTls, setPickedTls] = useState({ bundle: null, cert: null, key: null });
 
   const syncConfig = useCallback((config) => {
     setCfg(config);
@@ -545,6 +546,10 @@ export function RemoteAccessPanel() {
   };
 
   // --- TLS certificate helpers ----------------------------------------------
+  const pickTlsFile = (slot) => (e) => {
+    const name = e.target.files?.[0]?.name || null;
+    setPickedTls((prev) => ({ ...prev, [slot]: name }));
+  };
   const downloadTlsCa = async () => {
     if (busy || tlsImportBusy) return;
     setBusy(true);
@@ -854,13 +859,31 @@ export function RemoteAccessPanel() {
                   { className: 'remote-my-dsh-tls-import' },
                   E('div', { className: 'remote-my-dsh-field-label' }, t('config.tls.importTitle')),
                   E('div', { className: 'remote-my-dsh-field-desc' }, t('config.tls.importHint')),
-                  E('input', { ref: tlsBundleRef, className: 'remote-my-dsh-input', type: 'file', accept: '.pem,.crt,.key,application/x-pem-file,text/plain', 'aria-label': t('config.tls.bundle') }),
+                  E(
+                    'label',
+                    { className: 'remote-my-dsh-file-picker' },
+                    E('input', { ref: tlsBundleRef, className: 'remote-my-dsh-file-input', type: 'file', accept: '.pem,.crt,.key,application/x-pem-file,text/plain', 'aria-label': t('config.tls.bundle'), onChange: pickTlsFile('bundle') }),
+                    E('span', { className: pickedTls.bundle ? 'remote-my-dsh-file-picker-name' : 'remote-my-dsh-file-picker-hint' }, pickedTls.bundle || t('config.tls.bundle')),
+                    E('span', { className: 'remote-my-dsh-file-picker-btn' }, t('config.tls.pickFile')),
+                  ),
                   E('div', { className: 'remote-my-dsh-tls-import-separator' }, t('config.tls.orPair')),
                   E(
                     'div',
                     { className: 'remote-my-dsh-tls-file-pair' },
-                    E('label', { className: 'remote-my-dsh-file-label' }, t('config.tls.certFile'), E('input', { ref: tlsCertRef, type: 'file', accept: '.pem,.crt,application/x-pem-file,text/plain' })),
-                    E('label', { className: 'remote-my-dsh-file-label' }, t('config.tls.keyFile'), E('input', { ref: tlsKeyRef, type: 'file', accept: '.pem,.key,application/x-pem-file,text/plain' })),
+                    E(
+                      'label',
+                      { className: 'remote-my-dsh-file-picker' },
+                      E('input', { ref: tlsCertRef, className: 'remote-my-dsh-file-input', type: 'file', accept: '.pem,.crt,application/x-pem-file,text/plain', 'aria-label': t('config.tls.certFile'), onChange: pickTlsFile('cert') }),
+                      E('span', { className: pickedTls.cert ? 'remote-my-dsh-file-picker-name' : 'remote-my-dsh-file-picker-hint' }, pickedTls.cert || t('config.tls.certFile')),
+                      E('span', { className: 'remote-my-dsh-file-picker-btn' }, t('config.tls.pickFile')),
+                    ),
+                    E(
+                      'label',
+                      { className: 'remote-my-dsh-file-picker' },
+                      E('input', { ref: tlsKeyRef, className: 'remote-my-dsh-file-input', type: 'file', accept: '.pem,.key,application/x-pem-file,text/plain', 'aria-label': t('config.tls.keyFile'), onChange: pickTlsFile('key') }),
+                      E('span', { className: pickedTls.key ? 'remote-my-dsh-file-picker-name' : 'remote-my-dsh-file-picker-hint' }, pickedTls.key || t('config.tls.keyFile')),
+                      E('span', { className: 'remote-my-dsh-file-picker-btn' }, t('config.tls.pickFile')),
+                    ),
                   ),
                   E('button', { type: 'button', className: 'remote-my-dsh-btn', onClick: importTlsCertificate, disabled: busy || tlsImportBusy }, tlsImportBusy ? t('config.tls.importing') : t('config.tls.import')),
                   tlsImportMeta

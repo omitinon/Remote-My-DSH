@@ -42,7 +42,7 @@ import {
   saveGatewayConfigFile,
   type GatewayConfig,
 } from './config.js';
-import { resolveTlsOptions } from './server/tls.js';
+import { resolveTlsOptions, serverFingerprint } from './server/tls.js';
 import { VerifierStore, verifierNonce } from './auth/verifier.js';
 import { DeviceRegistry } from './auth/device-registry.js';
 import { DeviceChallengeTable } from './auth/device-challenge.js';
@@ -53,6 +53,7 @@ import { ChallengeTable, RateLimitedError } from './auth/challenge.js';
 import { ResumeChallengeTable } from './auth/resume-challenge.js';
 import { SessionManager } from './session/manager.js';
 import { LoginHandler } from './auth/login.js';
+import { loadOrCreateSigningKey } from './server/signing-key.js';
 import {
   decideAuth,
   proxyRequest,
@@ -95,6 +96,7 @@ export async function apply(ctx: Context): Promise<void> {
   probeSeam(ctx);
 
   const dir = profileDir();
+  const signingKey = loadOrCreateSigningKey(dir);
   const verifier = new VerifierStore(dir);
 
   // --- config load / first-run bootstrap -----------------------------------
@@ -186,6 +188,7 @@ export async function apply(ctx: Context): Promise<void> {
       cfg: c,
       crypto: cryptoEnabled(c),
       logger: (msg: string, ...args: unknown[]) => logger.info(msg, ...args),
+      signingKey,
     });
 
   let state: RuntimeState = { cfg, enabled: cfg.enabled, login: makeLogin(cfg) };
@@ -418,6 +421,39 @@ export async function apply(ctx: Context): Promise<void> {
           }
           res.writeHead(405, secureResponseHeaders());
           res.end();
+          return;
+        }
+        if (pathname === '/remote/server-signing-key') {
+          if (req.method !== 'GET') {
+            res.writeHead(405, secureResponseHeaders({ allow: 'GET' }));
+            res.end();
+            return;
+          }
+          settingsApi.writeJson(res, 200, {
+            sigAlg: 'ed25519',
+            pubId: signingKey.pubId,
+            publicKeyPem: signingKey.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+          });
+          return;
+        }
+        if (pathname === '/remote/server-fingerprint') {
+          if (req.method !== 'GET') {
+            res.writeHead(405, secureResponseHeaders({ allow: 'GET' }));
+            res.end();
+            return;
+          }
+          // Dynamic endpoint: deliberately not included in WEB_FILES. Under
+          // HTTP this value is reference-only because an on-path attacker can
+          // modify the response.
+          try {
+            const fingerprint = serverFingerprint(c);
+            settingsApi.writeJson(res, 200, fingerprint
+              ? { ok: true, referenceOnly: false, tls: c.tls, ...fingerprint }
+              : { ok: true, referenceOnly: true, tls: 'off', sha256: null, algorithm: 'sha256', san: [], notAfter: null });
+          } catch (err) {
+            audit.audit('error', 'control-error', { reason: 'tls-fingerprint', error: String((err as Error).message ?? err) });
+            settingsApi.writeJson(res, 503, { ok: false, error: 'tls-fingerprint-unavailable' });
+          }
           return;
         }
         if (pathname === '/remote/login-params') {

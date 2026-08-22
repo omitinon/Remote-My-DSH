@@ -63,6 +63,16 @@
     </div>
   </main>
 
+  <footer id="fingerprint" class="fingerprint" aria-live="polite">
+    <strong data-i18n="fingerprintTitle">连接核对</strong>
+    <span id="fingerprint-status" class="fingerprint-status" data-i18n="fingerprintLoading">正在获取服务器核对信息…</span>
+    <dl>
+      <div><dt data-i18n="fingerprintCert">证书指纹</dt><dd id="fingerprint-cert">—</dd></div>
+      <div><dt data-i18n="fingerprintSan">证书 SAN</dt><dd id="fingerprint-san">—</dd></div>
+      <div><dt data-i18n="fingerprintPubId">签名公钥 ID</dt><dd id="fingerprint-pubid">—</dd></div>
+    </dl>
+  </footer>
+
   <script type="module" src="/remote/login.bundle.js"></script>
 </body>
 </html>

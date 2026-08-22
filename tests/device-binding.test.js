@@ -36,6 +36,7 @@ import { DeviceRegistry } from '../lib/auth/device-registry.js';
 import { RateLimiter } from '../lib/auth/ratelimit.js';
 import { Audit } from '../lib/auth/audit.js';
 import { SessionManager } from '../lib/session/manager.js';
+import { loadOrCreateSigningKey } from '../lib/server/signing-key.js';
 import { defaultConfig, parseConfig, parseRefreshExp } from '../lib/config.js';
 import * as core from '../lib/protocol/core.js';
 
@@ -77,6 +78,7 @@ function makeHandler(store, cfg) {
     audit: new Audit(tmpdir()),
     cfg,
     crypto: true,
+    signingKey: loadOrCreateSigningKey(tmpdir()),
     logger: () => {},
   });
   return { login, sessions, devices, limiter };

@@ -30,6 +30,7 @@ import { DeviceRegistry } from '../lib/auth/device-registry.js';
 import { RateLimiter } from '../lib/auth/ratelimit.js';
 import { Audit } from '../lib/auth/audit.js';
 import { SessionManager } from '../lib/session/manager.js';
+import { loadOrCreateSigningKey } from '../lib/server/signing-key.js';
 import { defaultConfig, parseConfig, parseRefreshExp } from '../lib/config.js';
 import * as core from '../lib/protocol/core.js';
 
@@ -74,6 +75,7 @@ function makeHandler(store, cfg) {
     audit: new Audit(tmpdir()),
     cfg,
     crypto: true,
+    signingKey: loadOrCreateSigningKey(tmpdir()),
     logger: () => {},
   });
   return { login, sessions, devices };
@@ -307,6 +309,7 @@ describe('LoginHandler.handleRefresh', () => {
         audit: new Audit(tmpdir()),
         cfg,
         crypto: true,
+        signingKey: loadOrCreateSigningKey(tmpdir()),
         logger: () => {},
       });
       // A structurally valid R whose fp is wrong (simulate token rotation) so
@@ -366,6 +369,7 @@ describe('login remember', () => {
         audit: new Audit(tmpdir()),
         cfg,
         crypto: true,
+        signingKey: loadOrCreateSigningKey(tmpdir()),
         logger: () => {},
       });
       const params = await login.handleLoginParams();
@@ -409,7 +413,7 @@ describe('login remember', () => {
       const cfg = parseConfig({ refresh: '1h' });
       const sessions = new SessionManager({ policy: { fixed: true, durationMs: 43_200_000 }, audit: new Audit(tmpdir()), verifier: store, padding: 0 });
       const devices = new DeviceRegistry(tmpdir());
-      const login = new LoginHandler({ verifier: store, challenges: new ChallengeTable(), resumeChallenges: new ResumeChallengeTable(), deviceChallenges: new DeviceChallengeTable(), devices, limiter: new RateLimiter(), sessions, audit: new Audit(tmpdir()), cfg, crypto: false, logger: () => {} });
+      const login = new LoginHandler({ verifier: store, challenges: new ChallengeTable(), resumeChallenges: new ResumeChallengeTable(), deviceChallenges: new DeviceChallengeTable(), devices, limiter: new RateLimiter(), sessions, audit: new Audit(tmpdir()), cfg, crypto: false, signingKey: loadOrCreateSigningKey(tmpdir()), logger: () => {} });
       const params = await login.handleLoginParams();
       const k = await core.pbkdf2(new TextEncoder().encode('super-secret-refresh-demo-token'), core.unb64(params.salt), params.iterations);
       const kp = await core.aeadKeyFromBytes(await core.deriveProofKey(k));
@@ -444,6 +448,7 @@ describe('login remember', () => {
         audit: new Audit(tmpdir()),
         cfg,
         crypto: true,
+        signingKey: loadOrCreateSigningKey(tmpdir()),
         logger: () => {},
       });
       const params = await login.handleLoginParams();

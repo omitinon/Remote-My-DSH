@@ -92,6 +92,16 @@ const I18N = {
     errConf: '会话建立失败。',
     errStorage: '记住此设备保存失败，请重试。',
     errGeneric: '登录失败，请重试。',
+    sigUnavailable: '当前网关未提供登录参数签名，将沿用兼容登录路径。',
+    sigFail: '登录参数校验失败，连接可能被篡改或网络异常，已中止登录。',
+    fingerprintTitle: '连接核对',
+    verifyHint: '请在另一设备或服务器控制台核对以下信息；这里不保存信任记录。',
+    fingerprintCert: '证书指纹',
+    fingerprintSan: '证书 SAN',
+    fingerprintPubId: '签名公钥 ID',
+    fingerprintLoading: '正在获取服务器核对信息…',
+    fingerprintUnavailable: '服务器核对信息暂不可用。',
+    tlsOff: 'TLS 未启用（仅供参考）',
   },
   en: {
     title: 'Remote My DSH · Sign in',
@@ -122,6 +132,16 @@ const I18N = {
     errConf: 'Could not establish the session.',
     errStorage: 'Could not save this device. Please try again.',
     errGeneric: 'Sign-in failed. Please try again.',
+    sigUnavailable: 'This gateway does not provide signed login parameters; using the compatible login path.',
+    sigFail: 'Login parameter verification failed. The connection may be tampered with; sign-in was stopped.',
+    fingerprintTitle: 'Connection verification',
+    verifyHint: 'Compare these details on another device or with the server console; no trust record is saved here.',
+    fingerprintCert: 'Certificate fingerprint',
+    fingerprintSan: 'Certificate SAN',
+    fingerprintPubId: 'Signing key ID',
+    fingerprintLoading: 'Loading server verification details…',
+    fingerprintUnavailable: 'Server verification details are unavailable.',
+    tlsOff: 'TLS is not enabled (reference only)',
   },
 };
 
@@ -176,6 +196,97 @@ let params = null;
 let loadFailed = false;
 let loadParamsInFlight = null;
 let countdownTimer = null;
+
+const fingerprintEls = {
+  root: document.getElementById('fingerprint'),
+  status: document.getElementById('fingerprint-status'),
+  cert: document.getElementById('fingerprint-cert'),
+  san: document.getElementById('fingerprint-san'),
+  pubId: document.getElementById('fingerprint-pubid'),
+};
+
+function setFingerprintText(el, value) {
+  if (el) el.textContent = value || '—';
+}
+
+async function loadFingerprintInfo() {
+  if (!fingerprintEls.root) return;
+  setFingerprintText(fingerprintEls.status, t.fingerprintLoading);
+  try {
+    const [fingerprintRes, keyRes] = await Promise.all([
+      fetch('/remote/server-fingerprint', { cache: 'no-store' }),
+      fetch('/remote/server-signing-key', { cache: 'no-store' }),
+    ]);
+    if (!fingerprintRes.ok || !keyRes.ok) throw new Error('verification endpoint unavailable');
+    const fingerprint = await fingerprintRes.json();
+    const key = await keyRes.json();
+    setFingerprintText(fingerprintEls.cert, fingerprint?.sha256);
+    setFingerprintText(fingerprintEls.san, Array.isArray(fingerprint?.san) ? fingerprint.san.join(', ') : '—');
+    setFingerprintText(fingerprintEls.pubId, key.pubId);
+    setFingerprintText(fingerprintEls.status, fingerprint?.tls === 'off' || fingerprint?.referenceOnly === true ? t.tlsOff : t.verifyHint);
+  } catch {
+    setFingerprintText(fingerprintEls.status, t.fingerprintUnavailable);
+  }
+}
+
+function canonicalLoginParams(value) {
+  // Must remain byte-for-byte aligned with server/signing-key.ts.
+  return JSON.stringify({
+    v: 1,
+    salt: value.salt,
+    challenge: value.challenge,
+    preSessionId: value.preSessionId,
+    serverPub: value.serverPub,
+    cryptoOff: value.cryptoOff === true,
+    iterations: Number(value.iterations),
+  });
+}
+
+function b64ToBytes(value) {
+  const binary = atob(String(value));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+async function verifyLoginParams(value) {
+  const complete = typeof value.sig === 'string' && typeof value.sigAlg === 'string' &&
+    typeof value.pubId === 'string';
+  if (!complete) return { verified: false, legacy: true };
+  if (value.sigAlg !== 'ed25519') throw new Error(t.sigFail);
+  let keyRes;
+  try {
+    keyRes = await fetch('/remote/server-signing-key', { cache: 'no-store' });
+  } catch {
+    return { verified: false, legacy: true };
+  }
+  if (!keyRes.ok) return { verified: false, legacy: true };
+  let keyData;
+  try {
+    keyData = await keyRes.json();
+  } catch {
+    throw new Error(t.sigFail);
+  }
+  if (!keyData || typeof keyData.publicKeyPem !== 'string' || keyData.pubId !== value.pubId) {
+    throw new Error(t.sigFail);
+  }
+  let publicKey;
+  try {
+    const pem = keyData.publicKeyPem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\\s/g, '');
+    publicKey = await crypto.subtle.importKey(
+      'spki', b64ToBytes(pem), { name: 'Ed25519' }, false, ['verify'],
+    );
+    const signature = b64ToBytes(value.sig);
+    const valid = await crypto.subtle.verify(
+      'Ed25519', publicKey, signature, new TextEncoder().encode(canonicalLoginParams(value)),
+    );
+    if (!valid) throw new Error(t.sigFail);
+  } catch (err) {
+    if (err && err.message === t.sigFail) throw err;
+    throw new Error(t.sigFail);
+  }
+  return { verified: true, legacy: false };
+}
 
 // --- IndexedDB (remember-this-device persistent Ks) -------------------------
 function openIdb() {
@@ -288,6 +399,16 @@ function loadParams() {
         typeof nextParams.preSessionId !== 'string'
       ) {
         throw new Error(t.errParamsIncomplete);
+      }
+      try {
+        const integrity = await verifyLoginParams(nextParams);
+        if (integrity.legacy) showError(t.sigUnavailable);
+      } catch (err) {
+        params = null;
+        loadFailed = true;
+        showError(err && err.message === t.sigFail ? t.sigFail : t.errLoadParams);
+        setButtonLabel(t.retry, false);
+        return;
       }
       params = nextParams;
       setButtonLabel(t.submit, false);
@@ -707,4 +828,5 @@ form.addEventListener('submit', async (ev) => {
 });
 
 // Start.
+loadFingerprintInfo();
 loadParams();

@@ -20,6 +20,8 @@ import { rateKeyFor } from './ratelimit.js';
 import type { SessionManager } from '../session/manager.js';
 import type { Audit } from './audit.js';
 import type { DeviceRegistry } from './device-registry.js';
+import type { SigningKey } from '../server/signing-key.js';
+import { canonicalLoginParams } from '../server/signing-key.js';
 
 const MAX_CONCURRENT_LOGINS = 8;
 const ECDH_PUB_LEN = 65; // P-256 raw uncompressed public key
@@ -76,6 +78,7 @@ export interface LoginHandlerOptions {
   cfg: GatewayConfig;
   crypto: boolean;
   logger: (msg: string, ...args: unknown[]) => void;
+  signingKey: SigningKey;
 }
 
 export class LoginHandler {
@@ -89,6 +92,7 @@ export class LoginHandler {
   private audit: Audit;
   private cfg: GatewayConfig;
   private crypto: boolean;
+  private signingKey: SigningKey;
   private inFlight = 0;
   /** Identical device-proof submissions share one rotation promise. The key
    * includes every proof input, not merely device/rid: otherwise two distinct
@@ -107,6 +111,7 @@ export class LoginHandler {
     this.audit = opts.audit;
     this.cfg = opts.cfg;
     this.crypto = opts.crypto;
+    this.signingKey = opts.signingKey;
   }
 
   /** GET /remote/login-params — salt + one-time challenge + server ECDH pub. */
@@ -117,17 +122,26 @@ export class LoginHandler {
     serverPub: string;
     cryptoOff: boolean;
     iterations: number;
+    sig: string;
+    sigAlg: 'ed25519';
+    pubId: string;
   }> {
     const rec = await this.verifier.load();
     if (!rec) throw new Error('gateway: verifier not initialized');
     const { challenge, preSessionId, serverPub } = await this.challenges.create();
-    return {
+    const params = {
       salt: core.b64(rec.salt),
       challenge: core.b64(challenge),
       preSessionId: core.b64(preSessionId),
       serverPub: core.b64(serverPub),
       cryptoOff: !this.crypto,
       iterations: rec.iterations,
+    };
+    return {
+      ...params,
+      sig: core.b64(this.signingKey.sign(canonicalLoginParams(params))),
+      sigAlg: 'ed25519',
+      pubId: this.signingKey.pubId,
     };
   }
 

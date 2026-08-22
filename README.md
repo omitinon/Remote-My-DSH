@@ -72,7 +72,7 @@ remote-my-dsh enable                                       # 开启网关（或 
 
 ### 安全模型
 
-**可防护的**：被动嗅探/DPI 无法读取内容；存储泄露（验证器 pepper 加密）；登录 proof 重放（一次性 challenge）；密文重放与篡改（AEAD + seq）；"录流量 + 日后窃取 token 回解历史会话"（前向保密）。另有代码层约束：非 loopback + `crypto:off` 直接拒绝启动，唯一放行口是显式 `allowInsecureRemote: true`（写入 warn 审计）——远程明文只允许在数据面加密的前提下存在。
+**可防护的**：被动嗅探/DPI 无法读取内容；存储泄露（验证器 pepper 加密）；登录 proof 重放（一次性 challenge）；密文重放与篡改（AEAD + seq）；"录流量 + 日后窃取 token 回解历史会话"（前向保密）；登录参数在真实登录页未被替换时的在途篡改（Ed25519 签名）。另有代码层约束：非 loopback + `crypto:off` 直接拒绝启动，唯一放行口是显式 `allowInsecureRemote: true`（写入 warn 审计）——远程明文只允许在数据面加密的前提下存在。登录页还可展示当前 TLS 叶证书 SHA-256 指纹、SAN 和签名公钥 ID，`tls:off` 时仅作参考。
 
 **不防护的**：明文 HTTP 下的页面级主动 MITM——验签代码可连同整页被替换，无法证明；应用 XSS——`Ks` 位于页面内存，DSH 渲染输出，无法根治；DoS。前两者的对应解法是 TLS，这也是本项目定位为"安装即用的变通方法"而非安全产品的原因。
 

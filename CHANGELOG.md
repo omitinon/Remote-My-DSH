@@ -2,6 +2,40 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：自定义证书「选择文件」按钮主题化（2026-08-22）｜⏳ 未同步
+
+#### Changed
+
+- **`src/client/panel.ts`**：TLS 导入区的原生 `<input type="file">` 全部替换为主题化文件选择器——新增 `pickedTls` 状态（bundle/cert/key 三槽已选文件名）与 `pickTlsFile(slot)` 回调；三个文件输入（bundle 单行 + cert/key 双列）改为「label.remote-my-dsh-file-picker」结构：透明 input 绝对定位覆盖整个控件（点击任意位置打开选择器、键盘可聚焦），左侧 span 显示已选文件名（未选时显示灰色 hint 文案，复用 `config.tls.bundle`/`certFile`/`keyFile`），右侧 `remote-my-dsh-file-picker-btn` 芯片「选择文件/Choose file」。refs 与 `importTlsCertificate` 读取逻辑不变。
+- **`src/client/panel.css`**：删除废弃的 `.remote-my-dsh-file-label` 及其 input 规则；新增 `.remote-my-dsh-file-picker`（胶囊：36px、`--dsw-alias-border-l2` 边框、radius 12px、layer-1 背景，与 `.remote-my-dsh-btn` 同风格）、`:hover` 背景反馈、`:focus-within` 品牌色光环（与 `.remote-my-dsh-input:focus` 同款 box-shadow）、`.remote-my-dsh-file-input`（`position:absolute; inset:0; opacity:0` 覆盖层）、`.remote-my-dsh-file-picker-name`（主色 + 省略号截断）、`-hint`（三级色）、`-btn`（小芯片按钮）样式；移动端 `.remote-my-dsh-tls-file-pair` 单列规则保留。
+- **`src/client/i18n.ts`**：zh/en 新增 `config.tls.pickFile`（「选择文件」/「Choose file」）。
+
+#### Verification
+
+- `npm test`：**316/317**（19 suites，1 skipped，0 failed，与改动前基线一致）。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过（95 文件）。
+
+（来源：用户反馈设置页自定义证书的「选择文件」按钮使用浏览器原生样式、不符合当前设计风格；纯前端样式修复，由主 Agent 直接完成。）
+
+### 本批次：登录参数完整性与 TLS 叶证书指纹（2026-08-22）｜✅ 已同步
+
+#### Added / Changed
+
+- **登录参数 Ed25519 签名**：`src/server/signing-key.ts` 新增版本化 canonical JSON（固定覆盖 `salt`、`challenge`、`preSessionId`、`serverPub`、`cryptoOff`、`iterations`）和 Ed25519 签名；`GET /remote/login-params` 返回 `sig`、`sigAlg`、`pubId`，`GET /remote/server-signing-key` 提供 SPKI 公钥。签名私钥首次生成后持久化为 profile 下 `signing-key.pem`，采用临时文件 + 原子 rename、`0600` 权限；既有文件权限收紧失败或内容损坏均 fail-loud，不写入日志、文档或测试凭据。
+- **客户端兼容策略**：`src/web/login.js` 在提交登录前用 WebCrypto Ed25519 校验完整签名；签名字段缺失或旧网关公钥端点不可用时提示兼容路径并继续旧登录，完整签名存在但格式、`pubId` 或验签无效则阻断。公钥和指纹不缓存、不建立持久信任，也不因变化硬阻断；签名只保护真实登录页参数完整性，页面完整性仍依赖 TLS。
+- **TLS 叶证书核对端点**：`GET /remote/server-fingerprint` 返回实际服务叶证书的 SHA-256 指纹、SAN、有效期及 `tls` 状态；证书链不要求 leaf-first，服务端通过私钥公钥匹配识别叶证书后再计算指纹，并按叶证书优先顺序处理导入链。指纹解析或匹配异常不泄露内部错误，记录审计并返回 `503 tls-fingerprint-unavailable`；`tls:off` 明确标记为仅供参考。
+- **审查修复与测试**：收紧签名私钥文件权限、保留 Ed25519 公钥身份跨重启稳定性，修复非 leaf-first 证书匹配/导入排序；服务端对指纹异常统一审计并返回 503，客户端对完整性失败阻断、旧网关按兼容策略处理。新增 `tests/integrity.test.js` 验证 canonical 字段任一变更即验签失败、签名身份跨重启稳定和叶证书指纹格式稳定；既有 TLS/refresh/device 回归保持通过。相关文件包括 `src/index.ts`、`src/auth/login.ts`、`src/server/tls.ts`、`src/server/signing-key.ts`、`src/web/login.*` 及受影响测试。
+
+#### Verification
+
+- `npm test`：**316/317**（19 suites，1 skipped，0 failed，与当前工作树基线一致）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过（当前记录 95 文件）。
+
+（来源：`REMOTE_PARAMS_INTEGRITY_PLAN.md` 已批准实现批次；主 Agent 根据当前源码、测试差异和安全审查结果整理。保留本文件其他未同步批次，不改业务源码、测试或 `lib/`。）
+
 ### 本批次：设置面板新增「Token 轮换周期」设置项（2026-08-22）｜✅ 已同步
 
 #### Added

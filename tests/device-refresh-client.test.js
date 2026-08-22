@@ -26,6 +26,7 @@ import { DeviceRegistry } from '../lib/auth/device-registry.js';
 import { RateLimiter } from '../lib/auth/ratelimit.js';
 import { Audit } from '../lib/auth/audit.js';
 import { SessionManager } from '../lib/session/manager.js';
+import { loadOrCreateSigningKey } from '../lib/server/signing-key.js';
 import { defaultConfig, parseRefreshExp } from '../lib/config.js';
 import * as core from '../lib/protocol/core.js';
 
@@ -76,6 +77,7 @@ describe('client device-proof refresh vs real gateway', () => {
       audit: new Audit(tmpdir()),
       cfg,
       crypto: true,
+      signingKey: loadOrCreateSigningKey(tmpdir()),
       logger: () => {},
     });
     // The gateway's /remote/refresh endpoint (control plane, like index.ts).

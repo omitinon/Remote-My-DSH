@@ -6,8 +6,10 @@ on:
 
 jobs:
   publish:
-    if: ${{ !startsWith(github.ref, 'refs/tags/v0.1') }}
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write   # trusted publishing (OIDC)
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,6 +18,4 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm ci
       - run: npm run build
-      - run: npm publish
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      - run: npm publish --provenance

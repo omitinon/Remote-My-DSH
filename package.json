@@ -4,7 +4,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/OneCat2015/remote-my-dsh.git"
+    "url": "https://github.com/OneCat2015/Remote-My-DSH.git"
   },
   "description": "remote-my-dsh: DSH Web UI remote-access gateway — token challenge-response auth + AEAD self-encryption + optional TLS",
   "type": "module",

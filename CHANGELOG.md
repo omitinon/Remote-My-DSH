@@ -2,7 +2,25 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
-### 本批次：README CI badge 固定主分支（2026-08-22）｜⏳ 未同步
+### 本批次：examples 模板精简与文档对齐修复（2026-08-22）｜✅ 已同步
+
+#### Changed
+
+- **`examples/gateway-lan.yml`、`examples/gateway-ipv6.yml`、`examples/gateway-relay.yml`**：精简头部注释量（保留安全关键语义——LAN 零步骤的 Secure Context 平台限制、crypto 让位规则、IPv6 自签 SAN/重签与装根证书可选、relay 拓扑区分与 knownProxy 必配），删除冗余的 PLAN.md 章节引用与步骤化说明；修正 `gateway-lan.yml` 迭代数注释旧值 `>= 100000` → `>= 300000`（与 `src/protocol/core.js` `PBKDF2_ITERATIONS_MIN` 一致）；三条模板仍通过项目 `parseConfig` 校验（`gateway-relay.yml` 的 `tls: off + crypto: on + knownProxy` 组合语义不变）。
+- **`AGENTS.md`**：`examples/` 目录行描述由「LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay」改为「3 份场景模板（LAN/IPv6 自签/relay 中转）+ browse picker overlay」，与 README/PROJECT/PLAN 的「三份场景模板」口径统一（自签 TLS 场景即 `gateway-ipv6.yml` 的 `tls: auto`，无独立模板文件）。
+- **`PLAN.md`**：§4.6 配置项清单的 PBKDF2 迭代数描述旧值 `>= 100k` → `>= 300k`（与 D26/`core.js` 现行档位一致；PLAN 中其余 100k 均为版本沿革史实，不改）。
+
+（来源：examples 目录完整性审查——缺「自签 TLS」文件实为描述冗余、非缺文件；模板字段校验通过但注释含过时迭代数。纯文档/注释改动，未触碰 `src/`、`lib/` 或测试。收尾：本批次与下方 README 双语化 / CI badge / TLS 事务 / 自定义证书主题化共 5 个批次统一整理同步——README 双语化与 CI badge 已含在工作树 README 改动中；按用户新偏好（2026-08-22，仅当批次改动 README 引用的内容时才同步 README），examples/TLS/自定义证书批次只同步 PROJECT.md 与 AGENTS.md，不同步 README；`README.draft.md` 双语化草稿移入 `archive/`（gitignore 冻结）。）
+
+### 本批次：README 全文中英双语化（2026-08-22）｜✅ 已同步
+
+#### Changed
+
+- **`README.md`**：将此前仅开头简介与「它是什么」两处中英对照的部分双语版补全为全文中英双语——每个小节标题改为「中文 / English」格式（`一、它是什么 / What It Is`、`二、给想用的人 / For Users`、`三、给想了解的人 / For the Curious`、`结语 / Conclusion`）；正文沿用既有「中文正文 + 英文 blockquote 紧跟其后」的对照格式；CLI 与常用配置两张表格在中文表后各附一张 `>` 前缀英文表；快速开始的 bash 代码块注释改为「中文 / English」并新增英文下载链接注释；结语中文原文保留，英文译文放 blockquote。所有中文原文逐字保留，仅新增英文对照，未改动构建、源码或测试。
+
+（来源：用户反馈当前 README 只完成了一部分的双语化，要求补全为完全双语。纯文档改动，由主 Agent 直接完成，不改业务代码。）
+
+### 本批次：README CI badge 固定主分支（2026-08-22）｜✅ 已同步
 
 #### Changed
 
@@ -10,7 +28,7 @@
 
 （来源：用户反馈 GitHub README 中 CI 状态显示不正确；仅调整 badge 链接，不修改 workflow 或构建逻辑。）
 
-### 本批次：TLS 证书事务与低版本 Node 测试兼容（2026-08-22）｜⏳ 未同步
+### 本批次：TLS 证书事务与低版本 Node 测试兼容（2026-08-22）｜✅ 已同步
 
 #### Changed
 
@@ -28,7 +46,7 @@
 
 （来源：当前工作树 TLS/自签缓存、Settings API 与 transport 测试差异；以及 GitHub CI 的 CloseEvent 兼容性排查。未修改业务测试语义、`lib/` 或历史 archive 文档。）
 
-### 本批次：自定义证书「选择文件」按钮主题化（2026-08-22）｜⏳ 未同步
+### 本批次：自定义证书「选择文件」按钮主题化（2026-08-22）｜✅ 已同步
 
 #### Changed
 

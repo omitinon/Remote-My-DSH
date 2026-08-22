@@ -37,7 +37,7 @@ src/web/                     登录页、worker、样式和 DSH 设计令牌
 src/cli/                     remote-my-dsh 命令、配置、二维码和 token 操作
 tests/                       单元、协议、TLS、安全、集成（tests/integration/）和包元数据测试
 scripts/                     构建、清理、资源复制和性能基准
-examples/                    LAN、IPv6、自签 TLS、relay 配置模板、browse picker overlay
+examples/                    3 份场景模板（LAN/IPv6 自签/relay 中转）+ browse picker overlay
 PROJECT.md                   完整项目说明
 README.md                    用户使用说明
 PLAN.md                      设计决策、协议规格和规划记录（章节编号为代码引用锚点）
@@ -109,7 +109,7 @@ archive/                     已实施的一次性方案、验收记录、历史
 
 ### CHANGELOG 文档流程
 - 主/Sub Agent 每次改完一批文件，只追加一条 CHANGELOG.md 记录（文件路径 + 详细改动 + 来源），不直接改其他文档。
-- CHANGELOG.md 按批次分节，同步后内容保留，兼作完整变更史；同步目标含 README.md / PROJECT.md / archive/ACCEPTANCE_STATUS.md / archive/REMOTE_PARITY_PLAN.md / AGENTS.md 批次索引，不含 archive/ 下的诊断报告与一次性方案。
+- CHANGELOG.md 按批次分节，同步后内容保留，兼作完整变更史；同步目标含 PROJECT.md / archive/ACCEPTANCE_STATUS.md / archive/REMOTE_PARITY_PLAN.md / AGENTS.md 批次索引，不含 archive/ 下的诊断报告与一次性方案；README.md 仅在批次改动了 README 引用的内容时才同步（用户偏好 2026-08-22）。
 - 整理 + 提交在任务收尾询问中合并执行（见上节）；本小节为用户偏好约定，用户可随时解除。
 
 ## 验证入口
@@ -124,9 +124,9 @@ npm run pack:smoke
 
 ## 当前工作区批次索引
 
-> 本批次文档整理已同步：TLS 证书事务、自签缓存与自定义链校验、CA 下载一致性、Settings API 回归，以及 Node CloseEvent 测试兼容性和 CI Node 22 质量门均以 `CHANGELOG.md` 当前批次为准。
+> 本批次文档整理已同步：README 全文中英双语化、README CI badge 固定主分支、examples 模板精简与文档对齐修复、TLS 证书事务与自签缓存/自定义链校验/CA 下载一致性/Settings API 回归/Node CloseEvent 测试兼容与 CI Node 22 质量门、自定义证书「选择文件」按钮主题化，均以 `CHANGELOG.md` 当前批次为准。
 
-当前索引覆盖本次收尾批次——**TLS 证书事务与低版本 Node 测试兼容（2026-08-22，本次）**：自签根 CA/叶证书/私钥采用可恢复成组写入，缓存复用核对链、用途、有效期、SAN 和密钥；自定义证书导入补强非 leaf-first 链校验；CA 下载与 Settings API 变更串行化并在缺失/不一致时修复后返回实际服务 CA；transport 测试为缺少全局 `CloseEvent` 的 Node 20/22 测试沙箱提供兼容兜底；CI 源码测试质量门固定 Node 22（运行时仍为 `>=20`）。验证记录见 `CHANGELOG.md` 当前批次。上一批为**登录参数完整性与 TLS 叶证书指纹（2026-08-22）**：`/remote/login-params` 使用 profile 持久化 Ed25519 身份签名，登录页验签并兼容旧网关；新增签名公钥与 TLS 叶证书 SHA-256/SAN 核对端点，非 leaf-first 链按私钥匹配识别叶证书，指纹异常 503；收紧签名密钥权限并保留跨重启身份，相关回归与全量 `npm test` **316/317**（19 套件，1 skipped）、protocol 41/41、build、pack:smoke 通过。更早批次详见 `CHANGELOG.md`。
+当前索引覆盖本次收尾批次——**README 全文中英双语化（2026-08-22，本次）**：README 每个小节标题改为「中文 / English」，正文沿用「中文正文 + 英文 blockquote」对照格式，CLI 与常用配置表在中文表后各附英文表，快速开始代码块注释补英文；CI badge 显式绑定 GitHub `main` 分支。**examples 模板精简与文档对齐修复（2026-08-22，本次）**：三个 gateway 模板精简头部注释（保留安全关键语义：LAN 零步骤 Secure Context 限制、crypto 让位、IPv6 自签 SAN/重签、relay 拓扑区分与 knownProxy 必配），修正 `gateway-lan.yml` 迭代数注释旧值 `>= 100000` → `>= 300000`；AGENTS/PLAN 的 examples 描述与 PBKDF2 迭代下限对齐 `core.js`（`PBKDF2_ITERATIONS_MIN = 300_000`）。**自定义证书「选择文件」按钮主题化（2026-08-22，本次）**：`panel.ts`/`panel.css`/`i18n.ts` 将 TLS 导入区原生 file input 替换为主题化文件选择器。上一批为**TLS 证书事务与低版本 Node 测试兼容（2026-08-22）**：自签根 CA/叶证书/私钥采用可恢复成组写入，缓存复用核对链、用途、有效期、SAN 和密钥；自定义证书导入补强非 leaf-first 链校验；CA 下载与 Settings API 变更串行化并在缺失/不一致时修复后返回实际服务 CA；transport 测试为缺少全局 `CloseEvent` 的 Node 20/22 测试沙箱提供兼容兜底；CI 源码测试质量门固定 Node 22（运行时仍为 `>=20`）。再上一批为**登录参数完整性与 TLS 叶证书指纹（2026-08-22）**：`/remote/login-params` 使用 profile 持久化 Ed25519 身份签名，登录页验签并兼容旧网关；新增签名公钥与 TLS 叶证书 SHA-256/SAN 核对端点，非 leaf-first 链按私钥匹配识别叶证书，指纹异常 503；收紧签名密钥权限并保留跨重启身份。更早批次详见 `CHANGELOG.md`。
 
 - **全仓改名 remote-my-dsh（2026-08-21）**：包名/插件名 `@dsh1/dsh-remote-gateway` → `remote-my-dsh`；CLI `dsh-remote` → `remote-my-dsh`；cookie `dsh_remote_session` → `remote_my_dsh_session`；sessionStorage 键 `dsh_remote_ks` → `remote_my_dsh_ks`；IndexedDB 库 `dsh-remote` → `remote-my-dsh`；设置 API `/api/remote-gateway/*` → `/api/remote-my-dsh/*`；协议 info 域分离串 `dsh-remote-*` → `remote-my-dsh-*`；logger 名 `remote-gateway` → `remote-my-dsh`；CSS 类 `dsh-remote-*` → `remote-my-dsh-*`；死代码兼容位 `__DSH_REMOTE__` → `__REMOTE_MY_DSH__`；展示名 `DSH Remote Gateway` → `Remote My DSH`。影响：旧会话与「记住此设备」IndexedDB 材料失效一次，DSH 部署需 `dsh plugin --profile web remove remote-my-dsh` 后 add 新包并重启；已实测部署到本机 DSH web profile（重启 PID 39848、网关 3443 与内层 3080 正常、client bundle 新名 100 处旧名 0 残留）；npm test 294/295、protocol 41/41、pack:smoke 94 文件。
 - **开源准备（2026-08-21）**：新增 `LICENSE`（MIT © 2026 OneCat2015）、`SECURITY.md`（GitHub Security Advisory 渠道 + 安全模型摘要）、`.github/workflows/ci.yml`（Node 20/22 矩阵跑 test + protocol + pack:smoke）与 `release.yml`（push `v*` tag 自动 `npm publish`，需 `secrets.NPM_TOKEN`）；package.json 补 `license: MIT` + `repository`（github.com/OneCat2015/remote-my-dsh.git）；卫生核查无凭证/token/日志泄露；`npm publish --dry-run` 通过（95 文件）；npm 裸名 `remote-my-dsh` 官方源空闲；GitHub 用户已预建公开空仓库 `OneCat2015/Remote-My-DSH`，本地首推待 archive/ 决定与提交授权。

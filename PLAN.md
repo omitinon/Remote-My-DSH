@@ -235,7 +235,7 @@ gateway:
 - 启用/停用开关（停用 = 网关不监听 + 拒绝远程访问；配置保留）
 - 访问地址（`http://<本机IP>:<port>`，列出本机 IP）+ token 二维码 + token 文本（复制按钮）
 - token：轮换 / 禁用（轮换=新 token 重派生验证器、旧 token 登录与 R 刷新凭据失效、**已保持会话保留**；禁用=删除验证器+pepper，显式吊销口）
-- 配置项：监听端口、加密模式（crypto: auto/on/off）、TLS（off/auto/证书路径）、会话策略（Browser 在线保留时长，简洁 `60s`/`30m`/`1h`，0 值按 30s 兜底；旧 `browser+`/`fixed:` 前缀兼容，v12）、tokenLifetime（once/时长档/permanent，v11 新增）、padding、allowIps、knownProxy、PBKDF2 迭代数（自定义口令模式硬校验 ≥100k）
+- 配置项：监听端口、加密模式（crypto: auto/on/off）、TLS（off/auto/证书路径）、会话策略（Browser 在线保留时长，简洁 `60s`/`30m`/`1h`，0 值按 30s 兜底；旧 `browser+`/`fixed:` 前缀兼容，v12）、tokenLifetime（once/时长档/permanent，v11 新增）、padding、allowIps、knownProxy、PBKDF2 迭代数（自定义口令模式硬校验 ≥300k）
 - 状态行：监听地址、加密模式生效值、活跃会话数、最近审计
 - 生效提示（v8 热生效）：端口/TLS/crypto/padding 改动提交后触发热重载（重建监听器，失败自动回滚并提示）；crypto/TLS 切换会杀掉全部会话（客户端重新登录）；其余项按项说明
 - 登录页品牌：**中性字标 + DSH 同风格**（v8 用户确认）——不用官方 HARNESS 字标/鲸鱼图标，用中性字标（如 "Remote Access"）配 DSH 设计令牌

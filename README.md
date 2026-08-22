@@ -33,13 +33,13 @@ dsh plugin --profile web add remote-my-dsh-0.1.0.tgz       # 装进 web profile
 remote-my-dsh enable                                       # 开启网关（或 DSH 设置里点启用）
 ```
 
-首次启用会自动生成随机 token、验证器与 pepper，并打印访问地址和二维码。两点说明：同版本 tgz 重装时 pnpm 可能复用缓存，需先 `remove` 再 `add`；首次监听局域网口会触发 Windows 防火墙询问，放行一次即可。
+首次启用会自动生成随机 token、验证器与 pepper，并打印访问地址。两点说明：同版本 tgz 重装时 pnpm 可能复用缓存，需先 `remove` 再 `add`；首次监听局域网口会触发 Windows 防火墙询问，放行一次即可。
 
 ### CLI
 
 | 命令 | 说明 |
 |---|---|
-| `remote-my-dsh enable` | 一键启用：写 gateway.yml、生成验证器、打印地址与二维码 |
+| `remote-my-dsh enable` | 一键启用：写 gateway.yml、生成验证器、打印访问地址 |
 | `remote-my-dsh token` / `token --rotate` | 查看 / 轮换 token（已保持会话不杀，旧 token 登录与恢复凭据失效） |
 | `remote-my-dsh token --disable` | 禁用 token，关闭入口 |
 | `remote-my-dsh status` | 监听地址、加密模式、会话策略、最近审计 |
@@ -83,7 +83,7 @@ npm test               # 全量测试（协议/引擎/登录/安全/端到端）
 npm run test:protocol  # 仅协议用例
 ```
 
-完整 20 字段配置表、升级与回归指南、性能基准（`benchmarks/BENCHMARK.md`）见 `PROJECT.md` 与 `AGENTS.md`。
+完整 18 字段配置表、升级与回归指南、性能基准（`benchmarks/BENCHMARK.md`）见 `PROJECT.md` 与 `AGENTS.md`。
 
 ## 结语
 

@@ -9,8 +9,10 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
+import { X509Certificate } from 'node:crypto';
 import {
   httpJson,
+  httpRequest,
   waitFor,
   connectRejected,
   bootEnv,
@@ -75,6 +77,43 @@ describe('设置面板 API (PLAN §9 组6 / §4.6)', () => {
     assert.equal(r.json.listening, true);
     assert.equal(r.json.token, env.token, 'token exposed on the loopback endpoint');
     assert.match(String(r.json.listeningAddress), /^127\.0\.0\.1:\d+$/);
+  });
+
+  test('GET /api/remote-my-dsh/tls/ca rejects non-auto TLS', async () => {
+    const r = await httpRequest(innerBase, '/api/remote-my-dsh/tls/ca');
+    assert.equal(r.status, 409);
+    assert.match(r.body.toString('utf8'), /CA download requires tls:auto/);
+  });
+
+  test('GET /api/remote-my-dsh/tls/ca returns matching auto CA and repairs missing material', async () => {
+    const sub = await bootEnv({ crypto: 'on', extra: { tls: 'auto' } });
+    try {
+      const profile = path.join(sub.home, 'profiles', 'web');
+      const tls = path.join(profile, 'tls');
+      const first = await httpRequest(`http://127.0.0.1:${sub.inner.port}`, '/api/remote-my-dsh/tls/ca');
+      assert.equal(first.status, 200);
+      assert.equal(first.headers['content-type'], 'application/x-pem-file');
+      assert.match(String(first.headers['content-disposition']), /attachment; filename="remote-my-dsh-root-ca\.pem"/);
+      assert.equal(first.headers['cache-control'], 'no-store');
+      const caPem = first.body.toString('utf8');
+      assert.match(caPem, /-----BEGIN CERTIFICATE-----/);
+      assert.match(caPem, /-----END CERTIFICATE-----/);
+
+      // Removing only the root exercises the normal ensure/reload path without
+      // duplicating the TLS parser or generation policy in this test.
+      fs.rmSync(path.join(tls, 'root-ca.pem'), { force: true });
+      const repaired = await httpRequest(`http://127.0.0.1:${sub.inner.port}`, '/api/remote-my-dsh/tls/ca');
+      assert.equal(repaired.status, 200);
+      const repairedCa = new X509Certificate(repaired.body.toString('utf8'));
+      const certText = fs.readFileSync(path.join(tls, 'server-cert.pem'), 'utf8');
+      const leafPem = certText.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/)?.[0];
+      assert.ok(leafPem, 'server leaf certificate exists after repair');
+      const leaf = new X509Certificate(leafPem);
+      assert.equal(leaf.issuer, repairedCa.subject, 'downloaded CA issued the served leaf');
+      assert.equal(repaired.body.toString('utf8'), fs.readFileSync(path.join(tls, 'root-ca.pem'), 'utf8'));
+    } finally {
+      await sub.close();
+    }
   });
 
   test('GET/PUT /api/remote-my-dsh/config round-trips and persists', async () => {

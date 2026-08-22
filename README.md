@@ -48,7 +48,7 @@ remote-my-dsh enable
 | `remote-my-dsh token` / `token --rotate` | 查看 / 轮换 token（已保持会话不杀，旧 token 登录与恢复凭据失效） |
 | `remote-my-dsh token --disable` | 禁用 token，关闭入口 |
 | `remote-my-dsh status` | 监听地址、加密模式、会话策略、最近审计 |
-| `remote-my-dsh ca` | 导出自签根证书（`tls: auto`）与安装指引 |
+| `remote-my-dsh ca` | 导出自签根证书（`tls: auto`）与安装指引；设置 API 下载会先校验并修复当前 CA/叶证书/私钥三件套 |
 
 配置也可在 DSH 的 Web UI（DSH 自身托管的 localhost 页面，非本插件托管的页面）中直接编辑。
 

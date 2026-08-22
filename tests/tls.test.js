@@ -124,6 +124,46 @@ test('validateTlsImport: matches the private key with the leaf and emits leaf-fi
   assert.equal(imported.metadata.issuer, 'DSH Remote My DSH Root CA');
 });
 
+test('validateTlsImport: reorders non-leaf-first bundle and accepts leaf plus intermediate without root', () => {
+  const chain = makeChain();
+  const intermediatePem = forge.pki.certificateToPem(chain.intermediate);
+  const leafPem = forge.pki.certificateToPem(chain.leaf);
+  const imported = validateTlsImport(undefined, undefined, `${intermediatePem}${leafPem}${chain.leafKeyPem}`);
+  const certs = extractCertificates(imported.certPem);
+  assert.equal(certs[0].subject.getField('CN').value, 'import-leaf');
+  assert.equal(certs[1]?.subject.getField('CN').value, 'import-intermediate');
+  assert.equal(certs.length, 2);
+  // The root is intentionally omitted from the imported public-PKI bundle.
+});
+
+test('validateTlsImport: rejects wrong key and clientAuth-only leaf', () => {
+  const chain = makeChain({ leafEku: ['clientAuth'] });
+  assert.throws(() => validateTlsImport(chain.leafPem, chain.rootKeyPem), /certificate and private key do not match/);
+  assert.throws(() => validateTlsImport(chain.leafPem, chain.leafKeyPem), /server authentication/);
+});
+
+test('validateTlsImport: rejects invalid and expired intermediate CAs', () => {
+  const badUsage = makeChain({ intermediateKeyUsage: ['digitalSignature'] });
+  assert.throws(() => validateTlsImport(undefined, undefined, `${badUsage.leafPem}${badUsage.intermediatePem}${badUsage.leafKeyPem}`), /cannot sign certificates/);
+  const expired = makeChain({ intermediateExpired: true });
+  assert.throws(() => validateTlsImport(undefined, undefined, `${expired.leafPem}${expired.intermediatePem}${expired.leafKeyPem}`), /not currently valid/);
+});
+
+test('validateTlsImport: rejects SAN extension containing only email/URI identities', () => {
+  const chain = makeChain({ leafSans: [{ type: 1, value: 'user@example.test' }, { type: 6, value: 'https://example.test' }] });
+  assert.throws(() => validateTlsImport(chain.leafPem, chain.leafKeyPem), /SAN must contain a DNS or IP/);
+});
+
+test('validateTlsImport: rejects signature-valid certificates with discontinuous issuer names', () => {
+  const chain = makeChain();
+  const intermediate = forge.pki.certificateFromPem(chain.intermediatePem);
+  intermediate.issuer.attributes = [{ name: 'commonName', shortName: 'CN', type: '2.5.4.3', value: 'not-the-root' }];
+  intermediate.sign(chain.rootKeyPair.privateKey, forge.md.sha256.create());
+  const altered = forge.pki.certificateToPem(intermediate);
+  const rootPem = forge.pki.certificateToPem(chain.root.cert);
+  assert.throws(() => validateTlsImport(undefined, undefined, `${chain.leafPem}${altered}${rootPem}${chain.leafKeyPem}`), /unrelated or incomplete/);
+});
+
 test('writeCustomTlsFiles: replacing an existing pair leaves both new files', () => {
   const dir = path.join(tmpDir, 'custom-import');
   writeCustomTlsFiles(dir, 'old-cert', 'old-key');
@@ -160,6 +200,50 @@ test('https server accepts the generated pair (rejectUnauthorized:false)', async
 // ---------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------
+
+function extractCertificates(pem) {
+  return (pem.match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g) ?? [])
+    .map((part) => forge.pki.certificateFromPem(part));
+}
+
+function makeChain(options = {}) {
+  const rootKeyPair = forge.pki.rsa.generateKeyPair(1024);
+  const intermediateKeyPair = forge.pki.rsa.generateKeyPair(1024);
+  const leafKeyPair = forge.pki.rsa.generateKeyPair(1024);
+  const makeCert = (subject, publicKey, issuerCert, issuerKey, ext, validity = {}) => {
+    const cert = forge.pki.createCertificate();
+    cert.publicKey = publicKey;
+    cert.serialNumber = `${Date.now()}${Math.random().toString(16).slice(2)}`;
+    cert.validity.notBefore = new Date(Date.now() - 60_000);
+    cert.validity.notAfter = new Date(Date.now() + 365 * DAY_MS);
+    Object.assign(cert.validity, validity);
+    cert.setSubject([{ name: 'commonName', value: subject }]);
+    cert.setIssuer(issuerCert ? issuerCert.subject.attributes : [{ name: 'commonName', value: subject }]);
+    cert.setExtensions(ext);
+    cert.sign(issuerKey, forge.md.sha256.create());
+    return cert;
+  };
+  const root = makeCert('import-root', rootKeyPair.publicKey, null, rootKeyPair.privateKey, [
+    { name: 'basicConstraints', cA: true, critical: true },
+    { name: 'keyUsage', keyCertSign: true, cRLSign: true, critical: true },
+  ], { notAfter: new Date(Date.now() + 10 * 365 * DAY_MS) });
+  const intermediate = makeCert('import-intermediate', intermediateKeyPair.publicKey, root, rootKeyPair.privateKey, [
+    { name: 'basicConstraints', cA: true, critical: true },
+    { name: 'keyUsage', ...(options.intermediateKeyUsage ? Object.fromEntries(options.intermediateKeyUsage.map((x) => [x, true])) : { keyCertSign: true }), critical: true },
+  ], options.intermediateExpired ? { notBefore: new Date(Date.now() - 2 * DAY_MS), notAfter: new Date(Date.now() - DAY_MS) } : {});
+  const leaf = makeCert('import-leaf', leafKeyPair.publicKey, intermediate, intermediateKeyPair.privateKey, [
+    { name: 'basicConstraints', cA: false },
+    ...(options.leafEku ? [{ name: 'extKeyUsage', ...Object.fromEntries(options.leafEku.map((x) => [x, true])) }] : [{ name: 'extKeyUsage', serverAuth: true }]),
+    { name: 'subjectAltName', altNames: options.leafSans ?? [{ type: 2, value: 'example.test' }] },
+  ]);
+  return {
+    root: { cert: root }, rootKeyPair,
+    intermediate, intermediatePem: forge.pki.certificateToPem(intermediate),
+    leaf, leafPem: forge.pki.certificateToPem(leaf),
+    leafKeyPem: forge.pki.privateKeyToPem(leafKeyPair.privateKey),
+    rootKeyPem: forge.pki.privateKeyToPem(rootKeyPair.privateKey),
+  };
+}
 
 /** Extract SAN entries of a forge cert as 'dns:<lower>' / 'ip:<lower>'. */
 function certificateSans(cert) {

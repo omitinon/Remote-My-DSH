@@ -20,6 +20,18 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
+// Node 20/22 do not expose a global CloseEvent (it landed as a global only in
+// Node 24). The browser bundle references `new CloseEvent(...)` inside the vm
+// sandbox, so provide a minimal Event-compatible stand-in on those versions.
+const CloseEvent = globalThis.CloseEvent ?? class CloseEvent extends Event {
+  constructor(type, init = {}) {
+    super(type);
+    this.code = init.code ?? 0;
+    this.reason = init.reason ?? '';
+    this.wasClean = init.wasClean ?? false;
+  }
+};
+
 /**
  * Build a fresh vm sandbox with a configurable sessionStorage + IndexedDB mock.
  * `idbStore` is the initial remembered record (or null for an empty store).

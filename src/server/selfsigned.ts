@@ -61,6 +61,44 @@ const RENEW_GRACE_MS = 30 * 24 * 3600 * 1000;
 /** Clock-skew buffer on notBefore. */
 const SKEW_BUFFER_MS = 60 * 60 * 1000;
 
+/** Write a small set of related files with recoverable temp/backup semantics. */
+export function recoverableWriteFiles(dir: string, files: Record<string, string>): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const nonce = `${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}`;
+  const entries = Object.entries(files).map(([name, content]) => ({
+    target: path.join(dir, name),
+    temp: path.join(dir, `${name}.${nonce}.tmp`),
+    backup: path.join(dir, `${name}.${nonce}.bak`),
+    content,
+  }));
+  const moved: typeof entries = [];
+  const installed = new Set<typeof entries[number]>();
+  try {
+    for (const entry of entries) fs.writeFileSync(entry.temp, entry.content, { mode: 0o600 });
+    for (const entry of entries) {
+      try { fs.chmodSync(entry.temp, 0o600); } catch { /* best effort */ }
+      if (fs.existsSync(entry.target)) { fs.renameSync(entry.target, entry.backup); moved.push(entry); }
+    }
+    for (const entry of entries) { fs.renameSync(entry.temp, entry.target); installed.add(entry); }
+    for (const entry of moved) {
+      try { fs.rmSync(entry.backup, { force: true }); } catch { /* best effort */ }
+    }
+  } catch (err) {
+    for (const entry of installed) {
+      try { fs.rmSync(entry.target, { force: true }); } catch { /* best effort */ }
+    }
+    for (const entry of moved.reverse()) {
+      try { if (fs.existsSync(entry.backup)) fs.renameSync(entry.backup, entry.target); } catch { /* best effort */ }
+    }
+    for (const entry of entries) {
+      for (const file of [entry.temp, entry.backup]) {
+        try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+      }
+    }
+    throw err;
+  }
+}
+
 /**
  * Probe the addresses a client may actually use to reach the gateway (v6):
  * every non-internal IPv4/IPv6 interface address + loopback + hostname.
@@ -98,27 +136,29 @@ export function ensureSelfSigned(dir: string): SelfSignedResult {
   const keyPath = path.join(dir, 'server-key.pem');
 
   if (fs.existsSync(keyPath) && fs.existsSync(certPath) && fs.existsSync(rootCaPath)) {
-    const leaf = readLeafCertificate(certPath);
-    const cachedSans = leaf ? certificateSans(leaf) : new Set<string>();
-    if (leaf && cachedSans.size > 0) {
-      const remaining = leaf.validity.notAfter.getTime() - Date.now();
-      if (remaining > RENEW_GRACE_MS && coversProbeSans(cachedSans)) {
-        const keyPem = fs.readFileSync(keyPath, 'utf8');
-        const certPem = fs.readFileSync(certPath, 'utf8');
-        const rootCaPem = fs.readFileSync(rootCaPath, 'utf8');
-        return {
-          dir,
-          rootCaPath,
-          certPath,
-          keyPath,
-          rootCaPem,
-          certPem,
-          keyPem,
-          sans: [...cachedSans],
-          renewed: false,
-        };
+    try {
+      const keyPem = fs.readFileSync(keyPath, 'utf8');
+      const certPem = fs.readFileSync(certPath, 'utf8');
+      const rootCaPem = fs.readFileSync(rootCaPath, 'utf8');
+      const leaf = forge.pki.certificateFromPem(certPem);
+      const root = forge.pki.certificateFromPem(rootCaPem);
+      const cachedSans = certificateSans(leaf);
+      const now = Date.now();
+      const leafUsage = leaf.getExtension('extKeyUsage') as { serverAuth?: boolean } | undefined;
+      const leafBasic = leaf.getExtension('basicConstraints') as { cA?: boolean } | undefined;
+      const rootBasic = root.getExtension('basicConstraints') as { cA?: boolean } | undefined;
+      const rootUsage = root.getExtension('keyUsage') as { keyCertSign?: boolean } | undefined;
+      const valid = leaf.validity.notBefore.getTime() <= now + SKEW_BUFFER_MS &&
+        leaf.validity.notAfter.getTime() > now + RENEW_GRACE_MS &&
+        root.validity.notBefore.getTime() <= now + SKEW_BUFFER_MS && root.validity.notAfter.getTime() > now &&
+        leafBasic?.cA === false && leafUsage?.serverAuth === true && rootBasic?.cA === true && rootUsage?.keyCertSign === true;
+      const key = forge.pki.privateKeyFromPem(keyPem);
+      const leafPublic = leaf.publicKey as forge.pki.rsa.PublicKey;
+      const keyMatches = key.n.toString(16) === leafPublic.n.toString(16) && key.e.toString(16) === leafPublic.e.toString(16);
+      if (valid && keyMatches && root.verify(leaf) && cachedSans.size > 0 && coversProbeSans(cachedSans)) {
+        return { dir, rootCaPath, certPath, keyPath, rootCaPem, certPem, keyPem, sans: [...cachedSans], renewed: false };
       }
-    }
+    } catch { /* damaged or mismatched cache is renewed below */ }
   }
 
   console.warn(
@@ -198,13 +238,12 @@ export function generateSelfSignedTls(dir: string): SelfSignedResult {
   // self-contained when the client installed the exported root CA.
   const certPem = `${leafPem}${rootCaPem}`;
 
-  fs.mkdirSync(dir, { recursive: true });
-  // 0600 best effort — POSIX only; Windows ignores the mode (NTFS ACLs are the
-  // user's call, mirroring verifier-ops.ts).
-  const fileMode = 0o600;
-  fs.writeFileSync(path.join(dir, 'root-ca.pem'), rootCaPem, { mode: fileMode });
-  fs.writeFileSync(path.join(dir, 'server-cert.pem'), certPem, { mode: fileMode });
-  fs.writeFileSync(path.join(dir, 'server-key.pem'), keyPem, { mode: fileMode });
+  recoverableWriteFiles(dir, {
+    'root-ca.pem': rootCaPem,
+    'server-cert.pem': certPem,
+    'server-key.pem': keyPem,
+  });
+
 
   return {
     dir,

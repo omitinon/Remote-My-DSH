@@ -25,7 +25,13 @@ import type { SessionManager } from '../session/manager.js';
 import type { Audit } from '../auth/audit.js';
 import type { LoginHandler } from '../auth/login.js';
 import { readReqBody, secureResponseHeaders } from './proxy-util.js';
-import { ensureSelfSigned, tlsDir, validateTlsImport, writeCustomTlsFiles } from './tls.js';
+import {
+  ensureSelfSigned,
+  serverFingerprint,
+  tlsDir,
+  validateTlsImport,
+  writeCustomTlsFiles,
+} from './tls.js';
 
 const BODY_LIMIT = 256 * 1024; // settings API / login POST body cap
 
@@ -161,6 +167,44 @@ export class SettingsApi {
     const run = this.mutationTail.then(fn, fn);
     this.mutationTail = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  /**
+   * Return a coherent tls:auto artifact set. ensureSelfSigned owns generation
+   * and renewal; validateTlsImport is the existing chain/key validator, so the
+   * settings API does not grow a second certificate policy. If a cached set is
+   * internally inconsistent (for example, a stale root beside a valid leaf),
+   * discard the controlled trio and let the normal generator repair it.
+   */
+  private async ensureAutoTlsSnapshot(cfg: GatewayConfig): Promise<string> {
+    const dir = tlsDir();
+    const paths = ['root-ca.pem', 'server-cert.pem', 'server-key.pem'].map((name) => path.join(dir, name));
+    let generated = ensureSelfSigned(dir);
+    const validate = (): void => {
+      // This also exercises the public leaf/key resolution contract used by the
+      // listener, while validateTlsImport verifies that the exported root signs
+      // the leaf (and that the three PEM files form one usable chain).
+      serverFingerprint(cfg);
+      const keyPem = fs.readFileSync(paths[2], 'utf8');
+      const certPem = fs.readFileSync(paths[1], 'utf8');
+      const rootCaPem = fs.readFileSync(paths[0], 'utf8');
+      validateTlsImport(undefined, undefined, `${keyPem}\n${certPem}\n${rootCaPem}`);
+    };
+    try {
+      validate();
+    } catch (firstError) {
+      for (const file of paths) {
+        try { fs.rmSync(file, { force: true }); } catch { /* let regeneration/final error decide */ }
+      }
+      generated = ensureSelfSigned(dir);
+      try {
+        validate();
+      } catch {
+        throw firstError;
+      }
+    }
+    if (generated.renewed) await this.deps.applyConfig(cfg, true);
+    return generated.rootCaPem;
   }
 
   /** Snapshot the two credential files before a mutation which may rewrite or
@@ -299,22 +343,23 @@ export class SettingsApi {
       try {
         const pathname = new URL(req.url ?? '/', 'http://localhost').pathname;
         if (pathname === '/api/remote-my-dsh/tls/ca' && req.method === 'GET') {
-          const cfg = this.deps.stateRef.read().cfg;
-          if (cfg.tls !== 'auto') { this.writeJson(res, 409, { ok: false, error: 'CA download requires tls:auto' }); return; }
-          const rootPath = path.join(tlsDir(), 'root-ca.pem');
-          let ca: string;
-          if (fs.existsSync(rootPath)) {
-            ca = fs.readFileSync(rootPath, 'utf8');
-          } else {
-            // Do not silently create a CA which differs from the pair currently
-            // served by the listener. ensureSelfSigned() reports renewal; when
-            // it had to generate material, applyConfig reloads the listener.
-            const generated = ensureSelfSigned(tlsDir());
-            if (generated.renewed) await this.deps.applyConfig(cfg, true);
-            ca = fs.readFileSync(rootPath, 'utf8');
-          }
-          res.writeHead(200, secureResponseHeaders({ 'content-type': 'application/x-pem-file', 'content-disposition': 'attachment; filename="remote-my-dsh-root-ca.pem"', 'cache-control': 'no-store' }));
-          res.end(ca);
+          // Treat download as a mutation: ensureSelfSigned may regenerate all
+          // three files and applyConfig may rebuild the listener. Queue it with
+          // import/config changes so the response can never straddle a swap.
+          await this.serializeMutation(async () => {
+            const cfg = this.deps.stateRef.read().cfg;
+            if (cfg.tls !== 'auto') {
+              this.writeJson(res, 409, { ok: false, error: 'CA download requires tls:auto' });
+              return;
+            }
+            const ca = await this.ensureAutoTlsSnapshot(cfg);
+            res.writeHead(200, secureResponseHeaders({
+              'content-type': 'application/x-pem-file',
+              'content-disposition': 'attachment; filename="remote-my-dsh-root-ca.pem"',
+              'cache-control': 'no-store',
+            }));
+            res.end(ca);
+          });
           return;
         }
         if (pathname === '/api/remote-my-dsh/tls/import' && req.method === 'POST') {

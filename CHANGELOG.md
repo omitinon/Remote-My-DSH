@@ -2,6 +2,23 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：TLS 证书事务与低版本 Node 测试兼容（2026-08-22）｜⏳ 未同步
+
+#### Changed
+
+- **`src/server/selfsigned.ts`、`src/server/tls.ts`**：自签证书的根 CA、叶证书和私钥改用可恢复的临时文件/备份交换事务写入；缓存复用前同时校验证书用途、有效期、根 CA 能签发叶证书、SAN 覆盖当前探测地址及私钥匹配，损坏或不一致时重新生成，避免留下混搭的 TLS 文件。自定义证书导入继续支持非 leaf-first bundle，并补强链路名称连续性、中间 CA 有效期/basicConstraints/keyUsage、叶证书 serverAuth 和 DNS/IP SAN 校验。
+- **`src/server/settings-api.ts`、`tests/integration/settings-api.test.js`、`tests/tls.test.js`**：CA 下载纳入设置 API 串行变更队列；下载前统一核验当前三件自签材料，发现缺失/不一致时重建并热重载，响应内容与实际服务叶证书保持同一 CA 链；新增非 auto TLS 拒绝、缺失材料修复、链路排序、用途/有效期/SAN/issuer 连续性和错误私钥回归。
+- **`tests/transport.test.js`、`tests/transport-refresh.test.js`**：为 Node 20/22 未提供全局 `CloseEvent` 的测试运行时，在 vm 沙箱加载前提供保留 `code`/`reason`/`wasClean` 的最小 Event 兼容兜底；优先使用原生全局，避免测试基建因 `ReferenceError` 失败。
+- **`.github/workflows/ci.yml`**：CI 固定使用 Node 22；测试直接 import `.ts` 并依赖 Node 22.6+ type stripping，因此不再宣称 Node 20 矩阵覆盖。包运行时 `engines >=20` 保持不变。
+
+#### Verification
+
+- `npm test`：Node 22 下 **324 tests / 323 pass / 1 skipped / 0 fail**；Node 20 与 24 下 transport/transport-refresh 两文件 33 用例全过。
+- `npm run test:protocol`：**41/41**。
+- `npm run pack:smoke`：通过（97 文件）。
+
+（来源：当前工作树 TLS/自签缓存、Settings API 与 transport 测试差异；以及 GitHub CI 的 CloseEvent 兼容性排查。未修改业务测试语义、`lib/` 或历史 archive 文档。）
+
 ### 本批次：自定义证书「选择文件」按钮主题化（2026-08-22）｜⏳ 未同步
 
 #### Changed

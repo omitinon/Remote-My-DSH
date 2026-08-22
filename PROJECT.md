@@ -53,7 +53,7 @@
 - **会话**：默认 `browser+2h` Browser 在线策略——WebSocket 在线期间会话一直有效（连接数驱动，父子会话共享连接计数），最后一条连接关闭后开始保留倒计时，断线 ≤保留时长可 resume；`session` 支持设置面板的简洁时长 `60s`/`30m`/`1h`（0 值按 30s 兜底），旧 `browser+` / `fixed:` 前缀兼容读取并统一为 Browser 在线语义；会话密钥 24h 链式轮换；token 轮换不杀已保持会话（旧 token 登录与 R 刷新凭据失效，保留显式吊销口）。
 - **配置与运行数据**：`crypto: auto` 仅在 `tls: <真实证书路径>` 于网关终结时让位；`allowIps`（IPv4/IPv6 精确地址与 CIDR）与 `knownProxy`（XFF 信任）可配；审计 JSONL 按 10MiB×3 轮转，不记录 token/proof/密文。
 - **UI 与运维**：登录页与设置面板使用 DSH 设计令牌（明暗主题、zh/en 中文兜底）；DSH 设置"远程访问"分区与 `remote-my-dsh` CLI 共用 `gateway.yml`，行为一致。
-- **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）；登录参数由 profile 持久化 Ed25519 身份签名，登录页在签名完整且有效时验签，兼容旧网关缺失签名字段的降级路径；登录页可显示 TLS 叶证书 SHA-256 指纹/SAN/签名公钥 ID，指纹异常返回 503，不泄露内部错误。
+- **安全基线**：登录失败指数退避（上限可配）、会话容量上限（1024 最老淘汰）、静态资产 cookie presence gate、内层 webServer 强制回环绑定（seam-probe fail-loud）；登录参数由 profile 持久化 Ed25519 身份签名，登录页在签名完整且有效时验签，兼容旧网关缺失签名字段的降级路径；登录页可显示 TLS 叶证书 SHA-256 指纹/SAN/签名公钥 ID，指纹异常返回 503，不泄露内部错误；自签 TLS 三件套采用可恢复事务写入，缓存复用会核对链/用途/有效期/SAN/私钥，设置 API CA 下载与证书变更串行化，避免返回与实际监听器不一致的 CA。
 
 完整字段语义见 §5.1；协议细节见 `PLAN.md` §5。
 
@@ -151,7 +151,7 @@ DSH Cordis host
 - `remote-refresh-registry.json`：设备绑定 + R 恢复凭据注册表（4096 上限，revoked/consumed 跨重启保留）。
 - `remote-audit.log` 及轮转文件：JSONL 审计记录。
 
-`tls: auto` 自签细节：首次生成 2048-bit RSA 根 CA（10 年）+ 叶子证书对（1 年）；**SAN 自动枚举**本机全部非内网 IPv4/IPv6 接口地址 + `127.0.0.1`/`::1` + `localhost` + 主机名；**换网络自动重签**——叶子到期或 SAN 不再覆盖当前地址时，下次启动/`remote-my-dsh ca` 自动重新生成（30 天续期宽限）；`remote-my-dsh ca` 导出自签根证书 PEM 与平台安装指引（Windows `certmgr.msc` / macOS 钥匙串“始终信任” / Linux `update-ca-certificates`），安装后浏览器零告警。**有固定域名时自签证书不含域名 SAN**，须用 `tls: <证书路径>` 配真证书（如 Let's Encrypt）。
+`tls: auto` 自签细节：首次生成 2048-bit RSA 根 CA（10 年）+ 叶子证书对（1 年）；**SAN 自动枚举**本机全部非内网 IPv4/IPv6 接口地址 + `127.0.0.1`/`::1` + `localhost` + 主机名；**换网络自动重签**——叶子到期或 SAN 不再覆盖当前地址时，下次启动/`remote-my-dsh ca` 自动重新生成（30 天续期宽限）。根 CA、叶证书和私钥以临时文件/备份交换方式成组落盘；启动与 CA 下载会校验缓存链路、用途、有效期、SAN 和密钥匹配，发现缺失或混搭即修复并重载监听器。`remote-my-dsh ca` 导出自签根证书 PEM 与平台安装指引（Windows `certmgr.msc` / macOS 钥匙串“始终信任” / Linux `update-ca-certificates`），安装后浏览器零告警。**有固定域名时自签证书不含域名 SAN**，须用 `tls: <证书路径>` 配真证书（如 Let's Encrypt）。
 
 审计：`<profile>/remote-audit.log`（JSONL 结构化），单文件默认 10MB 上限、超出轮转保留 3 份历史（`audit.maxBytes` / `audit.keep` 可配，keep 1–10）。事件：`login-ok` / `login-fail` / `ratelimit` / `session-create` / `session-close` / `rotate`（含 verifier-changed 轮换检测）/ `resume` / `frame-error` / `upgrade-reject` / `config-read` / `config-write` / `enable` / `token-rotate` / `token-disable` / `logout-all`。不记录 token、proof、密文内容。
 

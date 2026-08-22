@@ -6,6 +6,7 @@
 
 #### Changed
 
+- **`.github/workflows/release.yml`**：Trusted Publishing 发布 runner 的 Node.js `22` → `24`，满足 npm OIDC 发布所需的新版本 Node/npm 运行环境。
 - **`package.json`**：版本 `0.1.0` → `0.1.1`；tag `v0.1` 重命名为 `v0.1.0`（老 tag 规范化为三段式）。
 - **发布内容**：v0.1.1 聚合 v0.1 之后的 4 个代码提交——登录参数 Ed25519 签名 + TLS 叶证书指纹核对（`d62731d`）、TLS 证书事务化写入与自定义链校验 + 低版本 Node 测试兼容（`6dd6625`、`db604f1`）、设置面板「Token 轮换周期」设置项（`318308c`）——即 GitHub Release 文案「一点安全加固，设置页UI小改」。
 - **发布方式**：推送 `v0.1.1` tag 触发 `release.yml`（Trusted Publishing/OIDC）自动 `npm publish --provenance`。

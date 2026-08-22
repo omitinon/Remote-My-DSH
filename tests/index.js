@@ -14,9 +14,11 @@
 
 import './protocol.test.js';
 import './engine.test.js';
+import './integrity.test.js';
 import './allowips.test.js';
 import './config.test.js';
 import './loopback.test.js';
+import './listener.test.js';
 import './verifier.test.js';
 import './refresh.test.js';
 import './device-binding.test.js';
@@ -31,11 +33,13 @@ import './integration/hot-reload.test.js';
 import './integration/insecure-remote.test.js';
 import './integration/token-tier.test.js';
 import './integration/refresh.test.js';
+import './integration/login-register-seq.test.js';
 import './security.test.js';
 import './package.test.js';
 import './wsutil.test.js';
 import './transport.test.js';
 import './mobile-adapt.test.js';
+import './login-page.test.js';
 import './transport-refresh.test.js';
 import './device-refresh-client.test.js';
 import './session.test.js';

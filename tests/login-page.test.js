@@ -66,3 +66,15 @@ test('registration body and frame decode failures remain best-effort after seq b
   assert.match(login, /device registration control frame failed/);
   assert.match(login, /seqS2cNext: s2cConsumedByReg \? seqS2cNext \+ 1 : seqS2cNext/);
 });
+
+test('login page uses a masked text input plus a clipboard paste button (no secure keyboard)', () => {
+  // The token field must be a plain text input (visually masked via CSS) so
+  // mobile platforms do not swap in the paste-blocking "secure keyboard".
+  assert.match(html, /id="token"[^>]*type="text"/);
+  assert.doesNotMatch(html, /id="token"[^>]*type="password"/);
+  assert.match(html, /id="paste"[^>]*data-i18n="pasteToken"/);
+  assert.match(login, /navigator\.clipboard\.readText/);
+  assert.match(login, /pasteToken:/);
+  assert.match(login, /errClipboard:/);
+  assert.match(bundle, /navigator\.clipboard/);
+});

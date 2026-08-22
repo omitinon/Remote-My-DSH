@@ -36,9 +36,11 @@
         <div class="field">
           <label for="token" data-i18n="tokenLabel">访问令牌</label>
           <div class="token-entry">
-            <input id="token" name="token" type="password" inputmode="text"
-                   autocomplete="current-password" data-i18n-placeholder="tokenPlaceholder"
+            <input id="token" name="token" type="text" inputmode="text"
+                   autocomplete="off" autocapitalize="none" autocorrect="off"
+                   data-i18n-placeholder="tokenPlaceholder"
                    placeholder="粘贴访问令牌" required spellcheck="false" autofocus>
+            <button id="paste" type="button" class="secondary" data-i18n="pasteToken">粘贴</button>
           </div>
           <p class="hint" data-i18n="qrPlanned">二维码登录功能将要实现；当前请手动输入访问令牌。</p>
         </div>

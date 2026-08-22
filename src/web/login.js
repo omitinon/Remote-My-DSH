@@ -84,6 +84,8 @@ const I18N = {
     errParamsIncomplete: '参数不完整',
     errLoadParams: '无法获取登录参数。请确认已连接到网关地址，然后点「重试」。',
     errTokenRequired: '请输入访问令牌。',
+    pasteToken: '粘贴',
+    errClipboard: '无法读取剪贴板：请先在电脑上复制令牌，或在键盘可用时手动输入。',
     errNetwork: '网络错误，请重试。',
     errBadToken: '访问令牌错误。',
     errRateLimited: '尝试过于频繁，请稍后重试。',
@@ -125,6 +127,8 @@ const I18N = {
     errParamsIncomplete: 'Incomplete parameters',
     errLoadParams: 'Could not fetch login parameters. Make sure you are connected to the gateway address, then click "Retry".',
     errTokenRequired: 'Please enter your access token.',
+    pasteToken: 'Paste',
+    errClipboard: 'Could not read the clipboard. Copy the token on the PC first, or type it manually if the keyboard allows.',
     errNetwork: 'Network error. Please try again.',
     errBadToken: 'Incorrect access token.',
     errRateLimited: 'Too many attempts. Please try again later.',
@@ -194,6 +198,33 @@ const tokenInput = document.getElementById('token');
 const rememberInput = document.getElementById('remember');
 const submitBtn = document.getElementById('submit');
 const errorEl = document.getElementById('error');
+
+// Paste helper (login.html #paste): reads the clipboard under the click's
+// user gesture instead of relying on a long-press paste. The token field is a
+// masked text input (see style.css #token), so mobile platforms do not swap
+// in the "secure keyboard", which disables clipboard paste. navigator.clipboard
+// only exists in secure contexts (https) — we require those for login anyway;
+// if it is missing, drop the button rather than show a dead control.
+const pasteBtn = document.getElementById('paste');
+if (pasteBtn && typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
+  pasteBtn.addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (typeof text !== 'string' || text.length === 0) {
+        showError(t.errClipboard);
+        return;
+      }
+      tokenInput.value = text;
+      clearError();
+      tokenInput.focus();
+    } catch {
+      showError(t.errClipboard);
+    }
+  });
+} else if (pasteBtn) {
+  pasteBtn.remove();
+}
+
 let params = null;
 let loadFailed = false;
 let loadParamsInFlight = null;

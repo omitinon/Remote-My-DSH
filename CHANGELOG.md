@@ -2,6 +2,19 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：登录页防安全键盘（掩码文本框 + 剪贴板粘贴按钮）+ 测试聚合补齐（2026-08-23）｜✅ 已同步
+
+#### Changed
+
+- **`src/web/login.html`**：token 输入框 `type="password"` → `type="text"`（`autocomplete="off"` / `autocapitalize="none"` / `autocorrect="off"`），并新增「粘贴」辅助按钮（`id="paste"`）。根因：手机平台（尤其国产 ROM/浏览器）对密码框强制启用**安全键盘**并禁用剪贴板粘贴，与登录页「粘贴访问令牌」的交互直接冲突。
+- **`src/web/style.css`**：`#token` 视觉掩码 `-webkit-text-security: disc`（Chrome/Safari/Edge 生效，Firefox 桌面显示明文——单用户登录页可接受）；粘贴按钮走 `button.secondary` 挤窄样式。
+- **`src/web/login.js`**：粘贴按钮在点击手势内用 `navigator.clipboard.readText()` 读取剪贴板并填充输入框；`navigator.clipboard` 不存在（非安全上下文）时移除按钮避免死控件；新增 `pasteToken` / `errClipboard` 中英文案。
+- **`tests/login-page.test.js`**：+1 条断言（输入框为 text 非 password、粘贴按钮存在、clipboard 逻辑入 bundle）。
+- **`tests/index.js`**：**聚合补齐**——`login-page.test.js`、`integrity.test.js`、`listener.test.js`、`integration/login-register-seq.test.js` 四个文件此前未在聚合入口中引用。Node 24 下 `node --test tests/` 仅执行 `tests/index.js` 聚合集（见该文件头注释），这 4 个文件**从未在 `npm test` 中运行**（login-page 8 条 + 其余 12 条 = 20 条）；补齐后全量 `npm test` 由 325 升至 **345**（21 套件）。
+- **`AGENTS.md`**：验证入口测试数 325 → 345（21 套件）。
+
+（来源：用户反馈"设置复杂密码后手机弹安全键盘、无法复制粘贴"——`type="password"` 触发平台安全键盘；聚合缺口为对比 `node --test tests/` 与单文件运行结果不一致时自查发现（此前 login-page 断言对构建产物有效但对全量计数无贡献）。全量 `npm test` 345 条（21 套件：344 通过 0 失败 1 跳过）+ `npm run build` 通过。Git 提交含 `src/web/login.html`、`src/web/style.css`、`src/web/login.js`、`tests/login-page.test.js`、`tests/index.js`、`AGENTS.md`、`CHANGELOG.md`。）
+
 ### 本批次：登录验签 noble 回退（仅安全上下文内）+ 非安全上下文明确提示（2026-08-23）｜✅ 已同步
 
 #### Changed

@@ -153,6 +153,20 @@ form {
   flex: 1;
 }
 
+/* Token input visual masking + paste helper (see login.html): the field is a
+ * plain text input so mobile platforms do NOT swap in the "secure keyboard"
+ * (which disables clipboard paste). Mask the value visually; Firefox desktop
+ * (no -webkit-text-security) shows it in clear — acceptable on this
+ * single-user login page. */
+#token {
+  -webkit-text-security: disc;
+}
+
+.token-entry button.secondary {
+  flex: none;
+  padding: 0 14px;
+}
+
 .field input {
   width: 100%;
   min-height: 48px;

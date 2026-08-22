@@ -34,6 +34,8 @@ import { handleRpcFrame } from './rpc-proxy.js';
 import { confirmConnectFrame, startEventPump } from './ws-proxy.js';
 import {
   acceptWebSocket,
+  MAX_WS_CONNECT_BODY_BYTES,
+  MAX_WS_FRAME_BODY_BYTES,
   PENDING_UPGRADE_TIMEOUT_MS,
   readFirstWsMessage,
   tryExtractFirstWsMessage,
@@ -44,6 +46,8 @@ export { secureResponseHeaders };
 
 export interface ProxyRequestOptions {
   // Reserved for future use (v8 dropped the v7 injectIndex option, D20).
+  /** Server-side diagnostic hook; never expose the error to the client. */
+  onError?: (scope: string, err: unknown) => void;
 }
 
 /**
@@ -108,7 +112,7 @@ export async function proxyRequest(
     }
     return;
   }
-  await proxyToInner(innerCtx.innerPort, req, res);
+  await proxyToInner(innerCtx.innerPort, req, res, _opts);
 }
 
 /**
@@ -151,6 +155,16 @@ export async function proxyUpgrade(
     }
 
     // --- crypto:on first-frame key confirmation ---------------------------
+    // `head` is already owned by Node's HTTP upgrade parser. Do not hand an
+    // oversized early packet to WsEndpoint: its constructor copies the head
+    // synchronously before the WS frame cap can reject it. A head beyond the
+    // unauthenticated connect cap is closed through the normal WS 1009 path.
+    if (head && head.length > MAX_WS_CONNECT_BODY_BYTES) {
+      acceptWebSocket(req, socket);
+      const outer = new WsEndpoint(socket, false, undefined, { maxMessageBodyBytes: MAX_WS_CONNECT_BODY_BYTES });
+      outer.close(1009);
+      return;
+    }
     // bootstrap.js sends the connect frame from _handleRawOpen, which fires only
     // AFTER the outer socket opens — so the 101 must go out before the frame can
     // arrive. Two cases:
@@ -158,7 +172,17 @@ export async function proxyUpgrade(
     //      so a bad frame can still be rejected with a plaintext 403 (v7);
     //   b) real client: 101 first, then confirm the first WS message within the
     //      pending-upgrade cap. Never touch the inner server on failure.
-    const early = head && head.length > 0 ? tryExtractFirstWsMessage(head) : null;
+    let early: ReturnType<typeof tryExtractFirstWsMessage>;
+    try {
+      early = head && head.length > 0 ? tryExtractFirstWsMessage(head) : null;
+    } catch {
+      // Complete/declared oversized early data is still a WS protocol close,
+      // not an HTTP auth decision. Accept first, then let the capped endpoint
+      // emit 1009 without buffering the declared body.
+      acceptWebSocket(req, socket);
+      const outer = new WsEndpoint(socket, false, head, { maxMessageBodyBytes: MAX_WS_CONNECT_BODY_BYTES });
+      return;
+    }
     if (early) {
       const conf = await confirmConnectFrame(innerCtx, early.data);
       if (!conf.ok) {
@@ -167,13 +191,16 @@ export async function proxyUpgrade(
         return;
       }
       acceptWebSocket(req, socket);
-      const outer = new WsEndpoint(socket, false, head.subarray(early.consumed));
+      const outer = new WsEndpoint(socket, false, head.subarray(early.consumed), {
+        maxMessageBodyBytes: MAX_WS_CONNECT_BODY_BYTES,
+      });
+      outer.setMessageBodyLimit(MAX_WS_FRAME_BODY_BYTES);
       void startEventPump(innerCtx, outer, req, conf.session, conf.realPath);
       return;
     }
 
     acceptWebSocket(req, socket);
-    const outer = new WsEndpoint(socket, false, head);
+    const outer = new WsEndpoint(socket, false, head, { maxMessageBodyBytes: MAX_WS_CONNECT_BODY_BYTES });
     let connect;
     try {
       connect = await readFirstWsMessage(outer, PENDING_UPGRADE_TIMEOUT_MS);
@@ -188,6 +215,7 @@ export async function proxyUpgrade(
       outer.close(1008);
       return;
     }
+    outer.setMessageBodyLimit(MAX_WS_FRAME_BODY_BYTES);
     void startEventPump(innerCtx, outer, req, conf.session, conf.realPath);
   } catch {
     try {
@@ -202,7 +230,12 @@ export async function proxyUpgrade(
 // Plaintext reverse proxy
 // ---------------------------------------------------------------------------
 
-async function proxyToInner(innerPort: number, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function proxyToInner(
+  innerPort: number,
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: ProxyRequestOptions,
+): Promise<void> {
   const out = http.request({
     host: '127.0.0.1',
     port: innerPort,
@@ -211,20 +244,19 @@ async function proxyToInner(innerPort: number, req: IncomingMessage, res: Server
     headers: rewriteHeaders(req.headers, innerPort),
   });
   out.on('error', (err) => {
-    if (!res.headersSent) {
-      res.writeHead(502, secureResponseHeaders());
-      res.end(String(err.message));
-    } else {
-      res.destroy();
-    }
+    opts.onError?.('inner-request', err);
+    finishProxyError(res);
   });
-  out.on('response', (innerRes) => handleInnerResponse(innerRes, res));
+  out.on('response', (innerRes) => handleInnerResponse(innerRes, res, opts));
   try {
     await pipeBody(req, out, MAX_BODY_BYTES);
-  } catch {
+  } catch (err) {
+    opts.onError?.('request-body', err);
     if (!res.headersSent) {
       res.writeHead(413, secureResponseHeaders());
       res.end();
+    } else {
+      finishProxyError(res);
     }
   }
 }
@@ -262,10 +294,48 @@ function stripGatewayCookie(header: string): string | undefined {
   return kept.length > 0 ? kept.join('; ') : undefined;
 }
 
-function handleInnerResponse(innerRes: IncomingMessage, res: ServerResponse): void {
+function handleInnerResponse(innerRes: IncomingMessage, res: ServerResponse, opts: ProxyRequestOptions): void {
+  let ended = false;
+  const endOnce = (): void => {
+    if (ended) return;
+    ended = true;
+    if (!res.writableEnded && !res.destroyed) res.end();
+  };
+  const fail = (err: unknown): void => {
+    opts.onError?.('inner-response', err);
+    if (ended || res.writableEnded || res.destroyed) return;
+    ended = true;
+    if (!res.headersSent) {
+      res.writeHead(502, secureResponseHeaders({ 'content-type': 'text/plain; charset=utf-8' }));
+      res.end('bad gateway');
+    } else {
+      res.end();
+    }
+  };
+  innerRes.once('error', fail);
+  innerRes.once('aborted', () => fail(new Error('inner response aborted')));
+  innerRes.once('end', endOnce);
+  innerRes.once('close', () => {
+    if (!innerRes.complete) fail(new Error('inner response closed before completion'));
+    else endOnce();
+  });
+  res.once('error', () => {
+    ended = true;
+    innerRes.destroy();
+  });
   const headers = passthroughSecurityHeaders(innerRes.headers);
   res.writeHead(innerRes.statusCode ?? 200, headers);
   innerRes.pipe(res);
+}
+
+function finishProxyError(res: ServerResponse): void {
+  if (res.writableEnded || res.destroyed) return;
+  if (!res.headersSent) {
+    res.writeHead(502, secureResponseHeaders({ 'content-type': 'text/plain; charset=utf-8' }));
+    res.end('bad gateway');
+  } else {
+    res.end();
+  }
 }
 
 /** Proxied responses keep the inner headers (+nosniff/no-referrer) and NEVER

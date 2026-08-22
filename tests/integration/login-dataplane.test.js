@@ -38,6 +38,14 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
     assert.match(r.body.toString('utf8'), /访问令牌/);
   });
 
+  test('non-GET /remote/login-params returns 405 without consuming challenge quota', async () => {
+    const r = await httpJson(gw, '/remote/login-params', { method: 'POST', json: {} });
+    assert.equal(r.status, 405);
+    assert.equal(r.headers.allow, 'GET');
+    const get = await httpJson(gw, '/remote/login-params');
+    assert.equal(get.status, 200);
+  });
+
   test('GET /remote/login-params returns salt/challenge/ECDH/iterations', async () => {
     const r = await httpJson(gw, '/remote/login-params');
     assert.equal(r.status, 200);
@@ -267,6 +275,26 @@ describe('crypto:on 登录闭环与数据面 (PLAN §9 组2/组4)', () => {
       ok: false,
       error: { code: 'workspace.conflict', message: 'already registered' },
     });
+  });
+
+  test('framed inner transport errors use a stable public message and retain server diagnostics', async () => {
+    const carrier = await rpcFrame(gw, session, pingReq('proxy-request-error-1', '/api/proxy-request-error'));
+    assert.equal(carrier.status, 200);
+    const frames = await decodeStream(session, carrier.body);
+    const frame = frames.find((item) => item.payload.t === 'res');
+    assert.ok(frame, 'framed error carries a response envelope');
+    assert.equal(frame.payload.status, 502);
+    assert.ok(frame.payload.body, 'framed error carries a response body');
+    const publicBody = td.decode(core.unb64(frame.payload.body));
+    assert.equal(publicBody, 'bad gateway');
+    assert.equal(publicBody.includes('inner secret request detail'), false);
+
+    const auditPath = path.join(env.home, 'profiles', 'web', 'remote-audit.log');
+    const records = fs.readFileSync(auditPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    const diagnostic = records.find((entry) => entry.event === 'frame-error' && entry.reason === 'inner-request');
+    assert.ok(diagnostic, 'inner request error was audited');
+    assert.equal(typeof diagnostic.error, 'string');
+    assert.ok(diagnostic.error.length > 0);
   });
 
   test('unknown sessionId -> 401; same-seq replay -> 409', async () => {

@@ -424,6 +424,13 @@ function isSeparator(text) {
   return String(text).trim() === '|';
 }
 
+// Avoid feeding our own text writes back into the body MutationObserver. DSH
+// may deliver a mutation for every assignment, so unchanged values must stay
+// untouched while genuine data/language changes still flow through normally.
+function setTextContentIfChanged(el, value) {
+  if (el.textContent !== value) el.textContent = value;
+}
+
 // Compact render of the stats bar. Original segment texts are cached in
 // el.dataset.dshFull; separators and unknown shapes are never rewritten. The
 // bar ALWAYS shows the compact text (user feedback 2026-08-20: it must not flip
@@ -456,7 +463,7 @@ function renderStats() {
         el.dataset.dshFull = cur; // external re-render replaced the text
       }
     }
-    el.textContent = compactStatText(el.dataset.dshFull);
+    setTextContentIfChanged(el, compactStatText(el.dataset.dshFull));
   }
 }
 
@@ -487,7 +494,7 @@ function showStatsTip() {
     statsTip.className = STATS_TIP_CLASS;
     root.appendChild(statsTip);
   }
-  statsTip.textContent = statsFullText();
+  setTextContentIfChanged(statsTip, statsFullText());
   statsTip.style.display = '';
 }
 
@@ -569,7 +576,7 @@ function restoreStats() {
   for (const el of root.children) {
     if (el.className === STATS_TIP_CLASS) continue; // the bubble is our own child
     if (el.dataset && el.dataset.dshFull !== undefined) {
-      el.textContent = el.dataset.dshFull;
+      setTextContentIfChanged(el, el.dataset.dshFull);
       delete el.dataset.dshFull;
     }
   }
@@ -604,7 +611,7 @@ function renderClockLines() {
       if (compacted === el.dataset.dshFull) {
         delete el.dataset.dshFull; // no-op compaction — leave the row untouched
       } else {
-        el.textContent = compacted;
+        setTextContentIfChanged(el, compacted);
       }
     }
   }
@@ -616,7 +623,7 @@ function restoreClockLines() {
     if (!els) continue;
     for (const el of els) {
       if (el.dataset && el.dataset.dshFull !== undefined) {
-        el.textContent = el.dataset.dshFull;
+        setTextContentIfChanged(el, el.dataset.dshFull);
         delete el.dataset.dshFull;
       }
     }
@@ -705,10 +712,10 @@ function schedulePhase2Sync() {
 function syncSettingsLabels() {
   const cells = document.querySelectorAll(SEL.settingsNavCell);
   for (const cell of cells) {
-    if (cell.dataset && cell.dataset.label === undefined) {
-      const span = cell.querySelector(SEL.settingsNavLabel);
-      cell.dataset.label = (span && span.textContent ? span.textContent.trim() : '') || cell.textContent.trim();
-    }
+    if (!cell.dataset) continue;
+    const span = cell.querySelector(SEL.settingsNavLabel);
+    const label = (span && span.textContent ? span.textContent.trim() : '') || cell.textContent.trim();
+    if (cell.dataset.label !== label) cell.dataset.label = label;
   }
 }
 

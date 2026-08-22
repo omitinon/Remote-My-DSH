@@ -26,7 +26,10 @@ export const PENDING_UPGRADE_TIMEOUT_MS = 10_000;
  * until an attacker-sized payload arrives. Kept as an independent constant
  * here to avoid an import cycle (proxy.ts imports this module).
  */
-const MAX_WS_FRAME_BODY_BYTES = Math.ceil((160 * 1024 * 1024 * 4) / 3) + 8192;
+export const MAX_WS_FRAME_BODY_BYTES = Math.ceil((160 * 1024 * 1024 * 4) / 3) + 8192;
+/** Outer WS connect/unauthenticated messages are intentionally much smaller than
+ * trusted RPC carriers. This bounds declared lengths before authentication. */
+export const MAX_WS_CONNECT_BODY_BYTES = 64 * 1024;
 
 /** Message opcodes (exported for the data-plane evt framing in proxy.ts). */
 export const WS_OP_TEXT = OP_TEXT;
@@ -110,10 +113,17 @@ export class WsEndpoint {
   private closing = false;
   private sendQueue: Promise<void> = Promise.resolve();
   private fragmented: { opcode: number; chunks: Buffer[]; total: number } | null = null;
+  private maxMessageBodyBytes = MAX_WS_FRAME_BODY_BYTES;
   private onMessageCbs: ((msg: WsMessage) => void)[] = [];
   private onCloseCbs: (() => void)[] = [];
 
-  constructor(socket: Duplex, maskOutgoing: boolean, head?: Buffer) {
+  constructor(socket: Duplex, maskOutgoing: boolean, head?: Buffer, opts?: { maxMessageBodyBytes?: number }) {
+    if (opts?.maxMessageBodyBytes !== undefined) {
+      if (!Number.isSafeInteger(opts.maxMessageBodyBytes) || opts.maxMessageBodyBytes < 0 || opts.maxMessageBodyBytes > MAX_WS_FRAME_BODY_BYTES) {
+        throw new RangeError('gateway: invalid WS message size cap');
+      }
+      this.maxMessageBodyBytes = opts.maxMessageBodyBytes;
+    }
     this.socket = socket;
     this.maskOutgoing = maskOutgoing;
     this.buffer = head && head.length > 0 ? Buffer.from(head) : Buffer.alloc(0);
@@ -184,6 +194,14 @@ export class WsEndpoint {
     return this.closed;
   }
 
+  /** Change the message cap after the unauthenticated connect phase. */
+  setMessageBodyLimit(maxBodyBytes: number): void {
+    if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0 || maxBodyBytes > MAX_WS_FRAME_BODY_BYTES) {
+      throw new RangeError('gateway: invalid WS message size cap');
+    }
+    this.maxMessageBodyBytes = maxBodyBytes;
+  }
+
   /** Apply transport backpressure to a Node-side peer without dropping data. */
   pauseInput(): void {
     const socket = this.socket as Duplex & { pause?: () => void };
@@ -221,7 +239,7 @@ export class WsEndpoint {
       // protocol-error close instead.
       let f: ParsedFrame | null;
       try {
-        f = tryParseWsFrame(this.buffer);
+        f = tryParseWsFrame(this.buffer, this.maxMessageBodyBytes);
       } catch {
         this.close(1009);
         return;
@@ -259,7 +277,7 @@ export class WsEndpoint {
       }
       // B1: bound the accumulated body of a fragmented message — a peer that
       // declares a huge continuation is trying to force unbounded buffering.
-      if (this.fragmented.total + payload.length > MAX_WS_FRAME_BODY_BYTES) {
+      if (this.fragmented.total + payload.length > this.maxMessageBodyBytes) {
         this.close(1009);
         return;
       }
@@ -277,6 +295,10 @@ export class WsEndpoint {
       if (fin) {
         this.emitMessage(payload, opcode);
       } else {
+        if (payload.length > this.maxMessageBodyBytes) {
+          this.close(1009);
+          return;
+        }
         this.fragmented = { opcode, chunks: [payload], total: payload.length };
       }
       return;
@@ -339,7 +361,7 @@ export function tryExtractFirstWsMessage(bytes: Buffer): { data: Buffer; opcode:
   if (!bytes || bytes.length === 0) return null;
   let off = 0;
   while (off < bytes.length) {
-    const f = tryParseWsFrame(bytes.subarray(off));
+    const f = tryParseWsFrame(bytes.subarray(off), MAX_WS_CONNECT_BODY_BYTES);
     if (!f) return null; // incomplete frame — keep waiting
     if (f.opcode === 0x8 || f.opcode === 0x0) return null; // close / continuation
     if (f.opcode === 0x9 || f.opcode === 0xa) {
@@ -391,7 +413,7 @@ interface ParsedFrame {
 }
 
 /** Try to parse exactly one WS frame from the front of `buf`. */
-function tryParseWsFrame(buf: Buffer): ParsedFrame | null {
+function tryParseWsFrame(buf: Buffer, maxBodyBytes = MAX_WS_FRAME_BODY_BYTES): ParsedFrame | null {
   if (buf.length < 2) return null;
   const b0 = buf[0];
   const b1 = buf[1];
@@ -412,11 +434,14 @@ function tryParseWsFrame(buf: Buffer): ParsedFrame | null {
     // and the caller (onData / proxyUpgrade) closes the connection — a remote
     // anonymous client declaring a multi-GB frame must not make the gateway
     // buffer for it nor crash the data handler.
-    if (big > MAX_WS_FRAME_BODY_BYTES) {
+    if (big > BigInt(maxBodyBytes)) {
       throw new Error('gateway: WS frame exceeds the size cap');
     }
     len = Number(big);
     offset = 10;
+  }
+  if (len > maxBodyBytes) {
+    throw new Error('gateway: WS frame exceeds the size cap');
   }
   let maskKey: Buffer | null = null;
   if (masked) {

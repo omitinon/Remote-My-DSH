@@ -421,6 +421,11 @@ export async function apply(ctx: Context): Promise<void> {
           return;
         }
         if (pathname === '/remote/login-params') {
+          if (req.method !== 'GET') {
+            res.writeHead(405, secureResponseHeaders({ allow: 'GET' }));
+            res.end();
+            return;
+          }
           const retryAfter = paramsPullAllowed(clientIp(req));
           if (retryAfter !== null) {
             // m1: per-IP quota hit — distinct 429 from the challenge-table-full
@@ -486,7 +491,9 @@ export async function apply(ctx: Context): Promise<void> {
           res.end();
           return;
         }
-        await proxyRequest(proxyCtx, req, res);
+        await proxyRequest(proxyCtx, req, res, {
+          onError: (scope, err) => logger.warn('gateway proxy %s error: %s', scope, (err as Error)?.message ?? String(err)),
+        });
       } catch (err) {
         if (err instanceof RateLimitedError) {
           // Challenge table full (login-params): a client-side retryable

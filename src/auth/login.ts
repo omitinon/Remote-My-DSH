@@ -47,6 +47,17 @@ const REFRESH_ENVELOPE_OP = 'refresh-envelope';
 const DEVICE_PROOF_RESPONSE_OP = 'device-proof-response';
 const DEVICE_PROOF_REQUIRED = 'device-proof-required';
 
+/** Return one stable key representation for equivalent base64 spellings.
+ * Invalid input remains distinct; validation still happens in the proof path. */
+function normalizeRefreshB64(value: string): string {
+  if (!value) return '';
+  try {
+    return core.b64(core.unb64(value));
+  } catch {
+    return `invalid:${value}`;
+  }
+}
+
 export interface LoginResponse {
   status: number;
   json: Record<string, unknown>;
@@ -79,7 +90,10 @@ export class LoginHandler {
   private cfg: GatewayConfig;
   private crypto: boolean;
   private inFlight = 0;
-  /** Same device/rid refresh requests share one rotation promise. */
+  /** Identical device-proof submissions share one rotation promise. The key
+   * includes every proof input, not merely device/rid: otherwise two distinct
+   * one-shot challenges (or nonce/proof submissions) could receive the same
+   * session, cookie, and response envelope. */
   private refreshFlights = new Map<string, Promise<LoginResponse>>();
 
   constructor(opts: LoginHandlerOptions) {
@@ -577,10 +591,20 @@ export class LoginHandler {
     const deviceId = String(parsed.deviceId);
     const current = this.devices.lookupDevice(deviceId);
     if (current) {
-      // Install the flight before any await/challenge consumption. Identical
-      // concurrent submissions for one device/current rid receive the same
-      // eventual result and can never mint two sessions.
-      const flightKey = `${deviceId}:${current.ridHex}`;
+      // Keep idempotency for the exact same submission, but never share a
+      // response across distinct one-shot challenges or proof submissions.
+      // Canonicalizing the encoded fields makes equivalent base64 spellings
+      // share, while nonce/proof remain part of the binding as well.
+      const challenge = typeof parsed.challenge === 'string' ? parsed.challenge : '';
+      const nonce = typeof parsed.nonce === 'string' ? parsed.nonce : '';
+      const proof = typeof parsed.proof === 'string' ? parsed.proof : '';
+      const flightKey = JSON.stringify([
+        deviceId,
+        current.ridHex,
+        normalizeRefreshB64(challenge),
+        normalizeRefreshB64(nonce),
+        normalizeRefreshB64(proof),
+      ]);
       const existing = this.refreshFlights.get(flightKey);
       if (existing) return existing;
       const flight = this.handleDeviceProofRefreshCore(req, parsed, current, flightKey);

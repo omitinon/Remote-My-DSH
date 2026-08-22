@@ -7,8 +7,9 @@
 //     conf frame decrypts under the derived Ks (crypto:on), cookie carries
 //     Max-Age=7200, 'once' consumes the rid (second use -> 401 consumed), the
 //     failure paths return the right status/reason, and the limiter key is
-//     refresh:<ridHex>.
-//   - login remember=true carries `r` in the response (crypto:on and off).
+//     device:<deviceId> (the former naked-R refresh path is removed).
+//   - login remember=true carries only an encrypted refreshEnvelope (crypto:on);
+//     crypto:off rejects remember before issuing any refresh material.
 //
 // NOTE: these import the TypeScript sources directly (like verifier.test.js);
 // LoginHandler is constructed with the real ChallengeTable / RateLimiter /
@@ -79,8 +80,8 @@ function makeHandler(store, cfg) {
 }
 
 /**
- * Device-bind an R so the legacy/anonymous refresh path (①) can pass the
- * device gate. Mint an R, derive its ridHex, and register a device owning it.
+ * Seed a device registry record for proof-flow tests. Mint an R, derive its
+ * ridHex for registry/test protocol material, and register a device owning it.
  */
 async function bindRToDevice(devices, store, cfg, rBlob) {
   const raw = core.unb64(rBlob);

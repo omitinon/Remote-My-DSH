@@ -38,3 +38,31 @@ test('login page branding and security notice text are updated', () => {
   assert.match(html, /令牌轮换周期内可以直接登录/);
   assert.doesNotMatch(html, /后果仅限骗取本次输入的令牌/);
 });
+
+test('remembered-key storage failure uses localized copy and preserves kind', () => {
+  assert.match(login, /errStorage: '记住此设备保存失败，请重试。'/);
+  assert.match(login, /errStorage: 'Could not save this device\. Please try again\.'/);
+  assert.match(login, /throw new LoginError\(t\.errStorage, 'storage'\)/);
+  assert.doesNotMatch(login, /throw new LoginError\('记住此设备保存失败/);
+  assert.doesNotMatch(login, /\bSeqState\b/);
+});
+
+test('HTTP 200 registration carrier records s2c seq 1 before reading the body', () => {
+  const marker = "s2cConsumedByReg = true;";
+  const read = "const registration = await readRegisterStatus(regRes, s2cKey);";
+  const markerAt = login.indexOf(marker);
+  const readAt = login.indexOf(read);
+  assert.ok(markerAt >= 0, 'registration sequence bookkeeping marker is present');
+  assert.ok(readAt > markerAt, 'sequence bookkeeping must precede body reading');
+  assert.match(login, /HTTP 200 means the gateway handled the authenticated carrier/);
+});
+
+test('registration body and frame decode failures remain best-effort after seq bookkeeping', () => {
+  const markerAt = login.indexOf('s2cConsumedByReg = true;');
+  const readAt = login.indexOf('const registration = await readRegisterStatus(regRes, s2cKey);');
+  assert.ok(markerAt >= 0 && readAt > markerAt, 'registration carrier block is present');
+  assert.match(login, /raw\.length < 4\) throw new Error\('device registration response is truncated'\)/);
+  assert.match(login, /decodeFrame\(s2cKey, raw\.subarray\(4\)\)/);
+  assert.match(login, /device registration control frame failed/);
+  assert.match(login, /seqS2cNext: s2cConsumedByReg \? seqS2cNext \+ 1 : seqS2cNext/);
+});

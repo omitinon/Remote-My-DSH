@@ -208,7 +208,17 @@ export async function handleRpcFrame(innerCtx: ProxyContext, req: IncomingMessag
   });
   res.on('close', () => out.destroy());
   out.on('error', (err) => {
-    void sendFramedError(innerCtx, res, session, rpcId, 502, String(err.message));
+    // Keep the diagnostic detail in the server-side audit trail, but never
+    // reflect it through the authenticated RPC carrier. Inner-server errors
+    // can contain paths, provider details, or other deployment-specific data.
+    innerCtx.audit?.audit('warn', 'frame-error', {
+      sessionId: session.idB64,
+      reason: 'inner-request',
+      path: p.path,
+      status: 502,
+      error: String((err as Error).message),
+    });
+    void sendFramedError(innerCtx, res, session, rpcId, 502, 'bad gateway');
   });
   out.on('response', (innerRes) => {
     void streamInnerResponse(innerCtx, res, session, rpcId, innerRes);

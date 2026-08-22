@@ -78,4 +78,20 @@ describe('crypto:off 会话 (PLAN §9 组5)', () => {
     assert.match(String(r.headers['content-type'] ?? ''), /text\/event-stream/);
     assert.match(r.body.toString('utf8'), /data: hello from inner/);
   });
+
+  test('inner response abort closes the outer response instead of hanging', async () => {
+    const r = await Promise.race([
+      httpRequest(gw, '/api/proxy-abort', { headers: { cookie } }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('proxy response hung')), 1000)),
+    ]);
+    assert.equal(r.status, 502);
+    assert.equal(r.body.toString('utf8'), 'bad gateway');
+  });
+
+  test('plaintext proxy errors use a stable public message', async () => {
+    const r = await httpRequest(gw, '/api/proxy-error', { headers: { cookie } });
+    assert.equal(r.status, 502);
+    assert.equal(r.body.toString('utf8'), 'bad gateway');
+    assert.doesNotMatch(r.body.toString('utf8'), /inner secret failure detail/);
+  });
 });

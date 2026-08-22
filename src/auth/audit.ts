@@ -7,6 +7,7 @@
 // file older than keep. Both knobs come from the gateway config (audit.*).
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import type { AuditOptions } from '../config.js';
 
 export type AuditEvent =
@@ -53,7 +54,15 @@ export class Audit {
 
   /** Append one JSONL record. Synchronous so the audit survives a crash. */
   audit(level: AuditLevel, event: AuditEvent, fields: Record<string, unknown> = {}): void {
-    const record = { ts: Date.now(), level, event, ...fields };
+    // R's rid is key material: never persist the 32-byte value in audit logs.
+    // Replace legacy callers' ridHex field with a short one-way fingerprint so
+    // events remain correlatable without recording anything usable as an R key.
+    const safeFields = { ...fields };
+    if (typeof safeFields.ridHex === 'string') {
+      safeFields.ridFp = shortRidFingerprint(safeFields.ridHex);
+      delete safeFields.ridHex;
+    }
+    const record = { ts: Date.now(), level, event, ...safeFields };
     try {
       this.rotateIfNeeded();
       fs.appendFileSync(this.file, JSON.stringify(record) + '\n', 'utf8');
@@ -90,4 +99,9 @@ export class Audit {
       }
     }
   }
+}
+
+/** Stable short correlation key; never reversible into the rid bytes. */
+function shortRidFingerprint(ridHex: string): string {
+  return createHash('sha256').update(ridHex, 'utf8').digest('hex').slice(0, 16);
 }

@@ -84,7 +84,8 @@ export class SessionManager {
   /** Per-session rotation promise — serializes concurrent sendFrameParts that
    * both hit the 24h deadline at the same await point (single-threaded JS but
    * async interleaving at each await). Followers await the same rotation. */
-  private rotating = new Map<string, Promise<Uint8Array>>();
+  /** Rotation mutex keyed by stable Session object, not mutable session id. */
+  private rotating = new Map<Session, Promise<Uint8Array>>();
 
   constructor(opts: SessionManagerOptions) {
     this.opts = opts;
@@ -367,39 +368,38 @@ export class SessionManager {
    */
   async sendFrameParts(session: Session, dir: number, payload: unknown): Promise<Uint8Array[]> {
     const parts: Uint8Array[] = [];
-    if (dir === DIR_S2C && session.dirKeys && Date.now() >= session.rotateAt) {
-      // Serialize concurrent rotations for the same session id. JS is
-      // single-threaded but async interleaving at each await can make two
-      // concurrent s2c sends both pass the rotateAt check before either
-      // updates it — without this gate both would rotate, leaking a dup rot
-      // frame and corrupting the s2c seq. Followers await the single rotation
-      // and then send only their business frame (no dup rot).
-      const existing = this.rotating.get(session.idB64);
-      if (existing) await existing;
-      else {
-        const key = session.idB64;
+    let rotationOwner = false;
+    if (dir === DIR_S2C && session.dirKeys) {
+      // Serialize concurrent rotations by stable Session object. Check the
+      // mutex before the deadline: a follower may arrive after rotate() has
+      // switched the session to its new key, while the owner is still
+      // encoding its business frame. It must still receive this round's rot.
+      const existing = this.rotating.get(session);
+      if (existing) {
+        parts.push(await existing);
+      } else if (Date.now() >= session.rotateAt) {
+        // The promise is also a broadcast of this round's single rot carrier:
+        // every follower that joined while rotation was in flight sends the
+        // same rot bytes before its business frame. The rot sequence is
+        // consumed only by rotate(), never by followers.
+        rotationOwner = true;
         const p = this.rotate(session);
-        this.rotating.set(key, p);
-        let rotFrame: Uint8Array;
-        try {
-          rotFrame = await p;
-          parts.push(rotFrame);
-        } finally {
-          this.rotating.delete(key);
-          // Rotation changes the session id; a follower that resolved the
-          // session under the new id must not see a stale entry.
-          this.rotating.delete(session.idB64);
-        }
+        this.rotating.set(session, p);
+        parts.push(await p);
       }
     }
-    const keys = session.dirKeys;
-    if (!keys) throw new Error('gateway: cannot frame a crypto:off session');
-    const key = dir === DIR_C2S ? keys.c2s : keys.s2c;
-    const seqState = dir === DIR_C2S ? session.c2sSeq : session.s2cSeq;
-    parts.push(
-      await core.encodeFrame(key, session.id, dir, seqState.take(), core.jsonPayload(payload), this.opts.padding),
-    );
-    return parts;
+    try {
+      const keys = session.dirKeys;
+      if (!keys) throw new Error('gateway: cannot frame a crypto:off session');
+      const key = dir === DIR_C2S ? keys.c2s : keys.s2c;
+      const seqState = dir === DIR_C2S ? session.c2sSeq : session.s2cSeq;
+      parts.push(
+        await core.encodeFrame(key, session.id, dir, seqState.take(), core.jsonPayload(payload), this.opts.padding),
+      );
+      return parts;
+    } finally {
+      if (rotationOwner) this.rotating.delete(session);
+    }
   }
 
   /**

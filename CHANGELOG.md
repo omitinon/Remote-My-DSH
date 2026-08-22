@@ -2,6 +2,30 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：多轮代码审查修复与最终验收（2026-08-22）｜⏳ 未同步
+
+#### Fixed
+
+- **认证与审计**：审计日志不再记录完整 `ridHex`；refresh single-flight 按规范化 challenge/nonce/proof 隔离不同提交，保留相同完整提交的幂等共享；兼容性说明同步修正。
+- **客户端**：修复 `4k`/`16k` padding label 到 c2s wire block 的映射；注册 HTTP 200 carrier 读取前记录 s2c 序号消耗；移动适配避免相同文本反复写入并跟随语言切换。
+- **反代与 WebSocket**：明文/RPC 错误统一对外返回 `bad gateway`；内层响应中断收敛；`login-params` 限制为 GET；未认证 outer WS 使用 64 KiB 上限，early upgrade head 在 endpoint 构造前拒绝超限，认证后恢复可信大帧上限。
+- **会话轮换**：并发 carrier 共享同一 rot frame 且只消费一次 rot 序号，后续业务帧使用新密钥连续编号。
+- **登录页**：IndexedDB 失败文案本地化并清理未使用导入。
+
+#### Added
+
+- 新增认证、代理、WebSocket、客户端、移动适配和会话轮换回归测试；新增 `round1-*.md`、`round1-review.md`、`round2-review.md`、`round3-review.md`、`final-review.md` 审查记录。
+
+#### Verification
+
+- `npm test -- --test-concurrency=1`：**316/317**（19 suites，1 skipped，0 failed）。
+- `npm run test:protocol`：**41/41**。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过（96 文件）。
+- `git diff --check`：通过。
+
+（来源：用户要求的多轮 Sub Agent 审查、报告复核、低风险修复、补审和最终总审查。）
+
 ### 本批次：手机消息底部统计行压缩（2026-08-22）｜✅ 已同步
 
 #### Added

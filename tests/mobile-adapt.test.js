@@ -22,9 +22,12 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 function makeEl(props = {}) {
   const listeners = {};
   const fire = (type) => { for (const fn of [...(listeners[type] || [])]) fn(); };
+  let textWrites = 0;
+  let textValue = props.textContent ?? '';
   const el = {
     dataset: {},
-    textContent: '',
+    get textContent() { return textValue; },
+    set textContent(value) { textWrites++; textValue = value; },
     style: {},
     className: '',
     attrs: {},
@@ -56,6 +59,12 @@ function makeEl(props = {}) {
     fire,
     ...props,
   };
+  Object.defineProperty(el, 'textContent', {
+    configurable: true,
+    get() { return textValue; },
+    set(value) { textWrites++; textValue = value; },
+  });
+  el.getTextWrites = () => textWrites;
   return el;
 }
 
@@ -703,6 +712,43 @@ test('sidebar overlay CSS is skipped when a column anchor is missing (fail-safe)
   assert.ok(!css.includes('grid-column: 2'), 'column pins not injected either');
   assert.ok(helpers.getMask() === null, 'no unstyled mask div leaks into the grid');
   assert.ok(helpers.getWarns().some((w) => w.includes('sidebarCols')), 'missing column anchors warn once');
+});
+
+test('settings-nav labels refresh when the translated span text changes', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  adapt.installMobileAdapt(true);
+  helpers.registerNav();
+  const cell = helpers.registerNavCell('通用设置');
+  helpers.fireBodyObserver();
+  await settle();
+  assert.equal(cell.dataset.label, '通用设置');
+
+  // Simulate DSH/i18n replacing the label after the initial sync.
+  const span = cell.querySelector('.VOzbGW_navLabel');
+  span.textContent = 'General settings';
+  helpers.fireBodyObserver();
+  await settle();
+  assert.equal(cell.dataset.label, 'General settings', 'tooltip label follows the current language');
+});
+
+test('unchanged compact text is not written back on observer re-sync', async () => {
+  const { adapt, helpers } = await loadMobileAdapt();
+  helpers.setInnerWidth(360);
+  helpers.setPortrait(true);
+  const stats = helpers.registerStats();
+  const seg = makeEl({ textContent: '10 轮 · 19 步' });
+  stats.appendChild(seg);
+  const clock = helpers.registerClock('02:25 · 用时 11秒 · 首 token 2.3秒 · 34 tok/s');
+  adapt.installMobileAdapt(true);
+  const statsWrites = seg.getTextWrites();
+  const clockWrites = clock.getTextWrites();
+
+  helpers.fireBodyObserver();
+  await settle();
+  assert.equal(seg.getTextWrites(), statsWrites, 'stats compaction skips identical text');
+  assert.equal(clock.getTextWrites(), clockWrites, 'clock compaction skips identical text');
 });
 
 test('settings-nav cell labels are copied to data-label for the above-icon tooltip', async () => {

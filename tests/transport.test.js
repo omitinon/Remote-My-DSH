@@ -24,7 +24,7 @@ async function loadFrameIo() {
   return module.exports;
 }
 
-async function loadTransport() {
+async function loadTransport(options = {}) {
   const result = await build({
     entryPoints: [path.join(root, 'src', 'client', 'transport.ts')],
     bundle: true,
@@ -86,8 +86,9 @@ async function loadTransport() {
       setItem(key, value) { session.set(key, value); },
       removeItem(key) { session.delete(key); },
     },
-    fetch: async () => new Response(null, { status: 204 }),
+    fetch: options.fetch ?? (async () => new Response(null, { status: 204 })),
     WebSocket: NativeWebSocket,
+    __REMOTE_MY_DSH__: options.config ?? {},
     crypto: {
       randomUUID: () => 'test-rpc-id',
       getRandomValues(bytes) {
@@ -198,6 +199,42 @@ test('pending receive-only event WebSocket is handed to the encrypted carrier af
   assert.equal(gated.readyState, 0);
   assert.equal(getNativeCreated(), 1);
   assert.deepEqual(getNativeUrls(), ['ws://gateway.test/api/rpc']);
+});
+
+test('client c2s padding maps schema labels to wire block sizes', async () => {
+  const core = await import('../src/protocol/core.js');
+  for (const [configured, expected] of [['off', 0], ['4k', 4096], ['16k', 16384], [4096, 4096]]) {
+    let captured;
+    const { context, transport } = await loadTransport({
+      config: { padding: configured },
+      fetch: async (input, init) => {
+        if (String(input) === '/api/rpc') captured = new Uint8Array(init.body);
+        return new Response(null, { status: 204 });
+      },
+    });
+    const ks = globalThis.crypto.getRandomValues(new Uint8Array(32));
+    const sessionId = globalThis.crypto.getRandomValues(new Uint8Array(16));
+    context.sessionStorage.setItem('remote_my_dsh_ks', JSON.stringify({
+      v: 2,
+      sessionId: core.b64(sessionId),
+      ks: core.b64(ks),
+      seqC2s: 0,
+      seqS2cNext: 0,
+      remember: false,
+    }));
+    transport.installDataPlaneWrapper();
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    await context.fetch('http://gateway.test/api/item', { method: 'POST', body: 'x' });
+    assert.ok(captured instanceof Uint8Array, `c2s frame was not captured for ${configured}`);
+    const ciphertextLength = captured.length - core.HEADER_LEN;
+    if (expected === 0) {
+      const dirs = await core.deriveDirectionKeys(ks);
+      const decoded = await core.decodeFrame(dirs.c2s, captured);
+      assert.equal(ciphertextLength, 4 + decoded.payload.length + 16, `off must retain exact frame length for ${configured}`);
+    } else {
+      assert.equal(ciphertextLength % expected, 0, `padding ${configured} must align c2s wire frame`);
+    }
+  }
 });
 
 async function installRpcResponse(context, transport, payloads) {

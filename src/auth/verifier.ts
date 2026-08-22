@@ -162,13 +162,12 @@ export class VerifierStore {
   }
 }
 
-// --- refresh credentials (REMOTE_AUTH_REFRESH_PLAN §3.2) ---------------------
+// --- refresh credentials (REMOTE_AUTH_REFRESH_PLAN §3.2; CLIENT-COMPAT) ------
 // R = b64( rid(32) ‖ fp(32) ‖ exp_be(8) ‖ tag(16) ); tag = HMAC-SHA256(pepper,
-// rid ‖ fp ‖ exp_be)[0:16]. The server mints R at login (remember=true) and
-// verifies it on /remote/refresh, where it mints a brand-new main session from
-// Ks = HKDF(rid, 'refresh' ‖ serverRandom) — no verifier PBKDF2, no persisted
-// session, works across a gateway restart. fp pins R to the current verifier
-// file, so a token rotation revokes every outstanding R.
+// rid ‖ fp ‖ exp_be)[0:16]. These issue/verify primitives remain exported for
+// client/test compatibility and historical credential validation. The current
+// LoginHandler refresh flow uses device-bound proof and does not accept a naked
+// R in HTTP JSON; removing verifyRefresh would break the established contract.
 
 /** Current verifier file fingerprint as raw 32 bytes (fp field of R). */
 async function currentFingerprint(verifier: VerifierStore): Promise<Uint8Array> {

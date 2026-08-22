@@ -129,7 +129,47 @@ async function registerDevice(login, devices, store, cfg, blob, devicePub) {
   return { deviceId, devicePubB64 };
 }
 
+async function buildDeviceProof(deviceId, ridHex, devicePubB64, devicePriv, challengeResponse) {
+  const serverPub = core.unb64(challengeResponse.json.serverEphemeralPublicKey);
+  const ss = await core.ecdhSecret(devicePriv, serverPub);
+  const kp = await core.aeadKeyFromBytes(await core.deriveDeviceProofKey(ss));
+  const nonce = core.randomBytes(core.NONCE_LEN);
+  const proof = await core.aeadEncrypt(
+    kp,
+    nonce,
+    core.encodeDeviceProofPlain({
+      op: 'refresh',
+      version: core.PROTOCOL_VERSION,
+      deviceId,
+      ridHex,
+      challenge: challengeResponse.json.challenge,
+      serverEphemeralPublicKey: challengeResponse.json.serverEphemeralPublicKey,
+      devicePublicKey: devicePubB64,
+    }),
+  );
+  return {
+    deviceId,
+    challenge: challengeResponse.json.challenge,
+    nonce: core.b64(nonce),
+    proof: core.b64(proof),
+  };
+}
+
 describe('device binding', () => {
+  test('audit redacts complete ridHex while preserving a correlation fingerprint', () => {
+    const dir = tmpdir();
+    try {
+      const audit = new Audit(dir);
+      const ridHex = 'ab'.repeat(32);
+      audit.audit('info', 'device-register', { deviceId: 'device-a', ridHex });
+      const line = fs.readFileSync(path.join(dir, 'remote-audit.log'), 'utf8');
+      assert.doesNotMatch(line, /[0-9a-f]{64}/i, 'audit must not contain a complete rid');
+      assert.match(line, /"ridFp":"[0-9a-f]{16}"/i, 'audit retains a short correlation fingerprint');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('R_NO_DEVICE: a structurally-valid but unbounded R is refused (no silent mint)', async () => {
     const { dir, store } = await createVerifier();
     try {
@@ -272,6 +312,47 @@ describe('device binding', () => {
       const dev = devices.lookupDevice(deviceId);
       assert.ok(dev, 'device still registered');
       assert.equal(dev.ridHex, responseEnvelope.ridHex, 'registry points at the rotated rid');
+      sessions.dispose();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('different challenges never share a refresh response or session', async () => {
+    const { dir, store } = await createVerifier();
+    try {
+      const cfg = defaultConfig();
+      const { login, sessions, devices } = makeHandler(store, cfg);
+      const blob = await issueRefresh(store, cfg.refresh);
+      const devPair = await core.generateEcdhKeyPair();
+      const first = await registerDevice(login, devices, store, cfg, blob, devPair.publicKey);
+      const ridHex = Buffer.from(core.unb64(blob).subarray(0, 32)).toString('hex');
+      const blob2 = await issueRefresh(store, cfg.refresh);
+      const devPair2 = await core.generateEcdhKeyPair();
+      const second = await registerDevice(login, devices, store, cfg, blob2, devPair2.publicKey);
+      const ridHex2 = Buffer.from(core.unb64(blob2).subarray(0, 32)).toString('hex');
+
+      // Each device owns a different normalized challenge. Their submissions
+      // race through the same handler but must not share a session/cookie or
+      // response envelope merely because both are refreshes.
+      const [challenge1, challenge2] = await Promise.all([
+        login.handleRefresh(fakeReq(), JSON.stringify({ deviceId: first.deviceId })),
+        login.handleRefresh(fakeReq(), JSON.stringify({ deviceId: second.deviceId })),
+      ]);
+      const [proof1, proof2] = await Promise.all([
+        buildDeviceProof(first.deviceId, ridHex, first.devicePubB64, devPair.privateKey, challenge1),
+        buildDeviceProof(second.deviceId, ridHex2, second.devicePubB64, devPair2.privateKey, challenge2),
+      ]);
+      const [result1, result2] = await Promise.all([
+        login.handleRefresh(fakeReq(), JSON.stringify(proof1)),
+        login.handleRefresh(fakeReq(), JSON.stringify(proof2)),
+      ]);
+      assert.equal(result1.status, 200, JSON.stringify(result1.json));
+      assert.equal(result2.status, 200, JSON.stringify(result2.json));
+      assert.equal(sessions.activeCount, 2, 'different challenges mint independent sessions');
+      assert.notEqual(result1.json.sessionId, result2.json.sessionId, 'sessions are not shared');
+      assert.notEqual(result1.setCookie, result2.setCookie, 'cookies are not shared');
+      assert.notEqual(result1.json.refreshEnvelope, result2.json.refreshEnvelope, 'envelopes are not shared');
       sessions.dispose();
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });

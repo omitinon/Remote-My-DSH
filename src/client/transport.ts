@@ -59,6 +59,11 @@ let currentPadding = 0;
 
 function normalizePadding(p) {
   if (p === 'off' || p === undefined || p === null || p === 0) return 0;
+  // The settings API and injected bootstrap config use the schema labels, not
+  // byte counts. Number('4k')/Number('16k') is NaN, which silently disabled
+  // c2s padding even though the server already accepts these labels.
+  if (p === '4k') return 4096;
+  if (p === '16k') return 16384;
   const n = Number(p);
   return n === 4096 || n === 16384 ? n : 0;
 }

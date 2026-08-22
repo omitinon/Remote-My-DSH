@@ -48,7 +48,6 @@ import {
   DIR_C2S,
   CONTROL_PATH_REGISTER_DEVICE,
   PROTOCOL_VERSION,
-  SeqState,
 } from '../protocol/core.js';
 // Main-thread PBKDF2 fallback (see workerPbkdf2 below). Imported directly
 // from the noble engine — never via core.js's engine() selector (that path
@@ -91,6 +90,7 @@ const I18N = {
     errHttp: (status) => `登录失败（HTTP ${status}）。`,
     errIncomplete: '登录响应不完整。',
     errConf: '会话建立失败。',
+    errStorage: '记住此设备保存失败，请重试。',
     errGeneric: '登录失败，请重试。',
   },
   en: {
@@ -120,6 +120,7 @@ const I18N = {
     errHttp: (status) => `Sign-in failed (HTTP ${status}).`,
     errIncomplete: 'Incomplete sign-in response.',
     errConf: 'Could not establish the session.',
+    errStorage: 'Could not save this device. Please try again.',
     errGeneric: 'Sign-in failed. Please try again.',
   },
 };
@@ -584,10 +585,14 @@ async function doLogin(token, remember) {
         if (!regRes.ok) {
           console.warn('[remote-my-dsh] device registration control carrier rejected:', regRes.status);
         } else {
+          // HTTP 200 means the gateway handled the authenticated carrier and
+          // emitted s2c seq 1. Mark it consumed before reading/decoding the
+          // body: a truncated body or decode failure still leaves the server's
+          // sequence window at 2, even though binding success is unknown.
+          s2cConsumedByReg = true;
           const registration = await readRegisterStatus(regRes, s2cKey);
           // A valid framed response consumes s2c seq 1 even when its inner
           // business status is an error; only the device binding is rejected.
-          s2cConsumedByReg = true;
           if (registration.ok) {
             deviceRegistered = true;
           } else {
@@ -650,7 +655,7 @@ async function doLogin(token, remember) {
       await idbPut(persisted);
     } catch (err) {
       console.error('[remote-my-dsh] failed to persist remembered key:', err);
-      throw new LoginError('记住此设备保存失败，请重试', 'storage');
+      throw new LoginError(t.errStorage, 'storage');
     }
   }
 

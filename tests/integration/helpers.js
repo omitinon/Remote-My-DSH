@@ -321,6 +321,23 @@ export async function startInnerServer() {
       res.end('data: hello from inner\n\n');
       return;
     }
+    if (pathname === '/api/proxy-abort') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.write('partial');
+      res.socket?.destroy();
+      return;
+    }
+    if (pathname === '/api/proxy-error') {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.destroy(new Error('inner secret failure detail'));
+      return;
+    }
+    if (pathname === '/api/proxy-request-error') {
+      // Destroy before sending headers so the gateway's ClientRequest emits an
+      // error and exercises the framed 502 path.
+      res.socket?.destroy(new Error('inner secret request detail'));
+      return;
+    }
     res.writeHead(404, { 'content-type': 'text/plain' });
     res.end('inner 404');
   });

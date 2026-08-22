@@ -2,6 +2,16 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：登录验签 noble 回退（仅安全上下文内）+ 非安全上下文明确提示（2026-08-23）｜✅ 已同步
+
+#### Changed
+
+- **`src/protocol/engines/browser-engine.js`**：新增 `ed25519Verify(signature, message, publicKey32)`——基于已有依赖 `@noble/curves/ed25519.js` 的纯 JS Ed25519 验签（与 node WebCrypto 同密钥材料，`tests/engine.test.js` 交叉验证）。
+- **`src/web/login.js`**：`verifyLoginParams` 重构——① **非安全上下文（明文 HTTP 非 localhost）**：`crypto.subtle` 缺失时拒绝继续并显示明确提示 `httpsRequired`（原为误导性的 `sigFail`「登录参数校验失败…已中止登录」），保留防页面级 MITM 取 token 的立场；② **安全上下文但浏览器无原生 Ed25519 WebCrypto**（Safari<17 / Firefox<128 等）：`importKey` 抛 `NotSupportedError` 时回退 noble `ed25519Verify`（raw 32B 公钥 = SPKI DER 尾部 32B），修复老浏览器 HTTPS 登录兼容；③ 顺带修正 PEM 清理正则 `\\s` → `\s`。新增 `httpsRequired` 中英文案（zh/en）。
+- **`tests/engine.test.js`**：新增 1 条——noble `ed25519Verify` 与 node Ed25519 交叉验证（正确签名/篡改签名/异密钥/篡改消息四态，SPKI 尾部 32B 断言）。
+
+（来源：总审查子代理 P1/P2 结论——"明文 HTTP 非 localhost 登录不可用"确为代码级缺陷：`login.js` Ed25519 验签唯一依赖 `crypto.subtle` 且无纯 JS 回退。用户裁决方案 A：回退仅限 HTTPS 安全上下文内，HTTP 下仍拒绝并给出明确指引。全量 `npm test` 325 条（19 套件：324 通过 0 失败 1 跳过）+ `npm run build` 通过。Git 提交含 `src/protocol/engines/browser-engine.js`、`src/web/login.js`、`tests/engine.test.js`、`AGENTS.md`、`CHANGELOG.md`。）
+
 ### 本批次：总审查跟进修复（2026-08-23）｜✅ 已同步
 
 #### Changed

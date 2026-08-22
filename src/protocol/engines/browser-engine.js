@@ -24,6 +24,7 @@ import { hkdf as nobleHkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { chacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { p256 } from '@noble/curves/nist.js';
+import { ed25519 } from '@noble/curves/ed25519.js';
 
 const KEY_LEN = 32;
 const TAG_LEN = 16;
@@ -85,4 +86,21 @@ export function ecdhSecret(privateKey, peerRaw) {
   const shared = p256.getSharedSecret(privateKey, peerRaw);
   const x = shared.subarray(1); // 32B X coordinate
   return Promise.resolve(x);
+}
+
+/**
+ * Ed25519 signature verification (noble pure-JS fallback). Added for browsers
+ * on a SECURE CONTEXT that lack native Ed25519 WebCrypto (Safari < 17,
+ * Firefox < 128, …): the login page's login-params signature check falls back
+ * to this when crypto.subtle exists but rejects the 'Ed25519' algorithm.
+ * `publicKey` is the 32B raw Edwards key — the raw form is the native wire
+ * form, and the SPKI DER (what WebCrypto imports) carries the same scalar at
+ * its tail (login.js derives it by slicing the DER). Deliberately NOT used to
+ * re-enable login on non-secure contexts (plaintext HTTP): the plugin refuses
+ * to verify credentials on a page an on-path attacker could replace (see
+ * login.js verifyLoginParams / the httpsRequired message).
+ * Promise<boolean> for engine parity with the async node engine.
+ */
+export function ed25519Verify(signature, message, publicKey32) {
+  return Promise.resolve(ed25519.verify(signature, message, publicKey32));
 }

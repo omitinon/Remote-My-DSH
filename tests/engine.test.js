@@ -7,6 +7,11 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import {
+  generateKeyPairSync,
+  sign as cryptoSign,
+  verify as cryptoVerify,
+} from 'node:crypto';
 
 const nodeEngine = await import('../src/protocol/engines/node-engine.js');
 const browserEngine = await import('../src/protocol/engines/browser-engine.js');
@@ -160,4 +165,40 @@ test('engine: core.js resolves to the node engine under node (window undefined)'
   const out = await core.aeadEncrypt(key, nonce, plain);
   const nodeOut = await nodeEngine.aeadEncrypt(key, nonce, plain);
   assert.deepEqual(out, nodeOut);
+});
+
+// ---------------------------------------------------------------------------
+// 6. Ed25519 login-params signature fallback (noble) matches node WebCrypto
+// ---------------------------------------------------------------------------
+
+test('engine: noble ed25519Verify accepts a node Ed25519 signature on the raw SPKI-tail key', async () => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const spkiDer = new Uint8Array(publicKey.export({ type: 'spki', format: 'der' }));
+  // The login page slices the raw 32B Edwards key from the end of the SPKI DER
+  // (the same scalar WebCrypto imports) — assert the tail is exactly 32B.
+  assert.equal(spkiDer.length, 44, 'SPKI Ed25519 DER should be 44 bytes total');
+  const raw = spkiDer.slice(spkiDer.length - 32);
+  assert.equal(raw.length, 32);
+
+  const msg = te.encode('remote-my-dsh ed25519 verify interop');
+  const sig = new Uint8Array(cryptoSign(null, msg, privateKey));
+
+  // correct signature/key -> true (also cross-checked against node verify)
+  assert.equal(cryptoVerify(null, msg, publicKey, sig), true);
+  assert.equal(await browserEngine.ed25519Verify(sig, msg, raw), true);
+
+  // tampered signature -> false
+  const badSig = sig.slice();
+  badSig[0] ^= 0x01;
+  assert.equal(await browserEngine.ed25519Verify(badSig, msg, raw), false);
+
+  // signature from a different key -> false
+  const other = generateKeyPairSync('ed25519');
+  const otherDer = new Uint8Array(other.publicKey.export({ type: 'spki', format: 'der' }));
+  const otherRaw = otherDer.slice(otherDer.length - 32);
+  assert.equal(await browserEngine.ed25519Verify(sig, msg, otherRaw), false);
+
+  // message tampering -> false
+  const badMsg = te.encode('remote-my-dsh ed25519 verify interOP');
+  assert.equal(await browserEngine.ed25519Verify(sig, badMsg, raw), false);
 });

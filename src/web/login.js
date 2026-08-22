@@ -54,7 +54,7 @@ import {
 // branches on `typeof window`; in a browser it is fine here, but the worker
 // side must not use it). esbuild de-duplicates this module with the one the
 // core's dynamic import resolves to, so noble is inlined exactly once.
-import { pbkdf2 as pbkdf2Engine } from '../protocol/engines/browser-engine.js';
+import { pbkdf2 as pbkdf2Engine, ed25519Verify } from '../protocol/engines/browser-engine.js';
 
 const SESSION_KEY = 'remote_my_dsh_ks';
 const IDB_NAME = 'remote-my-dsh';
@@ -94,6 +94,7 @@ const I18N = {
     errGeneric: '登录失败，请重试。',
     sigUnavailable: '当前网关未提供登录参数签名，将沿用兼容登录路径。',
     sigFail: '登录参数校验失败，连接可能被篡改或网络异常，已中止登录。',
+    httpsRequired: '当前页面不是安全上下文（非 HTTPS），无法完成登录验签。请在网关启用 TLS（gateway.yml 的 tls: auto 或真实证书）后，改用 https:// 地址访问。',
     fingerprintTitle: '连接核对',
     verifyHint: '请在另一设备或服务器控制台核对以下信息；这里不保存信任记录。',
     fingerprintCert: '证书指纹',
@@ -134,6 +135,7 @@ const I18N = {
     errGeneric: 'Sign-in failed. Please try again.',
     sigUnavailable: 'This gateway does not provide signed login parameters; using the compatible login path.',
     sigFail: 'Login parameter verification failed. The connection may be tampered with; sign-in was stopped.',
+    httpsRequired: 'This page is not a secure context (no HTTPS), so the login signature cannot be verified here. Enable TLS on the gateway (gateway.yml: tls auto or a real certificate) and open the https:// URL.',
     fingerprintTitle: 'Connection verification',
     verifyHint: 'Compare these details on another device or with the server console; no trust record is saved here.',
     fingerprintCert: 'Certificate fingerprint',
@@ -272,17 +274,38 @@ async function verifyLoginParams(value) {
   }
   let publicKey;
   try {
-    const pem = keyData.publicKeyPem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\\s/g, '');
-    publicKey = await crypto.subtle.importKey(
-      'spki', b64ToBytes(pem), { name: 'Ed25519' }, false, ['verify'],
-    );
+    const pem = keyData.publicKeyPem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\s/g, '');
+    const der = b64ToBytes(pem);
+    const message = new TextEncoder().encode(canonicalLoginParams(value));
     const signature = b64ToBytes(value.sig);
-    const valid = await crypto.subtle.verify(
-      'Ed25519', publicKey, signature, new TextEncoder().encode(canonicalLoginParams(value)),
-    );
+    if (typeof crypto === 'undefined' || !crypto.subtle) {
+      // Non-secure context (plaintext HTTP on a non-localhost host): WebCrypto
+      // is unavailable, so the Ed25519 signature cannot be verified here.
+      // Deliberately refuse to continue — the page itself could have been
+      // replaced by an on-path attacker. Tell the user how to proceed instead
+      // of the misleading generic "params invalid" message (sigFail).
+      throw new Error(t.httpsRequired);
+    }
+    let valid;
+    try {
+      const imported = await crypto.subtle.importKey(
+        'spki', der, { name: 'Ed25519' }, false, ['verify'],
+      );
+      valid = await crypto.subtle.verify('Ed25519', imported, signature, message);
+    } catch (innerErr) {
+      if (innerErr && innerErr.name === 'NotSupportedError') {
+        // Secure context, but this browser lacks native Ed25519 WebCrypto
+        // (Safari < 17, Firefox < 128, …): fall back to the bundled noble
+        // pure-JS verifier. Same key material (raw 32B = tail of the SPKI DER),
+        // same verified-signature path, still HTTPS-only.
+        valid = await ed25519Verify(signature, message, der.subarray(der.length - 32));
+      } else {
+        throw innerErr;
+      }
+    }
     if (!valid) throw new Error(t.sigFail);
   } catch (err) {
-    if (err && err.message === t.sigFail) throw err;
+    if (err instanceof Error && (err.message === t.sigFail || err.message === t.httpsRequired)) throw err;
     throw new Error(t.sigFail);
   }
   return { verified: true, legacy: false };
@@ -406,7 +429,7 @@ function loadParams() {
       } catch (err) {
         params = null;
         loadFailed = true;
-        showError(err && err.message === t.sigFail ? t.sigFail : t.errLoadParams);
+        showError(err && (err.message === t.sigFail || err.message === t.httpsRequired) ? err.message : t.errLoadParams);
         setButtonLabel(t.retry, false);
         return;
       }

@@ -2,6 +2,22 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：设置面板新增「Token 轮换周期」设置项（2026-08-22）｜✅ 已同步
+
+#### Added
+
+- **`src/client/panel.ts`**：新增 `TOKEN_LIFETIME_OPTIONS` 前端常量（与 `REFRESH_OPTIONS` 同构，9 档镜像后端 `REFRESH_POLICIES`：`once`/`10m`/`30m`/`1h`/`3h`/`6h`/`12h`/`1d`/`permanent`）；`formFromConfig`/`configPayloadFromForm` 透传 `tokenLifetime` 字段（此前面板提交靠 `...cfg` 展开原样携带后端值，UI 未暴露）；`validateConfigForm` 增加取值校验（不在 9 档即报错 `tokenLifetime`）；「记住此设备」有效期行下方新增「“访问令牌”轮换周期」设置行（CustomSelect，id `remote-my-dsh-token-lifetime`，结构照抄 refresh 行）。
+- **`src/client/i18n.ts`**：zh/en 新增 `config.tokenLifetime`（标签）、`config.tokenLifetimeHint`（说明：时长档按周期自动轮换、once 为登录成功后立即轮换一次、permanent 为不自动轮换；轮换会使已记住设备的免登录恢复失效，但已保持的会话不受影响）、9 档选项文案（复用 refresh 选项文案）与 `config.tokenLifetimeError`。
+- 后端零改动：`tokenLifetime` 字段已在 `src/config.ts`（schema/校验/默认 `permanent`）、`src/server/settings-api.ts`（GET state 返回、PUT config 透传校验）、`src/index.ts`（自动轮换定时器 `scheduleTokenRotation` + `rotateTokenInternal`）完整实现，设置 API 本就接受该字段。
+
+#### Verification
+
+- `npm test`：**316/317**（19 suites，1 skipped，0 failed；settings-api 并发 PUT 测试单独重跑 11/11 通过，确认一次全量中的失败为并发时序 flaky，与本批次改动无关）。
+- `npm run build`：通过。
+- `npm run pack:smoke`：通过（95 文件）。
+
+（来源：用户提出「Token 轮换周期」设置项放在「记住此设备」有效期下方；经讨论确认可选项完全照抄 9 档、默认值保持 `permanent`；由主 Agent 直接完成。）
+
 ### 本批次：archive/ 移出 Git 版本控制（2026-08-22）｜✅ 已同步
 
 #### Changed
@@ -11,7 +27,7 @@
 
 （来源：用户要求当前 Git 不包含 archive/ 内文件。）
 
-### 本批次：多轮代码审查修复与最终验收（2026-08-22）｜⏳ 未同步
+### 本批次：多轮代码审查修复与最终验收（2026-08-22）｜✅ 已同步
 
 #### Fixed
 

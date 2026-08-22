@@ -23,11 +23,9 @@
 - `AGENTS.md`：面向 Agent 的精简索引，帮助快速定位代码和选择验证入口。
 - `PLAN.md`：设计决策、协议规格、风险和阶段规划（章节编号为代码引用锚点，保持稳定）。
 - `CHANGELOG.md`：按版本和实施波次记录变更；未同步批次在收尾时统一同步到各文档。
-- `REMOTE_MOBILE_ADAPT_PLAN.md`：远程手机竖屏适配方案（阶段一/二已实现部署；缩放机制困境已暂停，待后续方向）。
 - `REMOTE_PARAMS_INTEGRITY_PLAN.md`：登录参数签名 + TLS 证书指纹核对实现计划（已拍板，未实施）。
-- `REMOTE_PASSIVE_MITM_PLAN.md`：HTTP 被动中间人防护增强计划（四项内容全部实施完成 + 两轮审查修复，2026-08-20；实施状态标注见该文件文首）。
 - `archive/THREAT_MODEL_REMOTE_HTTP.md`：HTTP 层威胁模型只读评估（2026-08-20，只读评估不改码）——内容镜像回传校验收益≈0不建议、固定 serverPub 与前向安全冲突慎用、证书指纹核对推荐、HTTPS + 官方 bootstrap 是正统路线；含分层风险评级表与代码事实索引（归档冻结，仅作指针）。
-- `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
+- `archive/`：已实施/已闭环的一次性方案（`REMOTE_*_PLAN`，含已归档的 `REMOTE_MOBILE_ADAPT_PLAN.md` 远程手机适配与 `REMOTE_PASSIVE_MITM_PLAN.md` HTTP 被动中间人加固）、已执行完毕的方案（`拆分方案`/`审查修复方案`）、一次性审查记录（`round1-*.md`/`round2-review.md`/`round3-review.md`/`final-review.md`）、验收记录 `ACCEPTANCE_STATUS.md` 与历史诊断报告——归档冻结，不再索引。
 - `benchmarks/BENCHMARK.md`：v9 双引擎协议层性能基准；不作为硬性能指标。
 
 如果历史规划文档与验收记录对当前实现状态有冲突，以源码、`package.json` 和 `archive/ACCEPTANCE_STATUS.md` 为准；协议和安全边界变更应同时检查 `README.md`、`PLAN.md` 与测试。

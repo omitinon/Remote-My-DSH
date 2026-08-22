@@ -35,6 +35,12 @@ const API_TLS_IMPORT = '/api/remote-my-dsh/tls/import';
 // the server distinguishes single-use (consumed set) from multi-use.
 const REFRESH_OPTIONS = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'];
 
+// Front-end mirror of the server's token auto-rotation enumeration — the same
+// value space as REFRESH_OPTIONS (both validate against config.ts
+// REFRESH_POLICIES): duration tiers rotate on a schedule, 'once' rotates right
+// after the next successful login, 'permanent' never auto-rotates.
+const TOKEN_LIFETIME_OPTIONS = ['once', '10m', '30m', '1h', '3h', '6h', '12h', '1d', 'permanent'];
+
 // ---------------------------------------------------------------------------
 // Settings API helpers — plain fetch, the transport wrapper (when a gateway
 // session exists) protects /api/remote-my-dsh/* automatically; direct
@@ -118,6 +124,9 @@ function validateConfigForm(form) {
   if (!REFRESH_OPTIONS.includes(form.refresh)) {
     return { ok: false, error: 'refresh' };
   }
+  if (!TOKEN_LIFETIME_OPTIONS.includes(form.tokenLifetime)) {
+    return { ok: false, error: 'tokenLifetime' };
+  }
   const session = normalizeSessionDuration(form.session);
   if (!session) {
     return { ok: false, error: 'session' };
@@ -138,6 +147,7 @@ function configPayloadFromForm(cfg, form, validation) {
     padding: form.padding,
     mobileAdapt: form.mobileAdapt,
     refresh: form.refresh,
+    tokenLifetime: form.tokenLifetime,
     allowIps: splitList(form.allowIps),
     knownProxy: splitList(form.knownProxy),
     iterations: validation.iterations,
@@ -155,6 +165,7 @@ function formFromConfig(config) {
     padding: config.padding,
     mobileAdapt: config.mobileAdapt || 'auto',
     refresh: config.refresh,
+    tokenLifetime: config.tokenLifetime,
     allowIps: (config.allowIps || []).join(', '),
     knownProxy: (config.knownProxy || []).join(', '),
     iterations: String(config.iterations),
@@ -910,6 +921,25 @@ export function RemoteAccessPanel() {
               options: REFRESH_OPTIONS.map((value) => ({ value, label: t(`config.refresh.${value}`) })),
             }),
             E('div', { className: 'remote-my-dsh-field-desc' }, t('config.refreshHint')),
+          ),
+        ),
+        E(
+          'div',
+          { className: 'remote-my-dsh-form-row remote-my-dsh-form-row--with-hint' },
+          E('label', { className: 'remote-my-dsh-form-label', htmlFor: 'remote-my-dsh-token-lifetime' }, t('config.tokenLifetime')),
+          E(
+            'div',
+            { className: 'remote-my-dsh-form-control' },
+            E(CustomSelect, {
+              id: 'remote-my-dsh-token-lifetime',
+              label: t('config.tokenLifetime'),
+              openLabel: t('select.open'),
+              closeLabel: t('select.close'),
+              value: form.tokenLifetime,
+              onChange: setField('tokenLifetime'),
+              options: TOKEN_LIFETIME_OPTIONS.map((value) => ({ value, label: t(`config.tokenLifetime.${value}`) })),
+            }),
+            E('div', { className: 'remote-my-dsh-field-desc' }, t('config.tokenLifetimeHint')),
           ),
         ),
         E(

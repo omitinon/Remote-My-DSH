@@ -22,12 +22,12 @@ DeepSeek Harness（DSH）Web UI 的远程访问网关插件：将它安装到DSH
 
 ### 主要功能 / Key Features
 
-- **零配置上手**：默认监听 `http://localhost:3443`，打开即可登录。从手机或其他机器访问时，直接使用局域网 IP 打开，无需额外配置。
+- **零配置上手**：默认监听 `http://localhost:3443`，打开即可登录。从手机或其他机器访问时，直接使用局域网 IP 打开，无需额外配置。**注意：手机等非 localhost 设备必须以 HTTPS 访问——登录页的浏览器端加密依赖安全上下文（`crypto.subtle`），明文 HTTP 登录会失败。从手机访问请先配置 `tls: auto`（或真证书），再用 `https://` 地址打开。**
 - **多场景可用**：内网直连、公司大内网、家庭 IPv6 外出、公网中转等 4 种场景，均提供 `examples/` 配置模板，复制修改即可使用。
 - **会话续接**：浏览器在线期间会话持续有效；断线 2 小时内重开可自动恢复，无需重新输入 token。勾选"记住此设备"后，下次访问免登录。
 - **UI 手机适配**：登录页与设置面板已针对手机访问适配。
 
-> - **Zero-config startup**: listens on `http://localhost:3443` by default — just open it and sign in. From a phone or another machine, open it via the LAN IP, no extra configuration needed.
+> - **Zero-config startup**: listens on `http://localhost:3443` by default — just open it and sign in. From a phone or another machine, open it via the LAN IP, no extra configuration needed. **Note: non-localhost devices (phones) must use HTTPS — the login page's browser crypto requires a secure context (`crypto.subtle`), so plaintext-HTTP login fails. Enable `tls: auto` (or a real certificate) and open the `https://` URL from your phone.**
 > - **Multiple scenarios**: LAN direct, corporate intranet, home IPv6 out, public relay — all four come with templates in `examples/`; copy and tweak.
 > - **Session resumption**: your session stays valid while the browser is online; reopening within 2 hours of a disconnect resumes automatically without re-entering the token. Tick "Remember this device" to skip login on your next visit.
 > - **Mobile UI adaptation**: the login page and settings panel are adapted for phone access.
@@ -94,9 +94,9 @@ remote-my-dsh enable
 > | `refresh` | `12h` | Validity of the "Remember this device" recovery credential |
 > | `tokenLifetime` | `permanent` | Automatic access-token rotation period: `once` = rotate once right after a successful login; a duration rotates on expiry; `permanent` = never rotate. Rotation keeps live sessions alive but invalidates "remembered device" auto-login |
 
-> **重要提示**：不配 TLS 的远程访问是明文 HTTP——数据内容是加密的，但页面本身无法防御主动中间人攻击。在不可信网络或传输敏感内容时，请先配置 `tls: auto`（自签证书）或真实证书。
+> **重要提示**：不配 TLS 的远程访问是明文 HTTP——数据内容是加密的，但页面本身无法防御主动中间人攻击；且手机等非 localhost 设备在明文 HTTP 下**连登录都完成不了**（登录页加密依赖浏览器安全上下文的 `crypto.subtle`，非安全上下文直接中止登录）。远程访问请直接配置 `tls: auto`（自签证书）或真实证书，用 `https://` 地址访问。
 
-> **Important**: remote access without TLS is plaintext HTTP — the data content is encrypted, but the page itself cannot defend against an active man-in-the-middle. On untrusted networks or when transmitting sensitive content, configure `tls: auto` (self-signed) or a real certificate first.
+> **Important**: remote access without TLS is plaintext HTTP — the data content is encrypted, but the page itself cannot defend against an active man-in-the-middle; and on non-localhost devices (phones) the login page **cannot even complete** under plaintext HTTP (the login crypto requires the browser secure-context `crypto.subtle`, which aborts the login outside a secure context). For remote access, configure `tls: auto` (self-signed) or a real certificate first and open the `https://` URL.
 
 ## 三、给想了解的人 / For the Curious
 

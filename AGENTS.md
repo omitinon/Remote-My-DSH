@@ -124,7 +124,7 @@ npm run pack:smoke
 
 ## 当前工作区批次索引
 
-> 本批次文档整理已同步：README 全文中英双语化、README CI badge 固定主分支、examples 模板精简与文档对齐修复、TLS 证书事务与自签缓存/自定义链校验/CA 下载一致性/Settings API 回归/Node CloseEvent 测试兼容与 CI Node 22 质量门、自定义证书「选择文件」按钮主题化，均以 `CHANGELOG.md` 当前批次为准。
+> 本批次文档整理已同步：README 全文中英双语化、README CI badge 固定主分支、examples 模板精简与文档对齐修复、TLS 证书事务与自签缓存/自定义链校验/CA 下载一致性/Settings API 回归/Node CloseEvent 测试兼容与 CI Node 22 质量门、自定义证书「选择文件」按钮主题化、移动端登录页指纹块遮挡修复（README 补非 localhost 必须 HTTPS 说明），均以 `CHANGELOG.md` 当前批次为准。
 
 当前索引覆盖本次收尾批次——**README 全文中英双语化（2026-08-22，本次）**：README 每个小节标题改为「中文 / English」，正文沿用「中文正文 + 英文 blockquote」对照格式，CLI 与常用配置表在中文表后各附英文表，快速开始代码块注释补英文；CI badge 显式绑定 GitHub `main` 分支。**examples 模板精简与文档对齐修复（2026-08-22，本次）**：三个 gateway 模板精简头部注释（保留安全关键语义：LAN 零步骤 Secure Context 限制、crypto 让位、IPv6 自签 SAN/重签、relay 拓扑区分与 knownProxy 必配），修正 `gateway-lan.yml` 迭代数注释旧值 `>= 100000` → `>= 300000`；AGENTS/PLAN 的 examples 描述与 PBKDF2 迭代下限对齐 `core.js`（`PBKDF2_ITERATIONS_MIN = 300_000`）。**自定义证书「选择文件」按钮主题化（2026-08-22，本次）**：`panel.ts`/`panel.css`/`i18n.ts` 将 TLS 导入区原生 file input 替换为主题化文件选择器。上一批为**TLS 证书事务与低版本 Node 测试兼容（2026-08-22）**：自签根 CA/叶证书/私钥采用可恢复成组写入，缓存复用核对链、用途、有效期、SAN 和密钥；自定义证书导入补强非 leaf-first 链校验；CA 下载与 Settings API 变更串行化并在缺失/不一致时修复后返回实际服务 CA；transport 测试为缺少全局 `CloseEvent` 的 Node 20/22 测试沙箱提供兼容兜底；CI 源码测试质量门固定 Node 22（运行时仍为 `>=20`）。再上一批为**登录参数完整性与 TLS 叶证书指纹（2026-08-22）**：`/remote/login-params` 使用 profile 持久化 Ed25519 身份签名，登录页验签并兼容旧网关；新增签名公钥与 TLS 叶证书 SHA-256/SAN 核对端点，非 leaf-first 链按私钥匹配识别叶证书，指纹异常 503；收紧签名密钥权限并保留跨重启身份。更早批次详见 `CHANGELOG.md`。
 

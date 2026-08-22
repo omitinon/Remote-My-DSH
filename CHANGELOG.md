@@ -2,6 +2,15 @@
 
 本项目的所有显著变更都会记录在此文件中。
 
+### 本批次：移动端登录页指纹块遮挡修复（2026-08-23）｜✅ 已同步
+
+#### Changed
+
+- **`src/web/style.css`**：修复手机窄屏（`@media (max-width: 480px)`）下底部 `position: fixed` 的「连接核对」指纹面板覆盖登录表单（登录按钮被遮挡、无法点击）——手机端改为文档流布局（`.fingerprint { position: static; margin: 12px auto 0; width: min(720px, calc(100% - 24px)); }`），卡片完整可见、页面可滚动。桌面布局不变。
+- **已定位（README 收尾已同步，登录页提示留待后续改码）**：手机/非 localhost 走明文 HTTP 时登录页加密路径依赖安全上下文（`crypto.subtle`），登录必失败并显示误导性的「登录参数校验失败」——正确姿势是强制 TLS（`tls: auto` 或真证书）；本次收尾已在 `README.md` 补「零配置上手」与「重要提示」两处中英说明（非 localhost 必须 HTTPS）。
+
+（来源：真机（手机 Safari/Chrome 经局域网 IP）复现——登录页指纹块遮挡登录按钮；修复后真机 HTTPS 登录通过。本次从源码重建 `lib/`（`npm run build`）；全量 `npm test` 324 条（19 套件：323 通过 0 失败 1 跳过）+ `npm run pack:smoke` 通过；`tests/` 未改动。收尾同步：README「零配置上手」「重要提示」中英四处 + AGENTS.md 批次索引；Git 提交含 `src/web/style.css`、`README.md`、`CHANGELOG.md`、`AGENTS.md` 与新增锁文件。）
+
 ### 本批次：v0.1.1 发布（2026-08-22）｜⏳ 未同步
 
 #### Changed

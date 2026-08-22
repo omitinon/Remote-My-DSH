@@ -285,4 +285,11 @@ button.primary:disabled {
     padding: 22px 18px;
     padding-bottom: max(22px, env(safe-area-inset-bottom));
   }
+  /* The fixed bottom fingerprint panel overlapped the login button on narrow
+   * screens; on phones make it part of the document flow instead. */
+  .fingerprint {
+    position: static;
+    margin: 12px auto 0;
+    width: min(720px, calc(100% - 24px));
+  }
 }

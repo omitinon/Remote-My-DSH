@@ -114,6 +114,15 @@ export function extractPem(content: string, match: (header: string) => boolean):
 function field(attrs: forge.pki.CertificateField[], name: string): string {
   return String(attrs.find((a) => a.name === name || a.shortName === name)?.value ?? attrs[0]?.value ?? '');
 }
+
+/** Compare distinguished names without relying on forge object identity. */
+function sameName(a: forge.pki.CertificateField[], b: forge.pki.CertificateField[]): boolean {
+  const normalize = (attrs: forge.pki.CertificateField[]) => attrs.map((x) => [
+    String(x.type ?? x.name ?? '').toLowerCase(), String(x.value ?? ''),
+  ]).sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+  return JSON.stringify(normalize(a)) === JSON.stringify(normalize(b));
+}
+
 /** Compare the canonical DER SubjectPublicKeyInfo representation. This works for
  * RSA, EC and other key types accepted by node:https, unlike RSA n/e comparison. */
 function matchingPublicKey(keyPem: string, certPem: string): boolean {
@@ -146,17 +155,24 @@ export function validateTlsImport(certPem?: unknown, keyPem?: unknown, bundlePem
   const leaf = parsed[leafIndex];
   const orderedCerts: forge.pki.Certificate[] = [leaf];
   const remaining = parsed.map((cert, i) => ({ cert, i })).filter(({ i }) => i !== leafIndex);
+  const now = Date.now();
   while (true) {
     const child = orderedCerts[orderedCerts.length - 1];
     const next = remaining.find(({ cert }) => {
       try { return cert.verify(child); } catch { return false; }
     });
     if (!next) break;
-    orderedCerts.push(next.cert);
+    const issuer = next.cert;
+    if (issuer.subject.hash !== child.issuer.hash && !sameName(issuer.subject.attributes, child.issuer.attributes)) throw new Error('certificate bundle contains an unrelated or incomplete chain');
+    if (issuer.validity.notBefore.getTime() > now + 5 * 60_000 || issuer.validity.notAfter.getTime() <= now) throw new Error('certificate is not currently valid');
+    const basic = issuer.getExtension('basicConstraints') as { cA?: boolean } | undefined;
+    if (basic?.cA !== true) throw new Error('intermediate certificate must be a CA certificate');
+    const keyUsage = issuer.getExtension('keyUsage') as { keyCertSign?: boolean } | undefined;
+    if (keyUsage && keyUsage.keyCertSign !== true) throw new Error('intermediate certificate cannot sign certificates');
+    orderedCerts.push(issuer);
     remaining.splice(remaining.indexOf(next), 1);
   }
   if (remaining.length > 0) throw new Error('certificate bundle contains an unrelated or incomplete chain');
-  const now = Date.now();
   if (leaf.validity.notBefore.getTime() > now + 5 * 60_000 || leaf.validity.notAfter.getTime() <= now) throw new Error('certificate is not currently valid');
   const basic = leaf.getExtension('basicConstraints') as { cA?: boolean } | undefined;
   if (basic?.cA === true) throw new Error('certificate must not be a CA certificate');
@@ -164,6 +180,7 @@ export function validateTlsImport(certPem?: unknown, keyPem?: unknown, bundlePem
   if (usage && usage.serverAuth !== true) throw new Error('certificate is not valid for server authentication');
   const sans: string[] = [];
   const san = leaf.getExtension('subjectAltName') as { altNames?: Array<{ type?: number; value?: string; ip?: string }> } | undefined;
+  if (san && !(san.altNames ?? []).some((n) => n.type === 2 || n.type === 7)) throw new Error('certificate SAN must contain a DNS or IP server identity');
   for (const n of san?.altNames ?? []) sans.push(n.type === 7 ? `ip:${n.ip}` : n.type === 2 ? `dns:${n.value}` : '');
   return { certPem: orderedCerts.map((cert) => forge.pki.certificateToPem(cert)).join('') + '\n', keyPem: keys[0] + '\n', metadata: { subject: field(leaf.subject.attributes, 'commonName'), issuer: field(leaf.issuer.attributes, 'commonName'), validFrom: leaf.validity.notBefore.toISOString(), validTo: leaf.validity.notAfter.toISOString(), san: sans.filter(Boolean) } };
 }
@@ -177,20 +194,30 @@ export function writeCustomTlsFiles(dir: string, certPem: string, keyPem: string
   const certTmp = `${cert}.${nonce}.tmp`, keyTmp = `${key}.${nonce}.tmp`;
   const certBak = `${cert}.${nonce}.bak`, keyBak = `${key}.${nonce}.bak`;
   const moved: Array<[string, string]> = [];
+  const installed = new Set<string>();
   try {
     fs.writeFileSync(certTmp, certPem, { mode: 0o600 }); fs.writeFileSync(keyTmp, keyPem, { mode: 0o600 });
     try { fs.chmodSync(certTmp, 0o600); fs.chmodSync(keyTmp, 0o600); } catch { /* best effort */ }
     for (const [target, backup] of [[cert, certBak], [key, keyBak]] as const) {
       if (fs.existsSync(target)) { fs.renameSync(target, backup); moved.push([target, backup]); }
     }
-    fs.renameSync(certTmp, cert); fs.renameSync(keyTmp, key);
+    fs.renameSync(certTmp, cert); installed.add(cert);
+    fs.renameSync(keyTmp, key); installed.add(key);
     // Cleanup is not part of the install commit: a transient unlink failure
     // must not roll back an already complete pair.
     for (const [, backup] of moved) { try { fs.rmSync(backup, { force: true }); } catch { /* best effort */ } }
   } catch (err) {
-    try { fs.rmSync(cert, { force: true }); fs.rmSync(key, { force: true }); } catch { /* best effort */ }
-    for (const [target, backup] of moved.reverse()) { try { if (fs.existsSync(backup)) fs.renameSync(backup, target); } catch { /* best effort */ } }
-    try { fs.rmSync(certTmp, { force: true }); fs.rmSync(keyTmp, { force: true }); fs.rmSync(certBak, { force: true }); fs.rmSync(keyBak, { force: true }); } catch { /* best effort */ }
+    // Only remove files installed by this transaction.  Each cleanup is
+    // independent: a failed unlink must not prevent restoring the other side.
+    for (const target of installed) {
+      try { fs.rmSync(target, { force: true }); } catch { /* best effort */ }
+    }
+    for (const [target, backup] of moved.reverse()) {
+      try { if (fs.existsSync(backup)) fs.renameSync(backup, target); } catch { /* best effort */ }
+    }
+    for (const file of [certTmp, keyTmp, certBak, keyBak]) {
+      try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+    }
     throw err;
   }
 }

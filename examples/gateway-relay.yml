@@ -1,36 +1,30 @@
-# =============================================================================
-# DSH 远程网关 — 场景模板：有中转服务器 + 域名（relay 拓扑）
-# 对齐 PLAN.md §7「有域名公网场景」；v6 更正后的拓扑分层：
-#   中转服务器（nginx/caddy + Let's Encrypt 真证书）终结 TLS，
-#   网关自身不开 TLS；AEAD 端到端（浏览器 ↔ 家庭网关），
-#   中转 VM 全程只见密文（D1/D12）。
+# DSH 远程网关 — relay 中转模板（中转服务器 + 域名）
 #
-# 注意：这与「网关自身持域名+证书」是两种不同拓扑，不可混淆。
-# 网关自身终结 TLS 的场景（家庭 IPv6 + 端口映射，无中转）用
-# tls: <证书路径> + crypto: auto，见 README「配置参考」。
+# 拓扑：nginx/caddy + Let's Encrypt 真证书在中转侧终结 TLS，网关自身不开 TLS；
+# AEAD 端到端（浏览器 ↔ 家庭网关），中转 VM 全程只见密文。
 #
-# 本期 relay 场景以模板与文档交付，实际验收待定（PLAN §8 阶段 3）。
-# =============================================================================
-
+# 注意与另一种拓扑区分：网关自身持域名+证书的直连场景（家庭 IPv6 + 端口映射，
+# 无中转）用 tls: <证书路径> + crypto: auto，见 README「配置参考」。
+#
+# 复制为 <profile>/gateway.yml（$DSH_HOME/profiles/web）后 `remote-my-dsh enable` 启用。
 gateway:
   enabled: true
 
-  # tls: off —— 证书在中转侧终结（nginx/caddy + Let's Encrypt），网关自身不开 TLS
+  # tls: off —— 证书在中转侧终结，网关自身不开 TLS
   tls: off
 
-  # crypto: on —— AEAD 端到端到家庭网关；中转全程只见密文，路径也不可见（D18）
+  # crypto: on —— AEAD 端到端到家庭网关，中转全程只见密文（包括路径）
   crypto: on
 
   # token: auto —— 首启自动生成 32B 随机令牌
   token: auto
 
-  # knownProxy —— 必配（PLAN §10 risk 16）：
-  #   中转反代会附加 X-Forwarded-For 头。登录失败退避/限流只有信得过已知代理
-  #   才能按真实来源键控；不配置时退避退化为会话维度，攻击者可无限换
-  #   sessionId 绕过退避。值 = 中转服务器的可信 IP（支持多个），网关只信任
-  #   「直接对端匹配此列表」时的 XFF 首跳。
+  # knownProxy 必配：中转反代会附加 X-Forwarded-For，只有信任已知代理才能按真实
+  # 来源键控登录退避/限流；不配置则退避退化为会话维度，攻击者可无限换 sessionId
+  # 绕过。值 = 中转服务器的可信 IP（支持多个），网关只信任「直接对端匹配此列表」
+  # 时的 XFF 首跳。
   knownProxy:
     - 10.0.0.5        # ← 替换为中转服务器实际 IP（示例值，必须修改）
 
   # 其余字段（会话策略、端口、padding、allowIps 等）按需调整，默认即安全。
-  session: browser+2h        # 默认：Browser 在线，断开后保留 2h（简洁 60s/30m/1h，0 值按 30s 兜底）
+  session: browser+2h        # Browser 在线，断开后保留 2h
